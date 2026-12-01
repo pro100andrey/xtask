@@ -415,4 +415,25 @@ void main() {
       );
     });
   }, skip: Platform.isWindows ? 'these pin POSIX execute bits' : null);
+
+  group('batch-shim metacharacters', () {
+    test('detects CR, LF, and ! in addition to operator characters', () {
+      expect(shellMetacharacterIn(['a\nb'])?.character, '\n');
+      expect(shellMetacharacterIn(['a\rb'])?.character, '\r');
+      expect(shellMetacharacterIn(['a!VAR!b'])?.character, '!');
+    });
+
+    test('formats CR and LF diagnostics on a single line', () {
+      expect(
+        () => refuseShellMetacharacters('t', r'C:\dart.bat', ['a\nb']),
+        throwsA(
+          predicate<Object>(
+            (e) =>
+                e.toString().contains(r'\n') &&
+                !e.toString().contains('`a\nb`'),
+          ),
+        ),
+      );
+    });
+  });
 }

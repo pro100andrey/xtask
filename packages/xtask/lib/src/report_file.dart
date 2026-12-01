@@ -44,14 +44,25 @@ final class ReportFile {
   ///
   /// Throws [FileSystemException]; [cannotWrite] says it.
   void write(Map<String, Object?> json) {
-    final part = File('${_file.path}.part');
+    final part = File('${_file.path}.$pid.part');
     _file.parent.createSync(recursive: true);
-    part
-      ..writeAsStringSync(
-        '${const JsonEncoder.withIndent('  ').convert(secrets.maskJson(json))}'
-        '\n',
-      )
-      ..renameSync(_file.path);
+    try {
+      final encoded = const JsonEncoder.withIndent(
+        '  ',
+      ).convert(secrets.maskJson(json));
+      part
+        ..writeAsStringSync('$encoded\n')
+        ..renameSync(_file.path);
+    } on FileSystemException {
+      if (part.existsSync()) {
+        try {
+          part.deleteSync();
+        } on FileSystemException {
+          // Best-effort cleanup; the write/rename error is what matters.
+        }
+      }
+      rethrow;
+    }
   }
 
   /// What is said when [problem] kept the report from being written.

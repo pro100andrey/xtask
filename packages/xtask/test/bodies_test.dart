@@ -864,5 +864,42 @@ void main() {
       ).single;
       expect(body.environment, {'PATH': 'D'});
     });
+
+    test('on Windows `env-required:` matches case-insensitively', () {
+      final resolved = resolve(
+        'version: 1\ntasks:\n'
+            '  web: {desc: x, env-required: [CHROMEDRIVER], run: [dart]}\n',
+        'web',
+        resolver: windowsShims(),
+        environment: const {'ChromeDriver': r'C:\tools\chromedriver.exe'},
+      );
+      expect(resolved, hasLength(1));
+
+      expect(
+        () => resolve(
+          'version: 1\ntasks:\n'
+              '  web: {desc: x, env-required: [CHROMEDRIVER], run: [dart]}\n',
+          'web',
+          resolver: windowsShims(),
+          environment: const {'ChromeDriver': ''},
+        ),
+        throwsA(isA<RunFailure>()),
+      );
+
+      expect(
+        () => resolve(
+          'version: 1\ntasks:\n'
+              '  web: {desc: x, env-required: [CHROMEDRIVER], run: [dart]}\n',
+          'web',
+          resolver: ExecutableResolver(
+            environment: const {'PATH': '/bin'},
+            windows: false,
+            isRunnable: (_) => true,
+          ),
+          environment: const {'ChromeDriver': '/usr/bin/chromedriver'},
+        ),
+        throwsA(isA<RunFailure>()),
+      );
+    });
   });
 }

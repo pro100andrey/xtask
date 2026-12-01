@@ -14,10 +14,12 @@ import 'package:xtask/xtask.dart';
 
 Future<void> main(List<String> args) async {
   final environment = Platform.environment;
-  if (projectEntry(args, workingDirectory: Directory.current.path)
+  final workingDirectory = Directory.current.path;
+  if (projectEntry(args, workingDirectory: workingDirectory)
       case final entry?) {
     exitCode = await runProjectEntry(
       entry,
+      workingDirectory: workingDirectory,
       environment: environment,
       err: stderr.writeln,
     );

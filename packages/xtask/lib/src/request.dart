@@ -393,8 +393,7 @@ Request parseArguments(
         );
       }
       if (asked == 'auto') {
-        final available = processors();
-        concurrency = available < autoJobsCap ? available : autoJobsCap;
+        concurrency = processors().clamp(1, autoJobsCap);
         continue;
       }
       concurrency = int.parse(asked);

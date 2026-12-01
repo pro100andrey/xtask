@@ -359,7 +359,8 @@ const _taskKeys = <String, Map<String, Object?>>{
         '`FOO=bar cmd` is shell on POSIX and something else on Windows.',
   },
   'env-required': {
-    ..._strings,
+    'type': 'array',
+    'items': _envName,
     'description':
         'Variables that must already be set. Checked before the body runs; '
         'the engine installs nothing, it only says which one is missing.',

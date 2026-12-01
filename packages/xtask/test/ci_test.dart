@@ -998,5 +998,49 @@ void _judgeTable() {
       expect(it.problems.single, isA<RunsATaskNotAGate>());
       expect(it.gate, isNull);
     });
+
+    test('shell command substitutions are flagged as commands', () {
+      for (final cmd in [
+        r'xtask check --report $(evil)',
+        'xtask check --report `evil`',
+      ]) {
+        expect(
+          judge(step(cmd), declared, const {}).problems.single,
+          isA<RunsACommand>(),
+          reason: cmd,
+        );
+      }
+    });
+
+    test('working-directory inside a nested xtask subtree counts as another '
+        'file', () {
+      final root = Directory.systemTemp.createTempSync('xtask_ci_nested_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      File(p.join(root.path, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\ngates: [check]\ntasks:\n'
+        '  a: {desc: x, gate: [check], run: [dart]}\n',
+      );
+      File(p.join(root.path, 'packages', 'nested', 'xtask.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('version: 1\ngates: [check]\n');
+      File(p.join(root.path, '.github', 'workflows', 'ci.yml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '\uFEFFjobs:\n'
+          '  nested:\n'
+          '    steps:\n'
+          '      - working-directory: packages/nested/sub\n'
+          '        run: xtask check\n',
+        );
+
+      final report = checkCi(
+        parseXtaskFile(
+          File(p.join(root.path, 'xtask.yaml')).readAsStringSync(),
+        ),
+        root: root.path,
+      );
+      expect(report.invocations, isEmpty);
+      expect(report.unrun, ['check']);
+    });
   });
 }

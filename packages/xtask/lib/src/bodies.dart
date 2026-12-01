@@ -181,6 +181,24 @@ typedef _Shared = ({
   Map<String, String> environment,
 });
 
+/// Returns [name]'s value from [env], matching case-insensitively on Windows.
+String? _envValue(
+  Map<String, String> env,
+  String name, {
+  required bool windows,
+}) {
+  if (!windows) {
+    return env[name];
+  }
+  final target = name.toUpperCase();
+  for (final entry in env.entries) {
+    if (entry.key.toUpperCase() == target) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
 /// [ambient] without [unset], with [declared] over it.
 ///
 /// **Names compared the way the host compares them.** Windows reads `Path`
@@ -308,7 +326,11 @@ final class BodyResolver {
     // CHROMEDRIVER, which is not set" (one invocation per job). The engine
     // installs nothing.
     for (final name in task.envRequired) {
-      final value = environment[name];
+      final value = _envValue(
+        environment,
+        name,
+        windows: resolver.windows,
+      );
       if (value == null || value.isEmpty) {
         throw RunFailure(
           ExitCode.taskFailed,

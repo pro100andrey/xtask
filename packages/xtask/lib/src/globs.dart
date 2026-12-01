@@ -274,10 +274,22 @@ bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
 /// How many brace groups the first [upTo] characters of [pattern] open.
 int _depthOf(String pattern, int upTo) {
   var depth = 0;
+  var inClass = false;
   for (var at = 0; at < upTo; at++) {
-    if (pattern[at] == '{') {
+    final character = pattern[at];
+    if (character == r'\') {
+      at++;
+      continue;
+    }
+    if (inClass) {
+      inClass = character != ']';
+      continue;
+    }
+    if (character == '[') {
+      inClass = true;
+    } else if (character == '{') {
       depth++;
-    } else if (pattern[at] == '}') {
+    } else if (character == '}') {
       depth--;
     }
   }

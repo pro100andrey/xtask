@@ -470,6 +470,8 @@ void main() {
         expect(asked(32), autoJobsCap);
         expect(asked(2), 2);
         expect(asked(autoJobsCap), autoJobsCap);
+        expect(asked(0), 1);
+        expect(asked(-1), 1);
       });
 
       test('and reading the host is the default, not the mechanism', () {
@@ -1443,7 +1445,8 @@ printf '%s\\n' "\${COMPREPLY[@]}"
             environment: {'LINE': line, 'BREAKS': breaks},
           );
           expect(result.exitCode, 0, reason: '${result.stderr}');
-          return '${result.stdout}'.trim().split('\n');
+          final trimmed = '${result.stdout}'.trim();
+          return trimmed.isEmpty ? const [] : trimmed.split('\n');
         }
 
         expect(await complete('xtask f'), ['format', 'fix']);
@@ -1471,13 +1474,35 @@ printf '%s\\n' "\${COMPREPLY[@]}"
           await complete('xtask --gate=ch', breaks: ' '),
           ['--gate=check'],
         );
-        // After `--`, the task's own arguments: files.
+        // After `--`, the task's own arguments: files, including spaces and
+        // clean empty answers on zero matches.
         File(p.join(root.path, 'fixture.txt')).writeAsStringSync('');
+        File(p.join(root.path, 'fixture with space.txt')).writeAsStringSync('');
         expect(
           await complete('xtask format -- ${p.join(root.path, 'fixt')}'),
-          [p.join(root.path, 'fixture.txt')],
+          unorderedEquals([
+            p.join(root.path, 'fixture.txt'),
+            p.join(root.path, 'fixture with space.txt'),
+          ]),
+        );
+        expect(
+          await complete('xtask format -- ${p.join(root.path, 'no_such_')}'),
+          isEmpty,
         );
       }, testOn: '!windows');
+
+      test('fish gates option completion behind not after `--`', () {
+        final fish = completionScript('fish');
+        final optionLines = fish
+            .split('\n')
+            .where(
+              (l) => l.startsWith('complete -c xtask') && l.contains('-l '),
+            );
+        expect(optionLines, isNotEmpty);
+        for (final line in optionLines) {
+          expect(line, contains('not __xtask_after_separator'), reason: line);
+        }
+      });
 
       test('the zsh and fish scripts are scripts their shells read', () async {
         for (final (shell, check) in [

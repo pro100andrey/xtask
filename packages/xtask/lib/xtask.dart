@@ -207,7 +207,7 @@ final class _Writer {
 
   final IOSink _sink;
   var _closed = false;
-  var _flushing = false;
+  Future<void>? _pendingFlush;
 
   /// Lines written while a flush was in flight, in the order they were
   /// written.
@@ -233,15 +233,17 @@ final class _Writer {
   /// settles there is no reader left, `done` latches [gone], and a held line
   /// had nowhere to go.
   Future<void> flush() {
-    if (_closed || _flushing) {
+    if (_closed) {
       return Future<void>.value();
     }
-    _flushing = true;
-    return _sink.flush().whenComplete(_letHeldOut);
+    if (_pendingFlush case final pending?) {
+      return pending;
+    }
+    return _pendingFlush = _sink.flush().whenComplete(_letHeldOut);
   }
 
   void _letHeldOut() {
-    _flushing = false;
+    _pendingFlush = null;
     if (_held.isEmpty) {
       return;
     }
@@ -254,7 +256,7 @@ final class _Writer {
     if (_closed) {
       return;
     }
-    if (_flushing) {
+    if (_pendingFlush != null) {
       _held.add(line);
       return;
     }

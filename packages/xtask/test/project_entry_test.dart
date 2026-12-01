@@ -970,5 +970,97 @@ void main() {
       );
       expect(said.single, contains('`tools/run.dart`'));
     });
+
+    test('a symlinked entry escaping the repository is refused', () async {
+      final outside = Directory.systemTemp.createTempSync('xtask_escape_');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      final evil = File(p.join(outside.path, 'evil.dart'))
+        ..writeAsStringSync('void main() {}\n');
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\nentry: tool/xtask.dart\n',
+      );
+      Link(p.join(root, 'tool', 'xtask.dart'))
+        ..parent.createSync(recursive: true)
+        ..createSync(evil.path);
+
+      final entry = entryFrom(root);
+      expect(entry, isNotNull);
+      final said = <String>[];
+      final code = await runProjectEntry(
+        entry!,
+        workingDirectory: root,
+        environment: const {},
+        err: said.add,
+      );
+      expect(code, ExitCode.invalidFile);
+      expect(said.single, contains('escapes the repository'));
+    }, testOn: 'posix');
+
+    test('UTF-8 BOM in xtask.yaml and pubspec.yaml is stripped', () {
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync(
+        '\uFEFFversion: 1\nentry: tool/xtask.dart\n',
+      );
+      File(p.join(root, 'tool', 'pubspec.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('\uFEFFname: tool_pkg\n');
+      File(p.join(root, 'tool', 'xtask.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('void main() {}\n');
+      resolution(p.join(root, 'tool'), {'tool_pkg': ''});
+
+      final entry = entryFrom(root);
+      expect(entry, isNotNull);
+      expect(entry!.entry, 'tool/xtask.dart');
+    });
+
+    test('batch-file `dart` rejects newline, CR, and `!` in args', () async {
+      repository();
+      resolution(root, {'shop': ''});
+      for (final bad in ['a\nb', 'a\rb', 'a!VAR!']) {
+        final said = <String>[];
+        final code = await runProjectEntry(
+          entryFrom(root, ['check', bad])!,
+          workingDirectory: root,
+          environment: const {},
+          err: said.add,
+          resolver: ExecutableResolver(
+            environment: const {'PATH': r'C:\dart', 'PATHEXT': '.BAT'},
+            windows: true,
+            isRunnable: (path) => path.toLowerCase().endsWith('dart.bat'),
+          ),
+        );
+        expect(code, ExitCode.invalidFile, reason: bad);
+        expect(said.single, contains('`cmd.exe`'), reason: bad);
+      }
+    });
+
+    test('runProjectEntry runs child process in `workingDirectory`', () async {
+      repository();
+      resolution(root, {'shop': ''});
+      final sub = Directory(p.join(root, 'packages', 'sub'))
+        ..createSync(recursive: true);
+      final bin = Directory(p.join(root, 'fake_bin'))..createSync();
+      final recorded = File(p.join(root, 'pwd.txt'));
+      final fakeDart = File(p.join(bin.path, 'dart'))
+        ..writeAsStringSync('#!/bin/sh\npwd > "${recorded.path}"\n');
+      Process.runSync('chmod', ['+x', fakeDart.path]);
+
+      final code = await runProjectEntry(
+        entryFrom(sub.path)!,
+        workingDirectory: sub.path,
+        environment: {'PATH': bin.path},
+        err: (_) {},
+        resolver: ExecutableResolver(
+          environment: {'PATH': bin.path},
+          windows: false,
+          isRunnable: (path) => p.equals(path, fakeDart.path),
+        ),
+      );
+      expect(code, ExitCode.success);
+      expect(
+        p.canonicalize(recorded.readAsStringSync().trim()),
+        p.canonicalize(sub.path),
+      );
+    }, testOn: 'posix');
   });
 }

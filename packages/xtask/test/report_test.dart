@@ -1,9 +1,14 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/ci.dart';
 import 'package:xtask/src/graph.dart';
 import 'package:xtask/src/model.dart';
 import 'package:xtask/src/parse.dart';
 import 'package:xtask/src/report.dart';
+import 'package:xtask/src/report_file.dart';
+import 'package:xtask/src/secrets.dart';
 
 void main() {
   group('`--report` is the run as JSON, versioned', () {
@@ -940,4 +945,25 @@ tasks:
       );
     },
   );
+
+  test('ReportFile.write cleans up its `.part` file on rename failure', () {
+    final temp = Directory.systemTemp.createTempSync('xtask_report_part_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    // Making the destination path an existing directory forces `renameSync`
+    // to throw `FileSystemException` after writing the `.part` file.
+    final dest = Directory(p.join(temp.path, 'report.json'))..createSync();
+    final report = ReportFile(
+      dest.path,
+      workingDirectory: temp.path,
+      secrets: Secrets.none,
+    );
+    expect(
+      () => report.write({'ok': true}),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(
+      temp.listSync().where((e) => e.path.endsWith('.part')),
+      isEmpty,
+    );
+  });
 }

@@ -1594,6 +1594,38 @@ tasks: {}
       expect(message, contains('env-required:'));
       expect(message, contains('no member for a marker to stand for'));
     });
+
+    test('invalid or duplicate `env-required:` names are refused', () {
+      for (final bad in ["''", "'  '", "'A=B'", r'"A\nB"', r'"A\rB"']) {
+        expect(
+          refusalOf(
+            () => parseXtaskFile(
+              'version: 1\ntasks:\n'
+              '  u: {desc: u, env-required: [$bad], run: [echo]}\n',
+            ),
+          ),
+          isNotEmpty,
+          reason: bad,
+        );
+      }
+      expect(
+        refusalOf(
+          () => parseXtaskFile(
+            'version: 1\ntasks:\n'
+            '  u: {desc: u, env-required: [PATH, PATH], run: [echo]}\n',
+          ),
+        ),
+        contains('lists `PATH` twice in `env-required:`'),
+      );
+      final caseDuplicate = refusalOf(
+        () => parseXtaskFile(
+          'version: 1\ntasks:\n'
+          '  u: {desc: u, env-required: [Path, PATH], run: [echo]}\n',
+        ),
+      );
+      expect(caseDuplicate, contains('names one variable twice'));
+      expect(caseDuplicate, contains('checks nothing the other does not'));
+    });
   });
 
   group('a boolean key is a boolean', () {

@@ -23,6 +23,7 @@ import 'errors.dart';
 import 'gates.dart';
 import 'graph.dart';
 import 'model.dart';
+import 'readable.dart' show withoutByteOrderMark;
 import 'request.dart';
 
 /// Where a workflow lives, relative to the repository root.
@@ -722,7 +723,10 @@ _Reading _readStep(String command, {String? entry, String? from}) {
   }
   final words = command.split(RegExp(r'\s+'));
   final arguments = _argumentsToXtask(words, entry: entry, from: from);
-  if (arguments == null || words.any(_endsACommand)) {
+  if (arguments == null ||
+      words.any(_endsACommand) ||
+      command.contains(r'$(') ||
+      command.contains('`')) {
     return const _Command();
   }
   return _readWords([for (final word in arguments) _unquoted(word)]);
@@ -974,7 +978,7 @@ String? _anotherFile(String root, YamlNode? where) {
   if (where == null) {
     return null;
   }
-  final written = '${where.value}'.trim();
+  final written = '${where.value}'.trim().replaceAll(r'\', '/');
   if (written.isEmpty || written == '.' || written == './') {
     return null;
   }
@@ -984,8 +988,14 @@ String? _anotherFile(String root, YamlNode? where) {
   if (leavesRoot(written)) {
     return null;
   }
-  final own = p.join(underRoot(root, written), xtaskFileName);
-  return File(own).existsSync() ? written : null;
+  var directory = underRoot(root, written);
+  while (p.isWithin(root, directory)) {
+    if (File(p.join(directory, xtaskFileName)).existsSync()) {
+      return written;
+    }
+    directory = p.dirname(directory);
+  }
+  return null;
 }
 
 /// [where] as a path from the root with `/`, where it is one written out
@@ -1049,7 +1059,7 @@ String _source(File workflow, String name) {
 
 YamlNode _document(String source, String name) {
   try {
-    return loadYamlNode(source);
+    return loadYamlNode(withoutByteOrderMark(source));
   } on YamlException catch (e) {
     throw XtaskFormatException('$name: ${e.message}');
   }

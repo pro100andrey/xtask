@@ -142,8 +142,9 @@ Iterable<XtaskFormatException> _requiredAndUnset(
   }
 }
 
-/// One variable spelled twice within one of `env:`, `env-paths:` or
-/// `env-unset:`, in two cases — or, in `env-unset:`, the same spelling twice.
+/// One variable spelled twice within one of `env:`, `env-paths:`,
+/// `env-required:` or `env-unset:`, in two cases — or, in `env-required:` or
+/// `env-unset:`, the same spelling twice.
 ///
 /// **Two keys to YAML, one variable to Windows.** The document has `Path`
 /// and `PATH` as two entries, so nothing before this refuses them; the body
@@ -158,6 +159,7 @@ Iterable<XtaskFormatException> _spelledTwice(
   for (final (key, names) in [
     ('env', task.env.keys),
     ('env-paths', task.envPaths.keys),
+    ('env-required', task.envRequired),
     ('env-unset', task.envUnset),
   ]) {
     final seen = <String, String>{};
@@ -178,11 +180,15 @@ Iterable<XtaskFormatException> _spelledTwice(
         yield XtaskFormatException(
           'task `${task.name}` names one variable twice in `$key:` — '
           '`$first` and `$name`, which Windows reads as one, '
-          '${key == 'env-unset' ? 'so one of them removes nothing the other '
-                    'does not, or was meant to be another variable' : 'so '
-                    'the body there would be handed both and read whichever '
-                    'the platform picks'}. Keep one (names are compared '
-          'without case, because Windows reads them that way)',
+          '${switch (key) {
+            'env-unset' => 'so one of them removes nothing the other '
+                'does not, or was meant to be another variable',
+            'env-required' => 'so one of them checks nothing the other '
+                'does not, or was meant to be another variable',
+            _ => 'so the body there would be handed both and read whichever '
+                'the platform picks',
+          }}. Keep one (names are compared without case, because Windows '
+          'reads them that way)',
           keySpan?.call(key) ?? task.span,
         );
         break;

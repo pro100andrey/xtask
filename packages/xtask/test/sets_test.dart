@@ -951,5 +951,24 @@ void main() {
         expect(hasEmptyAlternative('a,b'), isFalse);
       },
     );
+
+    test('and escaped braces or character classes do not distort globstar '
+        'depth', () {
+      // Escaped `\{` and `[{]` inside `[]` do not open brace depth, so a real
+      // closing `}` still closes the outer group and `,**/` stays top-level.
+      expect(zeroOrMoreDirectories(r'a/\{b,**/c\}'), {r'a/\{b,**/c\}'});
+      expect(
+        zeroOrMoreDirectories(r'{a,\{b},**/c'),
+        {r'{a,\{b},**/c'},
+      );
+      expect(
+        zeroOrMoreDirectories('a/[{]/b,**/c'),
+        {'a/[{]/b,**/c'},
+      );
+      expect(
+        zeroOrMoreDirectories(r'{x,a/\{b,**/c\}}'),
+        {r'{x,a/\{b,**/c\}}', r'{x,a/\{b,c\}}'},
+      );
+    });
   });
 }

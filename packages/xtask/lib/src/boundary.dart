@@ -59,6 +59,13 @@ String? entryProblem(String entry) {
   return null;
 }
 
+/// Why an entry point that resolves outside the repository via a symlink is
+/// refused.
+String entryLeavesRoot(String entry, {bool explicit = true}) =>
+    '${explicit ? '`entry: $entry`' : '`$entry`'} escapes the repository '
+    'through a symbolic link. The installed `xtask` hands a run to it, and a '
+    'file outside the repository is not something this project owns';
+
 /// Whether [path] is under [root] on this machine, with every link followed.
 ///
 /// [leavesRoot] is asked of what the file WROTE, on every machine alike. This

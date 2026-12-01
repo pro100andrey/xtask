@@ -111,17 +111,17 @@ String _bash() {
         r'$(_xtask_names '
             "'${_kinds(value)}')",
     };
-    final reply = switch (value) {
-      _Value.files => r'$(compgen -f -- "$cur")',
-      _Value.sets => '\$(compgen -S = -W "$words" -- "\$cur")',
-      _ => '\$(compgen -W "$words" -- "\$cur")',
+    final compgen = switch (value) {
+      _Value.files => r'compgen -f -- "$cur"',
+      _Value.sets => 'compgen -S = -W "$words" -- "\$cur"',
+      _ => 'compgen -W "$words" -- "\$cur"',
     };
     return [
       '    ${_pattern(option)})',
       // `compopt` is bash 4's, and macOS ships 3.2: there the `=` is
       // followed by a space, which is all that is lost.
       if (value == _Value.sets) '      compopt -o nospace 2>/dev/null',
-      '      COMPREPLY=($reply) ;;',
+      '      _xtask_reply < <($compgen) ;;',
     ].join('\n');
   }
 
@@ -138,6 +138,13 @@ _xtask_names() {
   xtask --names 2>/dev/null | awk -F '\t' -v kinds="$1" \
     'index(" " kinds " ", " " $1 " ") { print $2 }'
 }
+_xtask_reply() {
+  local item
+  COMPREPLY=()
+  while IFS= read -r item; do
+    COMPREPLY+=("$item")
+  done
+}
 _xtask() {
   # The words as the line has them. COMP_WORDS splits at `:` and `=` as well,
   # so a task called `web:build` would be three of them.
@@ -153,7 +160,7 @@ _xtask() {
   for word in "${words[@]:1}"; do
     # After `--` the words are the task's own arguments.
     if [[ $word == -- ]]; then
-      COMPREPLY=($(compgen -f -- "$cur"))
+      _xtask_reply < <(compgen -f -- "$cur")
       return
     fi
   done
@@ -171,9 +178,9 @@ _xtask() {
 @ARMS@
     *)
       if [[ $cur == -* ]]; then
-        COMPREPLY=($(compgen -W "@OPTIONS@" -- "$cur"))
+        _xtask_reply < <(compgen -W "@OPTIONS@" -- "$cur")
       else
-        COMPREPLY=($(compgen -W "$(_xtask_names 'gate task')" -- "$cur"))
+        _xtask_reply < <(compgen -W "$(_xtask_names 'gate task')" -- "$cur")
       fi
       ;;
   esac
@@ -252,23 +259,27 @@ compdef _xtask xtask
 ''';
 
 String _fish() {
+  const beforeSeparator = "-n 'not __xtask_after_separator'";
   String line(String option) {
     final name = option == '--jobs'
         ? '-s j -l jobs'
         : '-l ${option.substring(2)}';
     if (!_takingAValue.contains(option)) {
-      return 'complete -c xtask $name';
+      return 'complete -c xtask $beforeSeparator $name';
     }
     final value = _after(option);
     return switch (value) {
       _Value.shells =>
-        "complete -c xtask $name -x -a '${completionShells.join(' ')}'",
-      _Value.jobs => 'complete -c xtask $name -x -a auto',
-      _Value.files => 'complete -c xtask $name -r -F',
+        'complete -c xtask $beforeSeparator $name -x -a '
+            "'${completionShells.join(' ')}'",
+      _Value.jobs => 'complete -c xtask $beforeSeparator $name -x -a auto',
+      _Value.files => 'complete -c xtask $beforeSeparator $name -r -F',
       _Value.sets =>
-        'complete -c xtask $name -x -a '
+        'complete -c xtask $beforeSeparator $name -x -a '
             r"""'(__xtask_names set | string replace -r -- "\t" "=\t")'""",
-      _ => "complete -c xtask $name -x -a '(__xtask_names ${_kinds(value)})'",
+      _ =>
+        'complete -c xtask $beforeSeparator $name -x -a '
+            "'(__xtask_names ${_kinds(value)})'",
     };
   }
 

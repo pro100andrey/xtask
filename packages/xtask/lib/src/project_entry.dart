@@ -25,6 +25,7 @@ import 'executables.dart';
 import 'exit_codes.dart';
 import 'parse.dart';
 import 'process.dart';
+import 'readable.dart' show withoutByteOrderMark;
 import 'reading.dart';
 import 'report.dart' show runReport;
 import 'report_file.dart';
@@ -142,6 +143,15 @@ ProjectEntry? projectEntry(
   if (!File(file).existsSync()) {
     return null;
   }
+  if (!staysUnder(root, file)) {
+    return (
+      root: root,
+      entry: entry,
+      arguments: const [],
+      resolveIn: null,
+      report: reportAskedIn(args),
+    );
+  }
   final package = packageOf(file, root: root);
   if (package == null) {
     return null;
@@ -202,7 +212,9 @@ String? _entryOf(String root) {
   final Object? document;
   try {
     document = loadYaml(
-      File(p.join(root, xtaskFileName)).readAsStringSync(),
+      withoutByteOrderMark(
+        File(p.join(root, xtaskFileName)).readAsStringSync(),
+      ),
     );
   } on Exception {
     return defaultEntry;
@@ -242,6 +254,7 @@ Future<int> runProjectEntry(
   ProjectEntry entry, {
   required Map<String, String> environment,
   required void Function(String line) err,
+  String? workingDirectory,
   ExecutableResolver? resolver,
 }) async {
   final paths = resolver ?? ExecutableResolver.forHost();
@@ -251,7 +264,7 @@ Future<int> runProjectEntry(
     windows: paths.windows,
   );
   void say(String line) => err(secrets.mask(line));
-  final from = Directory.current.path;
+  final from = workingDirectory ?? Directory.current.path;
   // **Every refusal here leaves the report the command line asked for**, as
   // the engine's own refusals do, and by the same function: the run that
   // would have written it never starts, and the file left in its place is
@@ -269,6 +282,11 @@ Future<int> runProjectEntry(
       );
     }
     return code;
+  }
+
+  final entryFile = p.joinAll([entry.root, ...p.posix.split(entry.entry)]);
+  if (!staysUnder(entry.root, entryFile)) {
+    return refuse(ExitCode.invalidFile, entryLeavesRoot(entry.entry));
   }
 
   final depth = int.tryParse(environment[handOverVariable] ?? '') ?? 0;
@@ -302,10 +320,11 @@ Future<int> runProjectEntry(
     )) {
       return refuse(
         ExitCode.invalidFile,
-        'xtask: `$argument` cannot be handed to `$dart`, which is a batch '
-        'file: `cmd.exe` would read `$character` in it before the project '
-        "does. Put the Dart SDK's `dart.exe` ahead of it on PATH, or run "
-        '`${entry.entry}` with that `dart.exe` yourself',
+        'xtask: `${sanitizeShellArgument(argument)}` cannot be handed to '
+        '`$dart`, which is a batch file: `${shellCharacterLabel(character)}` '
+        'in it would be ${shellCharacterReason(character)} by `cmd.exe` '
+        "before the project sees it. Put the Dart SDK's `dart.exe` ahead of "
+        'it on PATH, or run `${entry.entry}` with that `dart.exe` yourself',
       );
     }
   }
@@ -398,6 +417,7 @@ Future<int> runProjectEntry(
       process = await Process.start(
         dart,
         entry.arguments,
+        workingDirectory: from,
         environment: {...environment, handOverVariable: '${depth + 1}'},
         includeParentEnvironment: false,
         runInShell: shell,
@@ -552,7 +572,9 @@ bool _readable(String root) {
 String? _packageName(String root) {
   try {
     return switch (loadYaml(
-      File(p.join(root, 'pubspec.yaml')).readAsStringSync(),
+      withoutByteOrderMark(
+        File(p.join(root, 'pubspec.yaml')).readAsStringSync(),
+      ),
     )) {
       {'name': final String name} => name,
       _ => null,
@@ -598,7 +620,9 @@ bool _inWorkspace(String directory) => switch (_pubspec(directory)) {
 Object? _pubspec(String directory) {
   final file = File(p.join(directory, 'pubspec.yaml'));
   try {
-    return file.existsSync() ? loadYaml(file.readAsStringSync()) : null;
+    return file.existsSync()
+        ? loadYaml(withoutByteOrderMark(file.readAsStringSync()))
+        : null;
   } on Exception {
     return null;
   }

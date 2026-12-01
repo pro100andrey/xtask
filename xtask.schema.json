@@ -249,7 +249,9 @@
           "env-required": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\r\\n=]*\\S[^\\r\\n=]*$"
             },
             "description": "Variables that must already be set. Checked before the body runs; the engine installs nothing, it only says which one is missing."
           },

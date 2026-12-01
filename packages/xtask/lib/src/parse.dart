@@ -283,9 +283,7 @@ Task _task(
     workingDirectory: _optionalString(map, 'in', name),
     env: Map.unmodifiable(_env(map, name, secrets)),
     envPaths: Map.unmodifiable(_env(map, name, secrets, key: 'env-paths')),
-    envRequired: List.unmodifiable(
-      _optionalStringList(map, 'env-required', name),
-    ),
+    envRequired: _envNames(map, 'env-required', name),
     envUnset: _envNames(map, 'env-unset', name),
     needs: _names(map, 'needs', name),
     then: _names(map, 'then', name),
