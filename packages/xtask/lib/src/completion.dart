@@ -199,7 +199,10 @@ _xtask() {
     COMPREPLY=("${COMPREPLY[@]#"$colon"}")
   fi
   if [[ -n $kept ]]; then
-    COMPREPLY=("${COMPREPLY[@]/#/"$kept"}")
+    local i
+    for ((i = 0; i < ${#COMPREPLY[@]}; i++)); do
+      COMPREPLY[i]="$kept${COMPREPLY[i]}"
+    done
   fi
 }
 complete -F _xtask xtask

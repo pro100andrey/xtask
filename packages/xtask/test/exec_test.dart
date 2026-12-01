@@ -3380,8 +3380,8 @@ tasks:
 
     test('supports per-call env, unsetEnv, includeParentEnvironment, timeout, '
         'and stdin across run, capture, tee, and which', () async {
-      final bin = Directory(p.join(root.path, 'custom_bin'))..createSync();
-      File(p.join(bin.path, 'mytool')).createSync();
+      const customBin = '/custom_bin';
+      const customTool = '$customBin/mytool';
       late String? resolvedTool;
       await runFile(
         'version: 1\n'
@@ -3395,21 +3395,21 @@ tasks:
           'v': (context) async {
             resolvedTool = context.which(
               'mytool',
-              env: {'PATH': bin.path},
+              env: const {'PATH': customBin},
               includeParentEnvironment: false,
             );
             await context.run(
-              ['mytool', '--flag'],
-              env: {'PATH': bin.path, 'EXTRA': '1'},
+              const ['mytool', '--flag'],
+              env: const {'PATH': customBin, 'EXTRA': '1'},
               unsetEnv: const ['DROP'],
               includeParentEnvironment: false,
               timeout: const Duration(seconds: 7),
               stdin: 'run-input',
             );
             await context.capture(
-              ['ruff'],
+              const ['ruff'],
               unsetEnv: const ['DROP'],
-              env: {'ADD': '2'},
+              env: const {'ADD': '2'},
               timeout: const Duration(seconds: 9),
               stdin: 'cap-input',
             );
@@ -3418,9 +3418,9 @@ tasks:
               isNull,
             );
             await context.tee(
-              [p.join(bin.path, 'mytool')],
+              const [customTool],
               includeParentEnvironment: false,
-              env: {'ONLY': 'yes'},
+              env: const {'ONLY': 'yes'},
               timeout: const Duration(seconds: 11),
               stdin: 'tee-input',
             );
@@ -3428,10 +3428,10 @@ tasks:
           },
         },
       );
-      expect(resolvedTool, p.join(bin.path, 'mytool'));
-      expect(starter.started.single.executable, p.join(bin.path, 'mytool'));
-      expect(starter.started.single.environment, {
-        'PATH': bin.path,
+      expect(resolvedTool, customTool);
+      expect(starter.started.single.executable, customTool);
+      expect(starter.started.single.environment, const {
+        'PATH': customBin,
         'EXTRA': '1',
       });
       expect(starter.started.single.timeout, const Duration(seconds: 7));
