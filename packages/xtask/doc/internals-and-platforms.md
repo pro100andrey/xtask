@@ -24,9 +24,10 @@ writes its summary and its last `--report` on the way out.
 A `do:` verb is the exception, as it is for `timeout:`: it is Dart, and
 nothing outside it can stop it. It is waited for. A program it started is
 stopped under it, and one it asks for after the signal is not started at all
-— `run` answers `130` without starting it, and so do `capture` and `tee` — so
-a verb that hands those codes back ends promptly. One that ignores them and
-goes on working delays the run's end by as long as it works.
+— `run` answers `130` without starting it, and so do `capture` and `tee` — and
+`context.isInterrupted` and `context.interrupted` tell it immediately, so a verb
+that honours them or hands those codes back ends promptly. One that ignores them
+and goes on working delays the run's end by as long as it works.
 
 What none of this reaches is a process's own children, for `timeout:`'s
 reason: the engine stops what it started, and a body that starts a server is

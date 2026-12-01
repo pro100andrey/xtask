@@ -199,7 +199,7 @@ String? _envValue(
   return null;
 }
 
-/// [ambient] without [unset], with [declared] over it.
+/// [base] without [unset], with [set] over it.
 ///
 /// **Names compared the way the host compares them.** Windows reads `Path`
 /// and `PATH` as one variable, so `env-unset: [PATH]` has to take away the
@@ -208,26 +208,49 @@ String? _envValue(
 /// and two spellings of one variable would reach it as two, with which one it
 /// reads left to the platform. Off Windows they are two variables, and each
 /// is matched as written.
+Map<String, String> mergeEnvironment(
+  Map<String, String> base, {
+  required bool windows,
+  Iterable<String> unset = const [],
+  Map<String, String> set = const {},
+}) {
+  if (!windows) {
+    final gone = unset is Set<String> ? unset : unset.toSet();
+    return Map.unmodifiable({
+      for (final MapEntry(:key, :value) in base.entries)
+        if (!gone.contains(key)) key: value,
+      ...set,
+    });
+  }
+  final gone = {for (final name in unset) name.toUpperCase()};
+  final merged = <String, String>{};
+  final keyByUpper = <String, String>{};
+  void put(String key, String value) {
+    final upper = key.toUpperCase();
+    if (keyByUpper.remove(upper) case final previous?) {
+      merged.remove(previous);
+    }
+    keyByUpper[upper] = key;
+    merged[key] = value;
+  }
+
+  for (final MapEntry(:key, :value) in base.entries) {
+    if (!gone.contains(key.toUpperCase())) {
+      put(key, value);
+    }
+  }
+  for (final MapEntry(:key, :value) in set.entries) {
+    put(key, value);
+  }
+  return Map.unmodifiable(merged);
+}
+
 Map<String, String> _bodyEnvironment(
   Map<String, String> ambient, {
   required List<String> unset,
   required Map<String, String> declared,
   required bool windows,
-}) {
-  String folded(String name) => windows ? name.toUpperCase() : name;
-  final gone = {
-    for (final name in unset) folded(name),
-    // Only matters on Windows: elsewhere a declared key replaces the ambient
-    // one by being the same key.
-    if (windows)
-      for (final name in declared.keys) folded(name),
-  };
-  return Map.unmodifiable({
-    for (final MapEntry(:key, :value) in ambient.entries)
-      if (!gone.contains(folded(key))) key: value,
-    ...declared,
-  });
-}
+}) => mergeEnvironment(ambient, unset: unset, set: declared, windows: windows);
 
 /// What a task comes to on this machine.
 final class BodyResolver {

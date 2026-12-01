@@ -82,11 +82,14 @@ final class SystemProcessStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
   }) async {
     // Whether the child writes to this process's own descriptors. One
     // question, asked once: it decides both the flush below and the start mode
-    // further down.
-    var inherits = output == null && !readerGone() && !_stdoutIsGone;
+    // further down. When [stdin] is supplied, the child needs a pipe we own
+    // and cannot inherit this process's stdio.
+    var inherits =
+        stdin == null && output == null && !readerGone() && !_stdoutIsGone;
 
     // Dart's `stdout` is asynchronous when it is a pipe, and an inheriting
     // child writes to that same descriptor directly — so without this a task's
@@ -140,11 +143,16 @@ final class SystemProcessStarter implements ProcessStarter {
     );
 
     if (!inherits) {
-      // A piped child gets a stdin this process holds open and never fills, so
-      // a program that reads stdin when it is not a terminal waits for input
-      // that cannot come while `exitCode` waits for it. An inheriting child
-      // has the real stdin and needs none of this.
-      unawaited(process.stdin.close().catchError((Object _) {}));
+      // A piped child gets a stdin this process holds open and never fills
+      // unless [stdin] was supplied, so a program that reads stdin when it is
+      // not a terminal waits for input that cannot come while `exitCode`
+      // waits for it. An inheriting child has the real stdin and needs none
+      // of this.
+      if (stdin != null) {
+        _writeAndCloseStdin(process.stdin, stdin);
+      } else {
+        unawaited(process.stdin.close().catchError((Object _) {}));
+      }
     }
 
     // Drained, not left to fill. A piped child whose output nobody collects
@@ -258,6 +266,7 @@ final class SystemProcessStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async {
     final process = await Process.start(
       executable,
@@ -268,12 +277,14 @@ final class SystemProcessStarter implements ProcessStarter {
       includeParentEnvironment: false,
       runInShell: runInShell,
     );
-    // Closed at once: a program that reads its input when it is not a
-    // terminal would otherwise wait for a line that never comes, and a verb
-    // capturing it has no way to type one. A close that fails because the
-    // child has already gone is not a failure of this run — unhandled, it
-    // would end the isolate at 255, which is why `start` swallows it too.
-    unawaited(process.stdin.close().catchError((Object _) {}));
+    // Closed at once (after writing [stdin] if supplied): a program that
+    // reads its input when it is not a terminal would otherwise wait for a
+    // line that never comes.
+    if (stdin != null) {
+      _writeAndCloseStdin(process.stdin, stdin);
+    } else {
+      unawaited(process.stdin.close().catchError((Object _) {}));
+    }
     // Decoded leniently, for the reason the streaming path gives: one byte
     // that is not UTF-8 must not turn a program's answer into an exception.
     final out = StringBuffer();
@@ -363,6 +374,18 @@ final class SystemProcessStarter implements ProcessStarter {
 
 /// Where the output of a child goes when nobody is reading this process.
 void _nowhere(String line) {}
+
+/// Writes [input] to [sink] and closes it without letting early-exit pipe
+/// errors escape as unhandled async errors.
+void _writeAndCloseStdin(IOSink sink, String input) {
+  unawaited(sink.done.catchError((Object _) {}));
+  try {
+    sink.add(utf8.encode(input));
+  } on Object {
+    // Sink may already be closed if the child exited immediately.
+  }
+  unawaited(sink.close().catchError((Object _) {}));
+}
 
 /// Whether [error] is the reader having gone away, which is an ordinary end
 /// for a writer rather than a fault.

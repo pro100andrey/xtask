@@ -31,6 +31,7 @@ final class _Starter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
   }) async => code;
 
   @override
@@ -43,6 +44,7 @@ final class _Starter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async => (exitCode: code, stdout: '', stderr: '');
 }
 

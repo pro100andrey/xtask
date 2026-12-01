@@ -266,23 +266,28 @@ Future<int> tagRelease(
     context.log('⊘ the GitHub release $tag is there already');
     return ExitCode.success;
   }
-  // gh takes no empty notes: a version with none is released under its name
+  // gh takes no empty notes: a version with none is released under its name;
+  // passed over stdin to avoid Windows' 32 KB command-line length limit.
   final body = notes.isEmpty ? release : notes;
   final isPrerelease = prerelease ?? version.split('+').first.contains('-');
-  final created = await context.capture([
-    'gh',
-    'release',
-    'create',
-    tag,
-    '--verify-tag',
-    '--title',
-    release,
-    if (isPrerelease) '--prerelease',
-    if (latest case final explicit?)
-      if (explicit) '--latest' else '--latest=false',
-    '--notes',
-    body,
-  ], workingDirectory: context.root);
+  final created = await context.capture(
+    [
+      'gh',
+      'release',
+      'create',
+      tag,
+      '--verify-tag',
+      '--title',
+      release,
+      if (isPrerelease) '--prerelease',
+      if (latest case final explicit?)
+        if (explicit) '--latest' else '--latest=false',
+      '--notes-file',
+      '-',
+    ],
+    workingDirectory: context.root,
+    stdin: body,
+  );
   if (created.exitCode != 0) {
     context.log(
       '`gh release create $tag` failed: ${created.stderr.trim()}; the tag '

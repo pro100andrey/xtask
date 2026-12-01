@@ -50,6 +50,15 @@ final class ExecutableResolver {
     isRunnable: Platform.isWindows ? _existsOnWindows : _executableOnPosix,
   );
 
+  /// A copy of this resolver reading `PATH` and `PATHEXT` from [environment].
+  ExecutableResolver withEnvironment(Map<String, String> environment) =>
+      ExecutableResolver(
+        environment: environment,
+        windows: windows,
+        os: os,
+        isRunnable: isRunnable,
+      );
+
   /// Where `PATH` and `PATHEXT` are read from.
   final Map<String, String> environment;
 

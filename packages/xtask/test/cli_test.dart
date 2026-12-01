@@ -39,6 +39,7 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
   }) async {
     started.add(Started(executable, arguments, workingDirectory));
     return codes[p.basename(executable)] ?? ExitCode.success;
@@ -54,6 +55,7 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async {
     started.add(Started(executable, arguments, workingDirectory));
     return (

@@ -29,6 +29,7 @@ final class _NoProcesses implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
   }) => throw StateError('nothing here starts a process');
 
   @override
@@ -41,6 +42,7 @@ final class _NoProcesses implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) => throw StateError('nothing here starts a process');
 }
 

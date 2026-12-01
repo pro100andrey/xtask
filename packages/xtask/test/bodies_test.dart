@@ -901,5 +901,19 @@ void main() {
         throwsA(isA<RunFailure>()),
       );
     });
+
+    test('mergeEnvironment folds case on Windows for set and unset', () {
+      final merged = mergeEnvironment(
+        const {'Path': r'C:\bin', 'Token': 'abc', 'Keep': '1'},
+        windows: true,
+        unset: const ['TOKEN', 'missing'],
+        set: const {'PATH': r'D:\bin', 'newVar': '2'},
+      );
+      expect(merged, {
+        'Keep': '1',
+        'PATH': r'D:\bin',
+        'newVar': '2',
+      });
+    });
   });
 }

@@ -12,6 +12,8 @@ library;
 import 'dart:async';
 import 'dart:io' show ProcessException;
 
+import 'package:path/path.dart' as p;
+
 import 'bodies.dart';
 import 'boundary.dart';
 import 'budget.dart';
@@ -1262,90 +1264,222 @@ final class Executor {
       lines.relay(line);
     }
 
+    late final VerbContext context;
+
+    Future<int> runProcess(
+      List<String> argv, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment = true,
+      Duration? timeout,
+      String? stdin,
+    }) async {
+      final (
+        :executable,
+        :arguments,
+        :directory,
+        :environment,
+        :runInShell,
+      ) = _prepareForVerb(
+        body,
+        argv,
+        workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+        scratchDirectories: activeScratchDirectories(context),
+      );
+      out.flush();
+      // Not started at all once the run has been told to stop: a verb that
+      // runs a program per file would otherwise start each one only to have it
+      // stopped at once.
+      if (_signal != null) {
+        return SystemProcessStarter.interrupted;
+      }
+      return starter.start(
+        executable,
+        arguments,
+        workingDirectory: directory,
+        environment: environment,
+        runInShell: runInShell,
+        timeout: timeout,
+        until: interruption?.reached,
+        output: (lines.live && stdin == null) ? null : lines.relay,
+        stdin: stdin,
+      );
+    }
+
+    Future<Captured> captureProcess(
+      List<String> argv, {
+      required bool echo,
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment = true,
+      Duration? timeout,
+      String? stdin,
+    }) async {
+      final (
+        :executable,
+        :arguments,
+        :directory,
+        :environment,
+        :runInShell,
+      ) = _prepareForVerb(
+        body,
+        argv,
+        workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+        scratchDirectories: activeScratchDirectories(context),
+      );
+      if (echo) {
+        out.flush();
+      }
+      if (_signal != null) {
+        return _capturedNothing;
+      }
+      return starter.capture(
+        executable,
+        arguments,
+        workingDirectory: directory,
+        environment: environment,
+        runInShell: runInShell,
+        timeout: timeout,
+        until: interruption?.reached,
+        echo: echo ? lines.relay : null,
+        stdin: stdin,
+      );
+    }
+
+    String? locateExecutable(
+      String name, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment = true,
+    }) {
+      final resolver = _verbResolver(
+        body,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+      ).resolver;
+      final directory = _verbDirectory(
+        body,
+        workingDirectory,
+        scratchDirectories: activeScratchDirectories(context),
+      );
+      return resolver.resolve(name, from: directory);
+    }
+
+    context = VerbContext(
+      args: body.arguments,
+      env: body.environment,
+      root: bodies.root,
+      workingDirectory: body.workingDirectory,
+      log: log,
+      out: out,
+      member: body.member,
+      isInterrupted: () => _signal != null,
+      interrupted: interruption?.reached,
+      start: runProcess,
+      startWith: runProcess,
+      collect: (argv, {workingDirectory, timeout}) => captureProcess(
+        argv,
+        workingDirectory: workingDirectory,
+        timeout: timeout,
+        echo: false,
+      ),
+      collectWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) => captureProcess(
+            argv,
+            workingDirectory: workingDirectory,
+            env: env,
+            unsetEnv: unsetEnv,
+            includeParentEnvironment: includeParentEnvironment,
+            timeout: timeout,
+            stdin: stdin,
+            echo: false,
+          ),
+      relay: (argv, {workingDirectory, timeout}) => captureProcess(
+        argv,
+        workingDirectory: workingDirectory,
+        timeout: timeout,
+        echo: true,
+      ),
+      relayWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) => captureProcess(
+            argv,
+            workingDirectory: workingDirectory,
+            env: env,
+            unsetEnv: unsetEnv,
+            includeParentEnvironment: includeParentEnvironment,
+            timeout: timeout,
+            stdin: stdin,
+            echo: true,
+          ),
+      locate: locateExecutable,
+      locateWith: locateExecutable,
+    );
+
     // `Future.sync`, so a verb that throws before it returns a future is
     // flushed too.
-    return Future.sync(
-      () => implementation(
-        VerbContext(
-          args: body.arguments,
-          env: body.environment,
-          root: bodies.root,
-          workingDirectory: body.workingDirectory,
-          log: log,
-          out: out,
-          member: body.member,
-          // The same resolution and the same starter a `run:` body gets, so
-          // a verb that runs a program keeps the resolver's answers rather
-          // than reaching for `Process.start` and losing them.
-          start: (argv, {workingDirectory}) {
-            final (:executable, :arguments, :directory, :runInShell) =
-                _prepareForVerb(body, argv, workingDirectory);
-            out.flush();
-            // Not started at all once the run has been told to stop: a verb
-            // that runs a program per file would otherwise start each one only
-            // to have it stopped at once.
-            if (_signal != null) {
-              return Future.value(SystemProcessStarter.interrupted);
-            }
-            return starter.start(
-              executable,
-              arguments,
-              workingDirectory: directory,
-              environment: body.environment,
-              runInShell: runInShell,
-              until: interruption?.reached,
-              output: lines.live ? null : lines.relay,
-            );
-          },
-          collect: (argv, {workingDirectory, timeout}) {
-            final (:executable, :arguments, :directory, :runInShell) =
-                _prepareForVerb(body, argv, workingDirectory);
-            // No flush: a capture shows nothing, so there is no order to
-            // keep, and flushing split `out.write('git is: ')` from the
-            // version the verb was about to write after it.
-            if (_signal != null) {
-              return Future.value(_capturedNothing);
-            }
-            return starter.capture(
-              executable,
-              arguments,
-              workingDirectory: directory,
-              environment: body.environment,
-              runInShell: runInShell,
-              timeout: timeout,
-              until: interruption?.reached,
-            );
-          },
-          // `collect`, shown where `run` shows a program's output — after
-          // whatever the verb had half-written, for `start`'s reason.
-          relay: (argv, {workingDirectory, timeout}) {
-            final (:executable, :arguments, :directory, :runInShell) =
-                _prepareForVerb(body, argv, workingDirectory);
-            out.flush();
-            if (_signal != null) {
-              return Future.value(_capturedNothing);
-            }
-            return starter.capture(
-              executable,
-              arguments,
-              workingDirectory: directory,
-              environment: body.environment,
-              runInShell: runInShell,
-              timeout: timeout,
-              until: interruption?.reached,
-              echo: lines.relay,
-            );
-          },
-          // From the directory a start given the same `workingDirectory:`
-          // would use, under the same rules — or the answer is about a
-          // different program than the one `run` would start.
-          locate: (name, {workingDirectory}) => bodies.resolver.resolve(
-            name,
-            from: _verbDirectory(body, workingDirectory),
-          ),
-        ),
-      ),
-    ).whenComplete(out.flush);
+    return Future.sync(() => implementation(context)).whenComplete(out.flush);
+  }
+
+  ({ExecutableResolver resolver, Map<String, String> environment})
+  _verbResolver(
+    Resolved body, {
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+  }) {
+    final customized =
+        env != null || unsetEnv != null || !includeParentEnvironment;
+    if (!customized) {
+      return (resolver: bodies.resolver, environment: body.environment);
+    }
+    final windows = bodies.resolver.windows;
+    final environment = mergeEnvironment(
+      includeParentEnvironment ? body.environment : const {},
+      unset: unsetEnv ?? const [],
+      set: env ?? const {},
+      windows: windows,
+    );
+    bool touchesSearchEnv(String name) {
+      final folded = windows ? name.toUpperCase() : name;
+      return folded == 'PATH' || (windows && folded == 'PATHEXT');
+    }
+
+    final changesSearchEnv =
+        !includeParentEnvironment ||
+        (env != null && env.keys.any(touchesSearchEnv)) ||
+        (unsetEnv != null && unsetEnv.any(touchesSearchEnv));
+    return (
+      resolver: changesSearchEnv
+          ? bodies.resolver.withEnvironment(environment)
+          : bodies.resolver,
+      environment: environment,
+    );
   }
 
   /// A program a verb asked for, resolved the way a `run:` body is.
@@ -1359,26 +1493,45 @@ final class Executor {
     String executable,
     List<String> arguments,
     String directory,
+    Map<String, String> environment,
     bool runInShell,
   })
-  _prepareForVerb(Resolved body, List<String> argv, String? written) {
+  _prepareForVerb(
+    Resolved body,
+    List<String> argv,
+    String? written, {
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+    Set<String> scratchDirectories = const {},
+  }) {
     if (argv.isEmpty) {
       throw RunFailure(
         ExitCode.invalidFile,
         'verb of task `${body.task.name}` asked to run nothing',
       );
     }
-    final directory = _verbDirectory(body, written);
-    final executable = bodies.resolver.resolve(argv.first, from: directory);
+    final directory = _verbDirectory(
+      body,
+      written,
+      scratchDirectories: scratchDirectories,
+    );
+    final (:resolver, :environment) = _verbResolver(
+      body,
+      env: env,
+      unsetEnv: unsetEnv,
+      includeParentEnvironment: includeParentEnvironment,
+    );
+    final executable = resolver.resolve(argv.first, from: directory);
     if (executable == null) {
       throw RunFailure(
         ExitCode.missingTool,
         'task `${body.task.name}`: '
-        '${bodies.resolver.missingToolMessage(argv.first, from: directory)}',
+        '${resolver.missingToolMessage(argv.first, from: directory)}',
       );
     }
     final arguments = argv.skip(1).toList();
-    final runInShell = bodies.resolver.needsShell(executable);
+    final runInShell = resolver.needsShell(executable);
     if (runInShell) {
       refuseShellMetacharacters(body.task.name, executable, arguments);
     }
@@ -1386,6 +1539,7 @@ final class Executor {
       executable: executable,
       arguments: arguments,
       directory: directory,
+      environment: environment,
       runInShell: runInShell,
     );
   }
@@ -1393,21 +1547,33 @@ final class Executor {
   /// Where a verb's own process starts, refusing what the root does not own.
   ///
   /// Relative to the repository root, as every other path in the file is, and
-  /// asked the boundary: `p.join` walks straight up a `..`. Code 2 rather than
-  /// 1, for the reason `remove` answers 2 on the same question — a path
-  /// outside the repository is the project being wrong about what it owns.
-  String _verbDirectory(Resolved body, String? written) {
+  /// asked the boundary: `p.join` walks straight up a `..`. Paths inside an
+  /// active [VerbContext.withScratchDir] are permitted for its duration. Code 2
+  /// rather than 1, for the reason `remove` answers 2 on the same question — a
+  /// path outside the repository is the project being wrong about what it owns.
+  String _verbDirectory(
+    Resolved body,
+    String? written, {
+    Set<String> scratchDirectories = const {},
+  }) {
     if (written == null) {
       return body.workingDirectory;
     }
     final where = verbDirectoryUnderRoot(bodies.root, written);
-    if (where == null) {
-      throw RunFailure(
-        ExitCode.invalidFile,
-        verbDirectoryLeavesRoot(task: body.task.name, written: written),
-      );
+    if (where != null) {
+      return where;
     }
-    return where;
+    if (p.isAbsolute(written)) {
+      for (final scratch in scratchDirectories) {
+        if (verbDirectoryUnderRoot(scratch, written) case final allowed?) {
+          return allowed;
+        }
+      }
+    }
+    throw RunFailure(
+      ExitCode.invalidFile,
+      verbDirectoryLeavesRoot(task: body.task.name, written: written),
+    );
   }
 }
 

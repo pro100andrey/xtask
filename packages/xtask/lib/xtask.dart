@@ -19,7 +19,15 @@ import 'src/style.dart';
 // Re-exported rather than restated. A second declaration of `Verb` or of what
 // a verb is handed would be two lists of the same thing, which is the defect
 // this package exists to remove.
-export 'src/context.dart' show Captured, LogSink, Verb, VerbContext;
+export 'src/context.dart'
+    show
+        CaptureProcess,
+        Captured,
+        LocateExecutable,
+        LogSink,
+        StartProcess,
+        Verb,
+        VerbContext;
 
 // **Reading the model, never running it.** A project's own entry point
 // sometimes has to ask the file a question before it hands the run over —

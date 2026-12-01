@@ -2,7 +2,10 @@
 /// is built on.
 library;
 
-import 'dart:io' show Directory, File;
+import 'dart:async';
+import 'dart:io' show Directory, File, FileSystemException;
+
+import 'package:path/path.dart' as p;
 
 import 'boundary.dart';
 import 'errors.dart';
@@ -39,6 +42,46 @@ String unknownVerb({
 /// that has to read a program's output rather than pass it through.
 typedef Captured = ({int exitCode, String stdout, String stderr});
 
+/// Extended process-start callback used by [VerbContext.run].
+typedef StartProcess =
+    Future<int> Function(
+      List<String> argv, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment,
+      Duration? timeout,
+      String? stdin,
+    });
+
+/// Extended process-capture callback used by [VerbContext.capture] and
+/// [VerbContext.tee].
+typedef CaptureProcess =
+    Future<Captured> Function(
+      List<String> argv, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment,
+      Duration? timeout,
+      String? stdin,
+    });
+
+/// Extended executable-lookup callback used by [VerbContext.which].
+typedef LocateExecutable =
+    String? Function(
+      String name, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment,
+    });
+
+/// Active scratch directory paths authorized while
+/// [VerbContext.withScratchDir] is running.
+Set<String> activeScratchDirectories(VerbContext context) =>
+    Set.unmodifiable(context._scratchDirectories);
+
 /// Everything a verb is given.
 final class VerbContext {
   /// [locate], [collect] and [relay] are the engine's; a context built by
@@ -57,8 +100,39 @@ final class VerbContext {
     this.locate,
     this.collect,
     this.relay,
+    this.startWith,
+    this.locateWith,
+    this.collectWith,
+    this.relayWith,
+    bool Function()? isInterrupted,
+    Future<void>? interrupted,
     LogSink? out,
-  }) : out = out ?? LogSink(log);
+  }) : _isInterrupted = isInterrupted ?? _notInterrupted,
+       _interruptedOverride = interrupted,
+       out = out ?? LogSink(log);
+
+  static bool _notInterrupted() => false;
+  final bool Function() _isInterrupted;
+  final Future<void>? _interruptedOverride;
+  Future<void>? _defaultInterrupted;
+  final _scratchDirectories = <String>{};
+
+  /// Whether the run has received a stop signal (such as Ctrl-C / `SIGTERM`).
+  ///
+  /// Long-running verbs performing HTTP polls or wait loops check this to abort
+  /// promptly instead of waiting out multi-minute delays after interruption.
+  /// After aborting on interruption, the verb should return a non-zero exit
+  /// code (such as `ExitCode.taskFailed` or `ExitCode.interrupted`).
+  bool get isInterrupted => _isInterrupted();
+
+  /// Completes once the run receives a stop signal, or never completes when
+  /// created in a test context without interruption wiring.
+  ///
+  /// When this completes, an interrupted verb should still return a non-zero
+  /// exit code rather than treating cancellation as success.
+  Future<void> get interrupted =>
+      _interruptedOverride ??
+      (_defaultInterrupted ??= Completer<void>().future);
 
   /// Everything the body was given, in one list: the task's `args:` with any
   /// `\$all` and `\$each` already standing for what they name, then whatever
@@ -149,8 +223,15 @@ final class VerbContext {
   final Future<int> Function(List<String> argv, {String? workingDirectory})
   start;
 
+  /// Extended process-start callback supporting `env`, `unsetEnv`,
+  /// `includeParentEnvironment`, `timeout`, and `stdin`.
+  final StartProcess? startWith;
+
   /// How a program is found on this verb's behalf. Use [which].
   final String? Function(String name, {String? workingDirectory})? locate;
+
+  /// Extended lookup callback supporting per-call environment overrides.
+  final LocateExecutable? locateWith;
 
   /// How a program is run to the end with its output kept. Use [capture].
   final Future<Captured> Function(
@@ -159,6 +240,9 @@ final class VerbContext {
     Duration? timeout,
   })?
   collect;
+
+  /// Extended capture callback supporting per-call env and stdin overrides.
+  final CaptureProcess? collectWith;
 
   /// How a program is run to the end with its output kept and shown. Use
   /// [tee].
@@ -169,6 +253,58 @@ final class VerbContext {
   })?
   relay;
 
+  /// Extended tee callback supporting per-call env and stdin overrides.
+  final CaptureProcess? relayWith;
+
+  /// Runs [body] with a temporary scratch directory cleaned up on completion.
+  ///
+  /// For the duration of [body], paths inside that scratch directory are
+  /// permitted as `workingDirectory:` in [run], [capture], [tee], and [which]
+  /// even though it sits outside [root].
+  ///
+  /// [prefix] must be a flat name without path separators or `..`.
+  Future<T> withScratchDir<T>(
+    Future<T> Function(Directory dir) body, {
+    String prefix = 'xtask_scratch_',
+  }) async {
+    if (prefix.contains('/') ||
+        prefix.contains(r'\') ||
+        prefix.contains('..')) {
+      throw ArgumentError.value(
+        prefix,
+        'prefix',
+        'must be a flat name without path separators or `..`',
+      );
+    }
+    final directory = Directory.systemTemp.createTempSync(prefix);
+    final raw = p.normalize(directory.path);
+    String? real;
+    try {
+      real = directory.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      real = null;
+    }
+    _scratchDirectories.add(raw);
+    if (real != null) {
+      _scratchDirectories.add(real);
+    }
+    try {
+      return await body(directory);
+    } finally {
+      _scratchDirectories.remove(raw);
+      if (real != null) {
+        _scratchDirectories.remove(real);
+      }
+      if (directory.existsSync()) {
+        try {
+          directory.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Best-effort cleanup of scratch files.
+        }
+      }
+    }
+  }
+
   /// Runs [argv] the way a `run:` body is run, and answers with its code.
   ///
   /// Logic goes in Dart, so a verb has to be able to run a program without
@@ -176,28 +312,80 @@ final class VerbContext {
   /// refusal to hand `cmd.exe` a metacharacter through a batch shim, and the
   /// exit code that says a tool is missing rather than broken.
   ///
-  /// [workingDirectory] is a path from the repository root, written the way
-  /// the file writes one, and an absolute one is allowed where it lands inside
-  /// the root — so passing this context's own directory back in says what it
-  /// looks like it says. Left null it is the task's own, which under `each:`
-  /// is already the member's.
+  /// [workingDirectory] is a path from the repository root (or inside an active
+  /// [withScratchDir]), written the way the file writes one; left null it is
+  /// the task's own, which under `each:` is already the member's.
   ///
-  /// It is passed through as written rather than defaulted here, so the engine
-  /// can still tell a path a verb wrote from one it handed out.
-  Future<int> run(List<String> argv, {String? workingDirectory}) =>
-      start(argv, workingDirectory: workingDirectory);
+  /// Per-call [env], [unsetEnv], and [includeParentEnvironment] customize the
+  /// child's environment without dropping batch-shim checks or masking of
+  /// startup `secret-env:` values (`secret-env:` stays startup-only);
+  /// [timeout] kills an overrun child (answering 124); [stdin] supplies initial
+  /// standard input text and closes the stream.
+  Future<int> run(
+    List<String> argv, {
+    String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+    Duration? timeout,
+    String? stdin,
+  }) {
+    if (startWith case final extended?) {
+      return extended(
+        argv,
+        workingDirectory: workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+        timeout: timeout,
+        stdin: stdin,
+      );
+    }
+    if (env != null ||
+        unsetEnv != null ||
+        !includeParentEnvironment ||
+        timeout != null ||
+        stdin != null) {
+      return Future.error(
+        StateError(
+          'this VerbContext was built without `startWith`, so per-call '
+          '`env`/`unsetEnv`/`includeParentEnvironment`/`timeout`/`stdin` '
+          'cannot be applied; the engine always gives one, and a test using '
+          'them has to as well',
+        ),
+      );
+    }
+    return start(argv, workingDirectory: workingDirectory);
+  }
 
   /// The file [name] would start as, absolute, or `null` when nothing would.
   ///
   /// The lookup a `run:` body gets — `PATH`, `PATHEXT` on Windows, a name with
   /// a separator taken as a path from [workingDirectory], under [run]'s rules
-  /// for it — so a verb that has to decide before it starts something asks
-  /// the same question the start will, given the same directory. The first
-  /// project to migrate wrote its own `PATH` walk for this, and a second one
-  /// is a second set of Windows rules to get wrong. A [workingDirectory]
-  /// outside the repository is refused, as [run] refuses it, rather than
-  /// answered `null`.
-  String? which(String name, {String? workingDirectory}) {
+  /// for it. A [workingDirectory] outside the repository (unless inside an
+  /// active [withScratchDir]) is refused, as [run] refuses it.
+  String? which(
+    String name, {
+    String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+  }) {
+    if (locateWith case final extended?) {
+      return extended(
+        name,
+        workingDirectory: workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+      );
+    }
+    if (env != null || unsetEnv != null || !includeParentEnvironment) {
+      throw StateError(
+        'this VerbContext was built without `locateWith`, so per-call '
+        'environment overrides on `which` cannot be applied',
+      );
+    }
     final locate = this.locate;
     if (locate == null) {
       throw StateError(
@@ -212,30 +400,49 @@ final class VerbContext {
   /// Runs [argv] to the end and answers with its exit code and its output,
   /// [Captured] whole rather than streamed.
   ///
-  /// Started exactly as [run] starts it — the same lookup, the same refusal
-  /// to hand `cmd.exe` a metacharacter through a batch shim, the same `3`
-  /// with the same sentence when nothing on `PATH` answers to the name, the
-  /// same rules for [workingDirectory]. **Without this a verb that had to read
-  /// what a program said reached for `Process.run`**, and lost every one of
-  /// those. Nothing is shown while it runs, and its standard input is closed.
-  ///
-  /// [timeout] is the one thing a verb can say about a program it waits on:
-  /// one that outlives it is asked to stop, then made to, and answers 124 —
-  /// `timeout(1)`'s number — with whatever it had written. A `do:` cannot
-  /// carry a `timeout:`, and wrapping this call in `Future.timeout` would
-  /// leave the program running. Like a task's `timeout:`, it does not reach
-  /// the program's own children.
+  /// Started as [run] starts it, with optional [env], [unsetEnv],
+  /// [includeParentEnvironment], [timeout], and [stdin]. Standard input is
+  /// closed once [stdin] (if any) is written.
   Future<Captured> capture(
     List<String> argv, {
     String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
     Duration? timeout,
+    String? stdin,
   }) {
+    if (collectWith case final extended?) {
+      return extended(
+        argv,
+        workingDirectory: workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+        timeout: timeout,
+        stdin: stdin,
+      );
+    }
+    if (env != null ||
+        unsetEnv != null ||
+        !includeParentEnvironment ||
+        stdin != null) {
+      return Future.error(
+        StateError(
+          'this VerbContext was built without `collectWith`, so per-call '
+          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
+          'applied',
+        ),
+      );
+    }
     final collect = this.collect;
     if (collect == null) {
-      throw StateError(
-        'this VerbContext was built without `collect`, so `capture` cannot '
-        'run anything; the engine always gives one, and a test calling '
-        '`capture` has to as well',
+      return Future.error(
+        StateError(
+          'this VerbContext was built without `collect`, so `capture` cannot '
+          'run anything; the engine always gives one, and a test calling '
+          '`capture` has to as well',
+        ),
       );
     }
     return collect(
@@ -245,34 +452,56 @@ final class VerbContext {
     );
   }
 
-  /// [capture], with the output shown as it arrives — as [run] shows it.
-  ///
-  /// **For a program a verb waits minutes on and then reads.** [run] shows
-  /// the output and keeps none of it; [capture] keeps it and shows nothing
-  /// until the program has ended, so a verb that needed a benchmark's report
-  /// printed it all at the end and left the screen blank for the minutes
-  /// before. Everything else is [capture]'s: the start, the `3` for a program
-  /// nothing answers to, the rules for [workingDirectory], the closed standard
-  /// input, and [timeout] answering 124.
-  ///
-  /// Shown a line at a time through [log], stdout's and stderr's in the order
-  /// they arrived, so under `-j` it is collected with the rest of the task's
-  /// output and on a folding host it lands inside the task's section. What
-  /// [Captured] holds is each stream as the program wrote it.
+  /// [capture], with stdout and stderr streamed line-by-line to [log] as they
+  /// arrive — as [run] shows them, with [out] flushed first — while keeping
+  /// both streams separate in [Captured].
   Future<Captured> tee(
     List<String> argv, {
     String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
     Duration? timeout,
+    String? stdin,
   }) {
-    final relay = this.relay;
-    if (relay == null) {
-      throw StateError(
-        'this VerbContext was built without `relay`, so `tee` cannot run '
-        'anything; the engine always gives one, and a test calling `tee` has '
-        'to as well',
+    if (relayWith case final extended?) {
+      return extended(
+        argv,
+        workingDirectory: workingDirectory,
+        env: env,
+        unsetEnv: unsetEnv,
+        includeParentEnvironment: includeParentEnvironment,
+        timeout: timeout,
+        stdin: stdin,
       );
     }
-    return relay(argv, workingDirectory: workingDirectory, timeout: timeout);
+    if (env != null ||
+        unsetEnv != null ||
+        !includeParentEnvironment ||
+        stdin != null) {
+      return Future.error(
+        StateError(
+          'this VerbContext was built without `relayWith`, so per-call '
+          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
+          'applied',
+        ),
+      );
+    }
+    final relay = this.relay;
+    if (relay == null) {
+      return Future.error(
+        StateError(
+          'this VerbContext was built without `relay`, so `tee` cannot run '
+          'anything; the engine always gives one, and a test calling `tee` has '
+          'to as well',
+        ),
+      );
+    }
+    return relay(
+      argv,
+      workingDirectory: workingDirectory,
+      timeout: timeout,
+    );
   }
 }
 
@@ -378,10 +607,12 @@ abstract interface class ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
   });
 
   /// Runs [executable] with [arguments] to the end, with its standard input
-  /// closed, and answers with its code and each output stream whole.
+  /// closed after writing [stdin] if supplied, and answers with its code and
+  /// each output stream whole.
   ///
   /// The one way a body's output is kept rather than shown: only a verb asks
   /// for it, through [VerbContext.capture], and only because it has to read
@@ -402,5 +633,6 @@ abstract interface class ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   });
 }

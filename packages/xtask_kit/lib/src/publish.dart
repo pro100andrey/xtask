@@ -214,7 +214,7 @@ Set<String> servedVersions(String body) {
 Verb pubPublish(
   PubPackage package, {
   RegistryProbe probe = askRegistry,
-  Future<void> Function(Duration delay) pause = _delay,
+  Future<void> Function(Duration delay)? pause,
 }) =>
     (context) => publishToPub(context, package, probe: probe, pause: pause);
 
@@ -265,7 +265,7 @@ Future<int> publishToPub(
   VerbContext context,
   PubPackage package, {
   RegistryProbe probe = askRegistry,
-  Future<void> Function(Duration delay) pause = _delay,
+  Future<void> Function(Duration delay)? pause,
 }) async {
   final directory = context.directory(package.directory);
   final pubspec = File(p.join(directory.path, 'pubspec.yaml'));
@@ -318,6 +318,9 @@ Future<int> publishToPub(
   final skip = package.alreadyServed == AlreadyServed.skip;
   if (skip) {
     final served = await _served(context, probe, registry, name, version);
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
     if (served == null) {
       return ExitCode.taskFailed;
     }
@@ -431,6 +434,9 @@ Future<int> publishToPub(
   // Asked again, just before the upload, in either mode: the checks above
   // take a while, and another run may have published the version meanwhile.
   final served = await _served(context, probe, registry, name, version);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (served == null) {
     return ExitCode.taskFailed;
   }
@@ -453,10 +459,17 @@ Future<int> publishToPub(
     'publish',
     '--force',
   ], workingDirectory: package.directory);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (published != ExitCode.success) {
     String why;
     try {
-      if ((await probe(registry, name)).contains(version)) {
+      final versions = await probe(registry, name);
+      if (context.isInterrupted) {
+        return ExitCode.taskFailed;
+      }
+      if (versions.contains(version)) {
         context.log(
           '`dart pub publish` answered $published, but ✓ $registry serves '
           '$release: the upload went through',
@@ -476,7 +489,13 @@ Future<int> publishToPub(
       }
       why = '$registry does not list it yet';
     } on Object catch (error) {
+      if (context.isInterrupted) {
+        return ExitCode.taskFailed;
+      }
       why = error is RegistryUnavailable ? error.reason : '$error';
+    }
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
     }
     context.log(
       '`dart pub publish` answered $published, and whether $release may have '
@@ -503,14 +522,33 @@ Future<int> publishToPub(
   );
   String? said;
   for (final delay in package.waits) {
-    await pause(delay);
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
+    if (pause == null) {
+      await _cancellableDelay(delay, context.interrupted);
+    } else if (delay > Duration.zero) {
+      await Future.any<void>([pause(delay), context.interrupted]);
+    } else {
+      await pause(delay);
+    }
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
     String? why;
     try {
-      if ((await probe(registry, name)).contains(version)) {
+      final versions = await probe(registry, name);
+      if (context.isInterrupted) {
+        return ExitCode.taskFailed;
+      }
+      if (versions.contains(version)) {
         context.log('✓ $registry serves $release');
         return await _tagged(context, package, release, ExitCode.success);
       }
     } on Object catch (error) {
+      if (context.isInterrupted) {
+        return ExitCode.taskFailed;
+      }
       // After the upload, a registry that cannot be asked is one more reason
       // to look again, not a verdict: what is being waited out is the
       // registry catching up. Whatever the probe threw — a project's own
@@ -518,10 +556,16 @@ Future<int> publishToPub(
       // `1`, the one answer the upload rules out.
       why = error is RegistryUnavailable ? error.reason : '$error';
     }
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
     if (why != null && why != said) {
       context.log('  $why');
     }
     said = why;
+  }
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
   }
   context.log(
     'the upload succeeded and is not undone, but $registry does not serve '
@@ -768,4 +812,30 @@ String? manifestField(String text, String key) =>
       _ => throw FormatException('`$key:` is not a string'),
     };
 
-Future<void> _delay(Duration delay) => Future<void>.delayed(delay);
+Future<void> _cancellableDelay(
+  Duration delay,
+  Future<void> interrupted,
+) async {
+  if (delay <= Duration.zero) {
+    return;
+  }
+  final completer = Completer<void>();
+  final timer = Timer(delay, () {
+    if (!completer.isCompleted) {
+      completer.complete();
+    }
+  });
+  unawaited(
+    interrupted.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }),
+  );
+  try {
+    await completer.future;
+  } finally {
+    timer.cancel();
+  }
+}

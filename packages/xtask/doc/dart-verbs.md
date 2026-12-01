@@ -43,21 +43,31 @@ Future<int> regen(VerbContext context) async {
   // context.run(...)  a program, started the way a `run:` body is —
   //                   PATH, PATHEXT, the batch rule, the exit codes.
   //                   `workingDirectory:` is a path from the repository
-  //                   root, and stays inside it; left out, it is the task's
+  //                   root (or an active `withScratchDir`), and stays inside
+  //                   it; left out, it is the task's.
+  //                   Optional `env:`, `unsetEnv:`, `includeParentEnvironment:`,
+  //                   `timeout:` (124 on overrun), and `stdin:`.
   // context.capture(...)
   //                   the same start, run to the end with its output kept:
   //                   `(exitCode:, stdout:, stderr:)`, each stream whole.
   //                   For a verb that has to read what a program said —
   //                   not `Process.run`, which loses everything above.
-  //                   `timeout:` stops one that outlives it, with 124
+  //                   Supports the same `env:`, `unsetEnv:`,
+  //                   `includeParentEnvironment:`, `timeout:`, and `stdin:`.
   // context.tee(...)
   //                   `capture`, with the output shown as it arrives,
   //                   the way `run` shows it — for a program the verb
   //                   waits minutes on and then reads
+  // context.withScratchDir((dir) async { ... })
+  //                   a temporary directory outside the root, cleaned up on
+  //                   exit and accepted as `workingDirectory:` while active
+  // context.isInterrupted / context.interrupted
+  //                   whether a Ctrl-C / SIGTERM was received (and a Future
+  //                   completing when it arrives) so long wait loops stop
   // context.which('code')
   //                   the file a start would find, or null — to decide
-  //                   before starting anything. Takes the same
-  //                   `workingDirectory:` `run` would be given
+  //                   before starting anything. Takes `workingDirectory:` and
+  //                   the same per-call env options `run` does
   // context.out      `log` as a StringSink, for a library that writes to
   //                  one; a last line without a newline is flushed for you
   // context.args     `args:` with `$all` expanded, then anything
@@ -233,6 +243,12 @@ final code = await regen(
 );
 expect(code, ExitCode.success);
 ```
+
+When a verb calls `run`, `which`, `capture`, or `tee` with `env`, `unsetEnv`,
+`includeParentEnvironment`, or `stdin`, or awaits `isInterrupted` /
+`interrupted`, pass `startWith`, `locateWith`, `collectWith`, `relayWith`,
+`isInterrupted`, and `interrupted` to `VerbContext` (an interrupted verb is
+expected to return a non-zero exit code).
 
 `start` is how `context.run` starts a program, so a fake one records what the
 verb asked for. `locate` and `collect` stand behind `which` and `capture` the
