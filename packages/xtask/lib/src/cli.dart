@@ -348,6 +348,7 @@ Future<int> _answer(
     sets: file.sets,
     verbs: known,
     environment: environment,
+    fileEnvironment: file.env,
     passedThrough: (task: task, arguments: arguments),
     cacheSets: cacheSets,
     only: only,

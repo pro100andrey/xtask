@@ -34,10 +34,17 @@ reason: the engine stops what it started, and a body that starts a server is
 the body's to stop. On Windows there is no `SIGTERM` to catch; Ctrl-C is
 handled the same way, and a process is ended at once rather than asked.
 
+For an `interactive: true` task (a REPL, debugger, or dev server watch loop),
+the engine leaves `SIGINT` (Ctrl-C) to the interactive child while it owns
+the terminal, while `SIGTERM` still stops both the child and the run.
+
 ### When the installed `xtask` handed the run over
 
 On Linux and macOS an interrupt the installed `xtask` receives is passed on
-to the run as a `SIGTERM`, and a `SIGTERM` as it is. On Windows nothing is
+to the run as a `SIGTERM`, and a `SIGTERM` as it is (when the handed-over plan
+contains an `interactive: true` task, the installed `xtask` leaves `SIGINT` to
+the foreground terminal group instead of converting it to `SIGTERM`, while
+still forwarding `SIGTERM`). On Windows nothing is
 passed on: `Process.kill` there does not deliver a signal, it ends the
 process, as the Dart SDK documents it — which would end the project's engine
 before it had stopped its run, printed its summary or written its report. A

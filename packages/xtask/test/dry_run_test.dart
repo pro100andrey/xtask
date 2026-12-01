@@ -82,6 +82,7 @@ void main() {
         sets: file.sets,
         verbs: verbs,
         environment: environment,
+        fileEnvironment: file.env,
       ),
       log: logged.add,
     );
@@ -701,6 +702,36 @@ void main() {
         await dry(yaml, 'smoke', resolver: on(OperatingSystem.linux)),
         ExitCode.missingTool,
       );
+    });
+  });
+
+  group('top-level env:', () {
+    test('appears in dry-run, yields to task env:/env-paths:, and drops on '
+        'env-unset:', () async {
+      final code = await dry(
+        '''
+version: 1
+env:
+  SHARED: top
+  OVERRIDE: top
+  DROP_ME: top
+tasks:
+  a:
+    desc: x
+    env-unset: [DROP_ME]
+    env: {OVERRIDE: task}
+    env-paths: {OUT_DIR: build}
+    run: [dart]
+''',
+        'a',
+      );
+      expect(code, ExitCode.success);
+      final text = output();
+      expect(text, contains('  env  unset DROP_ME'));
+      expect(text, contains('  env  SHARED=top'));
+      expect(text, contains('  env  OVERRIDE=task'));
+      expect(text, contains('  env  OUT_DIR='));
+      expect(text, isNot(contains('DROP_ME=top')));
     });
   });
 }

@@ -30,6 +30,7 @@ final class _NoProcesses implements ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   }) => throw StateError('nothing here starts a process');
 
   @override
@@ -84,6 +85,7 @@ void main() {
         ),
         sets: file.sets,
         verbs: verbs,
+        fileEnvironment: file.env,
       );
 
   Future<int> run(

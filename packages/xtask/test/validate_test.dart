@@ -270,9 +270,34 @@ void main() {
     test('and on its own it is clean', () {
       final report = check(
         'version: 1\ntasks:\n'
-        '  a: {desc: x, alone: true, run: [dart]}\n',
+        '  a: {desc: x, alone: true, run: [dart]}\n'
+        '  b: {desc: y, interactive: true, run: [dart]}\n',
       );
       expect(report.ok, isTrue, reason: report.toString());
+    });
+
+    test('`interactive:` beside redundant or contradicted keys', () {
+      final report = check(
+        'version: 1\n'
+        'sets:\n  s: {values: [one]}\n'
+        'tasks:\n'
+        '  a: {desc: x, interactive: true, alone: true, exclusive: [lock], '
+        'run: [dart]}\n'
+        '  b: {desc: y, interactive: true, serial: true, interruptible: true, '
+        r'each: s, run: [dart, $each]}'
+        '\n',
+      );
+      final said = report.toString();
+      expect(said, contains('both `interactive:` and `alone:`'));
+      expect(
+        said,
+        contains('task `a` is `interactive:` and holds `exclusive:`'),
+      );
+      expect(said, contains('task `b` is `interactive:` and is `serial:`'));
+      expect(
+        said,
+        contains('task `b` is `interactive:` and is `interruptible:`'),
+      );
     });
   });
 

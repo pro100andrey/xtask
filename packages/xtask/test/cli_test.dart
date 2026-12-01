@@ -40,6 +40,7 @@ final class FakeStarter implements ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   }) async {
     started.add(Started(executable, arguments, workingDirectory));
     return codes[p.basename(executable)] ?? ExitCode.success;

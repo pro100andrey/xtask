@@ -636,11 +636,22 @@ void _checkExclusive(XtaskFile file, List<XtaskFormatException> problems) {
 /// delete `alone:` would believe the one left behind still made it. A task
 /// with no body has nothing of its own to run alone.
 void _checkAlone(Task task, List<XtaskFormatException> problems) {
-  if (!task.alone) {
+  if (!task.runsAlone) {
     return;
   }
+  if (task.interactive && task.alone) {
+    problems.add(
+      XtaskFormatException(
+        'task `${task.name}` sets both `interactive:` and `alone:` — '
+        '`interactive:` already runs alone, so `alone:` is redundant. Drop '
+        '`alone:`',
+        task.span,
+      ),
+    );
+  }
+  final label = task.interactive ? 'interactive:' : 'alone:';
   final idle = <String>[];
-  if (task.body == null) {
+  if (task.body == null && !task.interactive) {
     idle.add(
       'has no body, so there is nothing of its own to run with nothing beside '
       'it. Drop `alone:`',
@@ -667,7 +678,7 @@ void _checkAlone(Task task, List<XtaskFormatException> problems) {
   for (final reason in idle) {
     problems.add(
       XtaskFormatException(
-        'task `${task.name}` is `alone:` and $reason',
+        'task `${task.name}` is `$label` and $reason',
         task.span,
       ),
     );

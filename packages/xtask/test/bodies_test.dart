@@ -915,5 +915,78 @@ void main() {
         'newVar': '2',
       });
     });
+
+    test('top-level env: inherits, yields to task overrides/unset, and '
+        'satisfies env-required:', () {
+      final resolver = BodyResolver(
+        root: tempRepo('top_env').path,
+        resolver: ExecutableResolver(
+          environment: const {'PATH': '/bin'},
+          windows: false,
+          isRunnable: (_) => true,
+        ),
+        environment: const {'ambient': '1', 'TOP_AND_AMB': 'from_ambient'},
+        fileEnvironment: const {
+          'TOP_ONLY': 'top',
+          'TOP_AND_AMB': 'from_top',
+          'OVERRIDDEN': 'from_top',
+          'REMOVED': 'from_top',
+          'EMPTY_TOP': '',
+        },
+      );
+      final file = parseXtaskFile('''
+version: 1
+tasks:
+  ok:
+    desc: x
+    env-required: [TOP_ONLY]
+    env-unset: [REMOVED]
+    env: {OVERRIDDEN: from_task}
+    run: [dart]
+  needs_nonempty:
+    desc: y
+    env-required: [EMPTY_TOP]
+    run: [dart]
+''');
+      final resolved = resolver.resolveTask(file.tasks['ok']!).single;
+      expect(resolved.environment, {
+        'ambient': '1',
+        'TOP_ONLY': 'top',
+        'TOP_AND_AMB': 'from_top',
+        'OVERRIDDEN': 'from_task',
+        'EMPTY_TOP': '',
+      });
+      expect(resolved.declaredEnvironment, {
+        'TOP_ONLY': 'top',
+        'TOP_AND_AMB': 'from_top',
+        'OVERRIDDEN': 'from_task',
+        'EMPTY_TOP': '',
+      });
+      expect(
+        () => resolver.resolveTask(file.tasks['needs_nonempty']!),
+        throwsA(isA<RunFailure>()),
+      );
+    });
+
+    test('top-level env: folds case on Windows against host and task keys', () {
+      final resolver = BodyResolver(
+        root: r'C:\repo',
+        resolver: windowsShims(),
+        environment: const {'Path': r'C:\bin', 'DropMe': 'host'},
+        fileEnvironment: const {'PATH': r'D:\top', 'DROPME': 'top'},
+      );
+      final file = parseXtaskFile(r'''
+version: 1
+tasks:
+  a:
+    desc: x
+    env-unset: [dropme]
+    env: {path: 'E:\task'}
+    run: [dart]
+''');
+      final resolved = resolver.resolveTask(file.tasks['a']!).single;
+      expect(resolved.environment, {'path': r'E:\task'});
+      expect(resolved.declaredEnvironment, {'path': r'E:\task'});
+    });
   });
 }

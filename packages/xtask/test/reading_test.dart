@@ -146,4 +146,169 @@ tasks:
       });
     });
   });
+
+  group('readTaskFile and planMembers', () {
+    test(
+      'returns immutable metadata matching xtask.yaml from subdirectories',
+      () {
+        writeFile(r'''
+version: 1
+entry: tool/xtask.dart
+env:
+  SHARED: yes
+gates: [check, empty-gate]
+sets:
+  pkgs: [packages/a]
+  flags: {values: [--fast]}
+tasks:
+  fmt:
+    desc: check formatting
+    gate: [check]
+    args: [--output=none, $each]
+    env: {MODE: strict}
+    env-required: [CI]
+    env-unset: [TEMP]
+    env-paths: {CACHE: .dart_tool}
+    exclusive: [repo]
+    platforms: [linux, macos]
+    each: pkgs
+    serial: true
+    timeout: 30
+    unchanged: pkgs
+    run: [dart, format]
+  bench:
+    desc: timed check
+    alone: true
+    all: flags
+    in: packages/a
+    interruptible: true
+    run: [dart, analyze, $all]
+  clean:
+    desc: clean dirs
+    do: remove
+  dev:
+    desc: interactive server
+    interactive: true
+    needs: [fmt]
+    then: [clean]
+    run: [dart, run, bin/dev.dart]
+  all:
+    desc: gate composite
+    needs: [fmt]
+''');
+        final sub = Directory(p.join(root.path, 'nested', 'dir'))
+          ..createSync(recursive: true);
+
+        final info = readTaskFile(workingDirectory: sub.path);
+        expect(info.root, p.absolute(root.path));
+        expect(info.path, p.join(info.root, xtaskFileName));
+        expect(info.entry, 'tool/xtask.dart');
+        expect(info.env, {'SHARED': 'yes'});
+        expect(info.gates, ['check', 'empty-gate']);
+        expect(info.sets, ['pkgs', 'flags']);
+        expect(info.tasks.keys.toList(), [
+          'fmt',
+          'bench',
+          'clean',
+          'dev',
+          'all',
+        ]);
+
+        final fmt = info.tasks['fmt']!;
+        expect(fmt.desc, 'check formatting');
+        expect(fmt.gate, ['check']);
+        expect(fmt.args, ['--output=none', r'$each']);
+        expect(fmt.env, {'MODE': 'strict'});
+        expect(fmt.envRequired, ['CI']);
+        expect(fmt.envUnset, ['TEMP']);
+        expect(fmt.envPaths, {'CACHE': '.dart_tool'});
+        expect(fmt.exclusive, ['repo']);
+        expect(fmt.platforms, ['linux', 'macos']);
+        expect(fmt.each, 'pkgs');
+        expect(fmt.serial, isTrue);
+        expect(fmt.timeout, 30);
+        expect(fmt.unchanged, 'pkgs');
+        expect(fmt.hasBody, isTrue);
+        expect(fmt.run, ['dart', 'format']);
+        expect(fmt.verb, isNull);
+        expect(fmt.interactive, isFalse);
+
+        final bench = info.tasks['bench']!;
+        expect(bench.alone, isTrue);
+        expect(bench.all, 'flags');
+        expect(bench.workingDirectory, 'packages/a');
+        expect(bench.interruptible, isTrue);
+
+        final clean = info.tasks['clean']!;
+        expect(clean.verb, 'remove');
+        expect(clean.run, isNull);
+
+        final dev = info.tasks['dev']!;
+        expect(dev.interactive, isTrue);
+        expect(dev.needs, ['fmt']);
+        expect(dev.then, ['clean']);
+
+        final composite = info.tasks['all']!;
+        expect(composite.hasBody, isFalse);
+
+        expect(() => info.gates.add('x'), throwsUnsupportedError);
+        expect(() => info.sets.add('x'), throwsUnsupportedError);
+        expect(() => info.env['X'] = 'y', throwsUnsupportedError);
+        expect(() => info.tasks['x'] = fmt, throwsUnsupportedError);
+        expect(() => fmt.gate.add('x'), throwsUnsupportedError);
+        expect(() => fmt.platforms.add('windows'), throwsUnsupportedError);
+        expect(() => fmt.args.add('x'), throwsUnsupportedError);
+        expect(() => fmt.env['X'] = 'y', throwsUnsupportedError);
+        expect(() => fmt.envRequired.add('X'), throwsUnsupportedError);
+        expect(() => fmt.envUnset.add('X'), throwsUnsupportedError);
+        expect(() => fmt.envPaths['X'] = 'y', throwsUnsupportedError);
+        expect(() => fmt.exclusive.add('x'), throwsUnsupportedError);
+        expect(() => fmt.run!.add('z'), throwsUnsupportedError);
+        expect(() => dev.needs.add('x'), throwsUnsupportedError);
+        expect(() => dev.then.add('x'), throwsUnsupportedError);
+
+        expect(planMembers('dev', workingDirectory: sub.path), [
+          'fmt',
+          'dev',
+          'clean',
+        ]);
+        expect(planMembers('check', workingDirectory: sub.path), ['fmt']);
+        expect(gateMembers('empty-gate', workingDirectory: sub.path), isEmpty);
+        expect(
+          () => planMembers('empty-gate', workingDirectory: sub.path),
+          throwsA(isA<XtaskFormatException>()),
+        );
+      },
+    );
+
+    test(
+      'throws XtaskFormatException on unknown task, cycle, or collision',
+      () {
+        writeFile('''
+version: 1
+gates: [dup]
+tasks:
+  dup: {desc: collides, run: [dart]}
+  a: {desc: a, needs: [b], run: [dart]}
+  b: {desc: b, needs: [a], run: [dart]}
+''');
+        expect(
+          () => planMembers('missing', workingDirectory: root.path),
+          throwsA(isA<XtaskFormatException>()),
+        );
+        expect(
+          () => planMembers('a', workingDirectory: root.path),
+          throwsA(isA<XtaskFormatException>()),
+        );
+        expect(
+          () => planMembers('dup', workingDirectory: root.path),
+          throwsA(isA<XtaskFormatException>()),
+        );
+        expect(
+          () => readTaskFile(workingDirectory: tempRepo('no_xtask').path),
+          throwsA(isA<XtaskFormatException>()),
+        );
+      },
+    );
+  });
 }

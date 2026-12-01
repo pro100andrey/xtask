@@ -227,6 +227,23 @@ Iterable<XtaskFormatException> _bodyCannotHonourIt(
       );
     }
   }
+  if (task.interactive) {
+    if (task.body is DoBody) {
+      yield XtaskFormatException(
+        'task `$name` is `interactive:` and its body is a verb. Attaching '
+        'terminal stdio and letting a child handle Ctrl-C applies only to '
+        'external processes under `run:`',
+        at('interactive') ?? task.span,
+      );
+    }
+    if (task.body == null) {
+      yield XtaskFormatException(
+        'task `$name` is `interactive:` and has no body to hand the terminal '
+        'to',
+        at('interactive') ?? task.span,
+      );
+    }
+  }
   if (!task.interruptible) {
     return;
   }

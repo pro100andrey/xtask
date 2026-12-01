@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/executables.dart';
 import 'package:xtask/src/exit_codes.dart';
+import 'package:xtask/src/model.dart';
 import 'package:xtask/src/project_entry.dart';
 
 import 'helpers.dart';
@@ -414,13 +415,17 @@ void main() {
       });
     });
 
-    Future<void> wired({required bool windows}) async {
+    Future<void> wired({
+      required bool windows,
+      bool forwardInterrupt = true,
+    }) async {
       final watching = passSignalsOn(
         ([signal = ProcessSignal.sigterm]) {
           sent.add(signal);
           return true;
         },
         windows: windows,
+        forwardInterrupt: forwardInterrupt,
         heard: heard.add,
         interrupts: interrupts.stream,
         terminations: terminations.stream,
@@ -441,6 +446,74 @@ void main() {
       await wired(windows: false);
       expect(sent, [ProcessSignal.sigterm, ProcessSignal.sigterm]);
       expect(heard, [ProcessSignal.sigint, ProcessSignal.sigterm]);
+    });
+
+    test('off Windows with forwardInterrupt: false leaves SIGINT alone while '
+        'still forwarding SIGTERM', () async {
+      await wired(windows: false, forwardInterrupt: false);
+      expect(sent, [ProcessSignal.sigterm]);
+      expect(heard, [ProcessSignal.sigint, ProcessSignal.sigterm]);
+    });
+
+    test('runsInteractiveTask detects interactive plans on the active '
+        'platform only', () {
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync('''
+version: 1
+gates: [dev]
+tasks:
+  repl: {desc: repl, interactive: true, run: [dart]}
+  win_repl: {desc: win repl, interactive: true, platforms: [windows], run: [dart]}
+  dev_step: {desc: step, gate: [dev], needs: [repl], run: [dart]}
+  plain: {desc: plain, run: [dart]}
+''');
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'repl'],
+          os: OperatingSystem.linux,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'dev'],
+          os: OperatingSystem.linux,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', '--dry-run', 'repl'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'win_repl'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'win_repl'],
+          os: OperatingSystem.windows,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'plain'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
     });
 
     test('on Windows, a Ctrl-C is only heard, and the run is not ended '

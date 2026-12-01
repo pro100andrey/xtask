@@ -105,7 +105,13 @@ void main() {
             'interruptible': {'const': true},
           },
         },
-      ], reason: '`interruptible: false` says nothing and is not refused');
+        {
+          'required': ['interactive'],
+          'properties': {
+            'interactive': {'const': true},
+          },
+        },
+      ], reason: 'false flags say nothing and are not refused');
     });
 
     test('a blank entry in a list of names, and a blank verb', () {

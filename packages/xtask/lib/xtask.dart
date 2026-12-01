@@ -53,7 +53,14 @@ export 'src/errors.dart' show XtaskFormatException;
 export 'src/exit_codes.dart' show ExitCode, continuationNotice;
 
 // The read itself; see `XtaskFormatException` above for why.
-export 'src/reading.dart' show findRoot, gateMembers;
+export 'src/reading.dart'
+    show
+        TaskFileInfo,
+        TaskInfo,
+        findRoot,
+        gateMembers,
+        planMembers,
+        readTaskFile;
 
 /// Runs `xtask` with the verbs this project supplies, and answers with the
 /// process exit code — the exit code table in doc/reference.md says what each
@@ -61,8 +68,9 @@ export 'src/reading.dart' show findRoot, gateMembers;
 ///
 /// This is the whole of what RUNS. A project depends on `xtask`, writes
 /// `bin/xtask.dart` calling this, and `dart run :xtask <task>` reaches it by
-/// file name; beside it are only the types a verb needs and `findRoot` and
-/// `gateMembers`, which read the file and run nothing. **The answer is the
+/// file name; beside it are only the types a verb needs and `findRoot`,
+/// `gateMembers`, `planMembers`, and `readTaskFile`, which read the file and
+/// run nothing. **The answer is the
 /// process's exit code and has to be used as one** — a caller that discards
 /// it reports success whatever happened.
 ///

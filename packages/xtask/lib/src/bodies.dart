@@ -66,9 +66,10 @@ sealed class Resolved {
   /// nothing else. A variable removed here is one the body does not have.
   final Map<String, String> environment;
 
-  /// Only what the task's own `env:` and `env-paths:` add, with markers
-  /// already standing for what they name and each path already the absolute
-  /// one the body is given.
+  /// What top-level `env:`, the task's `env:`, and its `env-paths:` declare
+  /// (after applying any `env-unset:` from the task), with markers already
+  /// standing for what they name and each path already the absolute one the
+  /// body is given.
   ///
   /// **Computed once, because two things print it.** A report shows what the
   /// file declared rather than the hundred variables that are part of the
@@ -260,6 +261,7 @@ final class BodyResolver {
     this.sets = const {},
     this.verbs = const {},
     this.environment = const {},
+    this.fileEnvironment = const {},
     this.passedThrough,
     this.cacheSets = false,
     this.only = const {},
@@ -283,6 +285,10 @@ final class BodyResolver {
   /// The ambient environment a task's `env:` is added to, and the one
   /// `env-required` is checked against.
   final Map<String, String> environment;
+
+  /// Top-level `env:` declared on the file, applied over [environment] and
+  /// under each task's `env-unset:` / `env:` / `env-paths:`.
+  final Map<String, String> fileEnvironment;
 
   /// What followed `--` on the command line, and the one task it is for.
   ///
@@ -348,9 +354,16 @@ final class BodyResolver {
     // browser test failed somewhere inside" into "task `web-e2e` requires
     // CHROMEDRIVER, which is not set" (one invocation per job). The engine
     // installs nothing.
+    final available = fileEnvironment.isEmpty
+        ? environment
+        : mergeEnvironment(
+            environment,
+            set: fileEnvironment,
+            windows: resolver.windows,
+          );
     for (final name in task.envRequired) {
       final value = _envValue(
-        environment,
+        available,
         name,
         windows: resolver.windows,
       );
@@ -409,7 +422,7 @@ final class BodyResolver {
     final passed = passedThrough;
     // A value goes where a value goes, and an environment value is one:
     // `env: {FLAVOR: $each}` would otherwise reach the child as literal text.
-    final declared = Map<String, String>.unmodifiable({
+    final taskDeclared = {
       for (final entry in task.env.entries)
         entry.key: member == null
             ? entry.value
@@ -423,7 +436,13 @@ final class BodyResolver {
           key,
           member == null ? value : withMember(value, member),
         ),
-    });
+    };
+    final declared = mergeEnvironment(
+      fileEnvironment,
+      unset: task.envUnset,
+      set: taskDeclared,
+      windows: resolver.windows,
+    );
     return (
       member: member,
       where: where,

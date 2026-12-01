@@ -23,6 +23,8 @@ import 'context.dart' show Captured;
 import 'errors.dart';
 import 'executables.dart';
 import 'exit_codes.dart';
+import 'graph.dart';
+import 'model.dart';
 import 'parse.dart';
 import 'process.dart';
 import 'readable.dart' show withoutByteOrderMark;
@@ -348,9 +350,15 @@ Future<int> runProjectEntry(
   ProcessSignal? received;
   final stopAsked = Completer<void>();
   Process? running;
+  final interactive = runsInteractiveTask(
+    entry.root,
+    entry.arguments,
+    os: paths.os,
+  );
   final watching = passSignalsOn(
     ([signal = ProcessSignal.sigterm]) => running?.kill(signal) ?? true,
     windows: windows,
+    forwardInterrupt: !interactive,
     heard: (signal) {
       received ??= signal;
       if (!stopAsked.isCompleted) {
@@ -531,6 +539,7 @@ bool _stillBegun(File file) {
 List<StreamSubscription<ProcessSignal>> passSignalsOn(
   bool Function([ProcessSignal signal]) kill, {
   required bool windows,
+  bool forwardInterrupt = true,
   void Function(ProcessSignal signal)? heard,
   Stream<ProcessSignal>? interrupts,
   Stream<ProcessSignal>? terminations,
@@ -538,7 +547,7 @@ List<StreamSubscription<ProcessSignal>> passSignalsOn(
   (interrupts ?? ProcessSignal.sigint.watch()).listen(
     (signal) {
       heard?.call(signal);
-      if (!windows) {
+      if (!windows && forwardInterrupt) {
         kill();
       }
     },
@@ -549,6 +558,33 @@ List<StreamSubscription<ProcessSignal>> passSignalsOn(
       kill(signal);
     }),
 ];
+
+/// Whether [entryArguments] targets a plan that runs an `interactive: true`
+/// task on [os].
+bool runsInteractiveTask(
+  String root,
+  List<String> entryArguments, {
+  OperatingSystem? os,
+}) {
+  if (entryArguments.length < 2 || entryArguments.first != 'run') {
+    return false;
+  }
+  final parsed = parseArguments(entryArguments.sublist(2));
+  if (parsed is! RunTask) {
+    return false;
+  }
+  final host = os ?? ExecutableResolver.forHost().os;
+  try {
+    final text = File(p.join(root, xtaskFileName)).readAsStringSync();
+    final file = parseXtaskFile(text);
+    return planFor(
+      file,
+      parsed.task,
+    ).steps.any((step) => step.task.interactive && step.task.isFor(host));
+  } on Object {
+    return false;
+  }
+}
 
 bool _isCompletionScript(String argument) =>
     argument == '--completion' || argument.startsWith('--completion=');

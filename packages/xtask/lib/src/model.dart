@@ -34,6 +34,7 @@ const taskKeys = <String>{
   'interruptible',
   'exclusive',
   'alone',
+  'interactive',
   'platforms',
   'timeout',
   'unchanged',
@@ -99,6 +100,7 @@ const topLevelKeys = <String>{
   'version',
   'entry',
   'secret-env',
+  'env',
   'gates',
   'sets',
   'tasks',
@@ -149,6 +151,8 @@ final class XtaskFile {
     required this.tasks,
     this.entry,
     this.entrySpan,
+    this.env = const {},
+    this.envSpan,
   });
 
   /// The project's entry point, from the root, where `entry:` names one —
@@ -158,6 +162,13 @@ final class XtaskFile {
 
   /// Where [entry] is written.
   final SourceSpan? entrySpan;
+
+  /// Top-level `env:` declared on the file, inherited by every task unless
+  /// removed by `env-unset:` or overridden by task `env:` / `env-paths:`.
+  final Map<String, String> env;
+
+  /// Where top-level [env] is written.
+  final SourceSpan? envSpan;
 
   /// Always [supportedVersion] — parsing refuses anything else rather than
   /// carrying the number forward for somebody downstream to check.
@@ -313,6 +324,7 @@ final class Task with Located {
     this.interruptible = false,
     this.exclusive = const [],
     this.alone = false,
+    this.interactive = false,
     this.platforms = const [],
     this.timeout,
     this.unchanged,
@@ -430,6 +442,18 @@ final class Task with Located {
   /// starts nothing else until it has ended; its own `each:` members run one
   /// at a time, for the same reason.
   final bool alone;
+
+  /// Whether this task runs interactively with live terminal stdio.
+  ///
+  /// Like [alone], nothing else runs while it is active. In addition, stdin,
+  /// stdout, and stderr always inherit directly without buffering, and the
+  /// engine ignores `SIGINT` (Ctrl-C) while the interactive child owns the
+  /// terminal while still honouring `SIGTERM`.
+  final bool interactive;
+
+  /// Whether this task must run with nothing else running at all — either
+  /// `alone: true` or `interactive: true`.
+  bool get runsAlone => alone || interactive;
 
   /// The operating systems this task is for, or empty for every one.
   ///

@@ -45,6 +45,7 @@ final class Started {
     this.runInShell,
     this.timeout, [
     this.stdin,
+    this.interactive = false,
   ]);
 
   final String executable;
@@ -54,6 +55,7 @@ final class Started {
   final bool runInShell;
   final Duration? timeout;
   final String? stdin;
+  final bool interactive;
 }
 
 /// A starter that records instead of spawning.
@@ -105,6 +107,7 @@ final class FakeStarter implements ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   }) async {
     final name = p.basename(executable);
     if (output == null) {
@@ -132,6 +135,7 @@ final class FakeStarter implements ProcessStarter {
         runInShell,
         timeout,
         stdin,
+        interactive,
       ),
     );
     // Two lines with a pause between them: enough to tell output that was
@@ -258,6 +262,7 @@ void main() {
         sets: file.sets,
         verbs: verbs,
         environment: environment,
+        fileEnvironment: file.env,
         passedThrough: (task: task, arguments: passed),
       ),
       starter: starter,
@@ -2614,6 +2619,126 @@ void main() {
     });
   });
 
+  group('`interactive:` runs alone, streams live, and leaves SIGINT alone', () {
+    List<String> names() =>
+        starter.started.map((s) => p.basename(s.executable)).toList();
+
+    test(
+      'waits for running tasks, runs uncollected with interactive: true, '
+      'ignores SIGINT during execution, and resumes SIGINT afterwards',
+      () async {
+        final interruption = Interruption();
+        starter = FakeStarter()
+          ..holds['ruff'] = Completer<void>()
+          ..holds['repl'] = Completer<void>()
+          ..holds['mypy'] = Completer<void>();
+
+        final running = runFile(
+          'version: 1\ntasks:\n'
+              '  a: {desc: x, run: [ruff]}\n'
+              '  b: {desc: y, interactive: true, run: [repl]}\n'
+              '  c: {desc: z, run: [mypy]}\n'
+              '  all: {desc: w, needs: [a, b, c]}\n',
+          'all',
+          concurrency: 3,
+          interruption: interruption,
+        );
+        await pumpEventQueue();
+        expect(names(), ['ruff']);
+        starter.holds['ruff']!.complete();
+        await pumpEventQueue();
+        expect(names(), ['ruff', 'repl']);
+        expect(starter.started[1].interactive, isTrue);
+        expect(starter.streamed, contains('repl'));
+
+        // SIGINT while interactive child runs is ignored.
+        interruption.receive(2, 'SIGINT');
+        expect(interruption.signal, isNull);
+        await pumpEventQueue();
+
+        starter.holds['repl']!.complete();
+        await pumpEventQueue();
+        expect(names(), ['ruff', 'repl', 'mypy']);
+        expect(starter.started[2].interactive, isFalse);
+
+        // SIGINT after interactive task finishes stops the next task cleanly.
+        interruption.receive(2, 'SIGINT');
+        expect(interruption.signal?.name, 'SIGINT');
+        expect(await running, 130);
+      },
+    );
+
+    test('still stops on SIGTERM and does not fan out each:', () async {
+      given(['pkg/a/x', 'pkg/b/x']);
+      final interruption = Interruption();
+      starter = FakeStarter()..holds['repl'] = Completer<void>();
+
+      final running = runFile(
+        'version: 1\n'
+            'sets:\n  pkgs:\n    include: [pkg/*]\n'
+            'tasks:\n'
+            r'  b: {desc: y, each: pkgs, in: $each, interactive: true, '
+            'run: [repl]}\n',
+        'b',
+        concurrency: 4,
+        interruption: interruption,
+      );
+      await pumpEventQueue();
+      expect(names(), [
+        'repl',
+      ], reason: 'each: does not fan out when interactive');
+      expect(starter.started.single.interactive, isTrue);
+      expect(starter.streamed, ['repl']);
+
+      interruption.receive(15, 'SIGTERM');
+      expect(await running, 143);
+    });
+  });
+
+  test('top-level env: reaches both VerbContext.env and external processes '
+      'across task overrides and env-unset:', () async {
+    late Map<String, String> seenByVerb;
+    final code = await runFile(
+      '''
+version: 1
+env:
+  TOP: from_top
+  OVERRIDE: from_top
+  DROPPED: from_top
+tasks:
+  v:
+    desc: verb task
+    env-unset: [DROPPED]
+    env: {OVERRIDE: from_task}
+    do: inspect
+  p:
+    desc: process task
+    needs: [v]
+    env-unset: [DROPPED]
+    run: [ruff]
+''',
+      'p',
+      environment: const {'HOST': 'yes'},
+      verbs: {
+        'inspect': (context) async {
+          seenByVerb = Map<String, String>.from(context.env);
+          return ExitCode.success;
+        },
+      },
+    );
+    expect(code, ExitCode.success);
+    expect(seenByVerb, {
+      'HOST': 'yes',
+      'TOP': 'from_top',
+      'OVERRIDE': 'from_task',
+    });
+    expect(starter.started.single.environment, {
+      'HOST': 'yes',
+      'TOP': 'from_top',
+      'OVERRIDE': 'from_top',
+    });
+  });
+
   group('a failing member does not silence the rest', () {
     Future<int> overThree({required bool keepGoing}) {
       given(['pkg/one/x', 'pkg/two/x', 'pkg/three/x']);
@@ -4139,6 +4264,19 @@ Future<void> main() async {
         stdin: huge,
       );
       expect(earlyStart, 0);
+
+      // Even when readerGone() returns true, interactive: true keeps
+      // inheritStdio.
+      final interactiveStarter = SystemProcessStarter(readerGone: () => true);
+      final interactiveCode = await interactiveStarter.start(
+        Platform.resolvedExecutable,
+        ['run', earlyExit.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        interactive: true,
+      );
+      expect(interactiveCode, 0);
     }, timeout: const Timeout(Duration(seconds: 60)));
   }, testOn: 'vm');
 

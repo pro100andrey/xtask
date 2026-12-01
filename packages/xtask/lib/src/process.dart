@@ -83,13 +83,18 @@ final class SystemProcessStarter implements ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   }) async {
     // Whether the child writes to this process's own descriptors. One
     // question, asked once: it decides both the flush below and the start mode
     // further down. When [stdin] is supplied, the child needs a pipe we own
-    // and cannot inherit this process's stdio.
+    // and cannot inherit this process's stdio; an `interactive: true` task
+    // attaches directly to this process's descriptors unless stdin is supplied
+    // or output is being captured/stdout was already closed.
     var inherits =
-        stdin == null && output == null && !readerGone() && !_stdoutIsGone;
+        stdin == null &&
+        output == null &&
+        (interactive || (!readerGone() && !_stdoutIsGone));
 
     // Dart's `stdout` is asynchronous when it is a pipe, and an inheriting
     // child writes to that same descriptor directly — so without this a task's
@@ -105,7 +110,7 @@ final class SystemProcessStarter implements ProcessStarter {
     // **A deadline reached gives up the ORDERING and nothing else.** Only the
     // closed pipe says the descriptor is unusable. Reading a slow flush as a
     // dead one sent every later task's output to `_nowhere`.
-    if (inherits && !_orderingGivenUp) {
+    if (inherits && !_stdoutIsGone && !_orderingGivenUp) {
       try {
         await flushStdout().timeout(
           orderingDeadline,
@@ -117,7 +122,7 @@ final class SystemProcessStarter implements ProcessStarter {
         }
         _stdoutIsGone = true;
       }
-      inherits = !_stdoutIsGone;
+      inherits = interactive || !_stdoutIsGone;
     }
 
     // Held so they can be cancelled on every path out. A grandchild that

@@ -616,7 +616,7 @@ final class Executor {
       concurrency > 1 &&
       task.each != null &&
       !task.serial &&
-      !task.alone &&
+      !task.runsAlone &&
       task.exclusive.isEmpty;
 
   /// Walks the plan, starting what is ready and waiting for what is running.
@@ -650,8 +650,8 @@ final class Executor {
     // tasks finish in depends on the machine, and the plan's order does not.
     final failures = <int, int>{};
 
-    // The `alone:` task running now, if one is. While it runs nothing is
-    // admitted, whatever is ready and whatever places are free.
+    // The `alone:` / `interactive:` task running now, if one is. While it runs
+    // nothing is admitted, whatever is ready and whatever places are free.
     String? alone;
 
     // Whether a task that runs alone has been found ready while others ran,
@@ -700,11 +700,11 @@ final class Executor {
         if (alone != null) {
           break;
         }
-        if (step.task.alone && running.isNotEmpty) {
+        if (step.task.runsAlone && running.isNotEmpty) {
           aloneWaits = true;
           break;
         }
-        if (aloneWaits && !step.task.alone) {
+        if (aloneWaits && !step.task.runsAlone) {
           continue;
         }
         if (!_slots.hasFree) {
@@ -728,7 +728,7 @@ final class Executor {
               // keeps its live output, and its members collect on their own
               // — and so does a task that runs alone, since nothing can.
               collected:
-                  concurrent && plan.steps.length > 1 && !step.task.alone,
+                  concurrent && plan.steps.length > 1 && !step.task.runsAlone,
             ).then((code) {
               unawaited(running.remove(name));
               if (alone == name) {
@@ -741,7 +741,7 @@ final class Executor {
               }
               report();
             });
-        if (step.task.alone) {
+        if (step.task.runsAlone) {
           alone = name;
           aloneWaits = false;
           break;
@@ -1230,6 +1230,15 @@ final class Executor {
           '${body.task.name}${member == null ? '' : ' [$member]'}: '
           '${commandLine(executable, body.arguments)}',
         );
+        if (body.task.interactive) {
+          return _startInteractive(
+            body,
+            executable: executable,
+            runInShell: runInShell,
+            timeout: timeout,
+            until: until,
+          );
+        }
         return starter.start(
           executable,
           body.arguments,
@@ -1246,6 +1255,30 @@ final class Executor {
           // it and the terminal is collecting.
           output: lines.live ? null : lines.relay,
         );
+    }
+  }
+
+  Future<int> _startInteractive(
+    ResolvedProcess body, {
+    required String executable,
+    required bool runInShell,
+    required Duration? timeout,
+    required Future<void>? until,
+  }) async {
+    interruption?.enterInteractive();
+    try {
+      return await starter.start(
+        executable,
+        body.arguments,
+        workingDirectory: body.workingDirectory,
+        environment: body.environment,
+        runInShell: runInShell,
+        timeout: timeout,
+        until: until,
+        interactive: true,
+      );
+    } finally {
+      interruption?.leaveInteractive();
     }
   }
 

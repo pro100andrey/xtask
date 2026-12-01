@@ -207,22 +207,29 @@ copy here; `xtask --dry-run aot` prints it.
 
 An entry point that has to ask the file something before it hands the run
 over, such as which tasks a gate set holds, need not start a second engine and
-pay that half second again. Two functions read it in-process, with the code
+pay that half second again. Four helpers read it in-process, with the code
 the command line answers from:
 
 ```dart
 final root = findRoot(Directory.current.path);   // the directory holding
                                                  // xtask.yaml, or null
 final members = gateMembers('check');            // what --gate-members prints
+final order = planMembers('check');              // resolved execution order
+final info = readTaskFile();                     // full read-only model view
 ```
 
 `gateMembers` looks for the file from `workingDirectory:` upwards (left out,
-from where the process runs) and answers the gate set's tasks in run order. It
-runs the same code as `--gate-members`, so where that command refuses, the
-function throws `XtaskFormatException` with the same message: no
-`xtask.yaml` here or above, one that cannot be read or does not parse, or a
-gate set the file does not declare. A declared gate set with no members is
-`[]`. Neither function runs a task or reads anything but the file.
+from where the process runs) and answers the gate set's tasks in run order.
+`planMembers` answers the resolved execution order for a task or declared gate
+set (including transitive `needs:` and `then:` continuations), and
+`readTaskFile` returns a read-only `TaskFileInfo` (holding gates, top-level
+`env`, set names, and per-task `TaskInfo` metadata). They run the same code as
+the CLI, so where the command refuses, the function throws
+`XtaskFormatException` with the same message: no `xtask.yaml` here or above,
+one that cannot be read or does not parse, an unknown gate/task name, or (for
+`planMembers`) a declared gate set with no tasks. For `gateMembers`, a
+declared gate set with no members answers `[]`. None of these functions run a
+task or read anything outside `xtask.yaml`.
 
 ## Testing a verb
 

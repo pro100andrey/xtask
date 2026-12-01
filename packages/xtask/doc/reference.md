@@ -17,6 +17,7 @@ Every key the file may hold. A name is a link to its section.
 | [`gates`](#gates) | top level | the gate sets the file has |
 | [`sets`](#sets) | top level | named lists of paths or values |
 | [`secret-env`](#secret-env) | top level | variables whose values are printed as `***` |
+| [`env` (top level)](#top-level-env) | top level | environment variables inherited by every task |
 | [`tasks`](#tasks) | top level | the tasks, in the order a gate set runs them |
 | [a list](#a-list-of-paths) | a set | members written out |
 | [`include`, `exclude`](#include-and-exclude) | a glob set | patterns the members are found by |
@@ -40,6 +41,7 @@ Every key the file may hold. A name is a link to its section.
 | [`serial`](#serial) | a task | its `each:` members must not overlap |
 | [`exclusive`](#exclusive) | a task | tokens it holds alone while it runs |
 | [`alone`](#alone) | a task | nothing else runs while it does |
+| [`interactive`](#interactive) | a task | live terminal stdio, runs alone, leaves Ctrl-C to the child |
 | [`interruptible`](#interruptible) | a task | a failure elsewhere may stop it where it stands |
 | [`platforms`](#platforms) | a task | the operating systems it is for |
 | [`timeout`](#timeout) | a task | seconds a `run:` body may take |
@@ -203,6 +205,29 @@ a name with `=` in it. A secret's `env:` or `env-paths:` value made from
 GitHub Actions each value is also handed to `::add-mask::`. What a body prints
 itself is not filtered, and a value under four characters is not masked;
 [Secrets](internals-and-platforms.md#secrets) says why.
+
+### Top-level `env`
+
+Default environment variables inherited by every task in the file, applied
+over the ambient process environment and under each task's `env-unset:`,
+`env:`, and `env-paths:`.
+
+```yaml
+version: 1
+env:
+  CI_TIMEOUT: '120'
+
+tasks:
+  test:
+    desc: run tests with the shared default environment
+    run: [dart, test]
+```
+
+Variables declared here are visible to every task, satisfy `env-required:`,
+and are masked by [`secret-env:`](#secret-env) like any task's `env:`. Refused
+when the file is read: a non-string value, a name containing `=`, an empty or
+multiline name, two spellings differing only in case (`Path` and `PATH`), or a
+`$all` / `$each` marker in a value.
 
 ### `tasks`
 
@@ -574,7 +599,7 @@ link, including one composed from a `values:` member.
 ### `env`
 
 Environment variables for this task's body only, on top of what the machine
-has.
+has and top-level [`env:`](#top-level-env).
 
 ```yaml
 version: 1
@@ -827,6 +852,30 @@ Refused when the file is read: anything but `true` or `false`. Refused by
 `--validate`: `alone:` on a task with no body, and beside `exclusive:`,
 `serial:` or `interruptible:`, each of which says something running alone
 already says. A run does not stop for these.
+
+### `interactive`
+
+Runs a `run:` task with live unbuffered terminal stdio (`stdin`, `stdout`, and
+`stderr` inherited), runs it alone like [`alone:`](#alone), and leaves Ctrl-C
+(`SIGINT`) to the child process while still stopping on `SIGTERM`.
+
+```yaml
+version: 1
+
+tasks:
+  serve:
+    desc: start an interactive dev session
+    interactive: true
+    run: [dart, run, bin/dev.dart]
+```
+
+Intended for prompts, REPLs, debuggers, and interactive watch loops. Under
+`-j` the run waits for running tasks, starts this task with live output, and
+starts nothing else until it ends; its own `each:` members run one at a time.
+
+Refused when the file is read: anything but `true` or `false`, or the key on
+a `do:` task or a composite with no body. Refused by `--validate`: beside
+`alone:`, `exclusive:`, `serial:`, or `interruptible:`.
 
 ### `interruptible`
 
@@ -1088,7 +1137,8 @@ Also written `-j4`, `--jobs 4` and `--jobs=4`. Each task's output is collected
 and printed whole when it ends, which is the cost. Refused with `2`: no number,
 a number under 1, anything that is not a number or `auto`, and `-j` beside a
 mode. What it costs and what the file can say back, with
-[`serial:`](#serial), [`exclusive:`](#exclusive), [`alone:`](#alone) and
+[`serial:`](#serial), [`exclusive:`](#exclusive), [`alone:`](#alone),
+[`interactive:`](#interactive) and
 [`interruptible:`](#interruptible), is in
 [Reading a run](running.md#reading-a-run).
 

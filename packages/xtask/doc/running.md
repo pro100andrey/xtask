@@ -225,6 +225,11 @@ ready, nothing else starts, neither a task behind it in the plan nor one ahead
 of it that becomes ready later; otherwise a steady supply of them would keep it
 waiting.
 
+`interactive: true` is for prompts, debuggers, and watch tools: it runs alone
+just like `alone: true`, always inherits terminal stdin/stdout/stderr without
+buffering, and lets the child handle Ctrl-C (`SIGINT`) while still stopping on
+`SIGTERM`.
+
 ### Colour, and ASCII
 
 On a terminal, the lines a person reads are coloured. In the summary, `✓` is

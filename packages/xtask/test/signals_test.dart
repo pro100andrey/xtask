@@ -207,4 +207,38 @@ void main() {
       ),
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('interactive: true ignores SIGINT while running and still exits on '
+      'SIGTERM', () async {
+    // Part 1: SIGINT to engine.pid does not abort an interactive child;
+    // touching proceed lets it finish cleanly with exit code 0.
+    file(r'''
+version: 1
+tasks:
+  repl:
+    desc: x
+    interactive: true
+    run: [sh, -c, 'trap "" INT; echo $$ > body.pid; while [ ! -f proceed ]; do sleep 0.05; done; exit 0']
+''');
+    final running = await engine(['repl']);
+    final body = await pidIn('body.pid');
+    Process.killPid(await pidIn('engine.pid'), ProcessSignal.sigint);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(alive(body), isTrue, reason: 'interactive child survives SIGINT');
+
+    File(p.join(root.path, 'proceed')).createSync();
+    expect(
+      await running.run.exitCode.timeout(const Duration(seconds: 30)),
+      0,
+    );
+
+    // Part 2: SIGTERM still stops an interactive child and leaves no orphan.
+    File(p.join(root.path, 'body.pid')).deleteSync();
+    File(p.join(root.path, 'engine.pid')).deleteSync();
+    file('version: 1\ntasks:\n  repl: {desc: x, interactive: true, $_holds}\n');
+    final killed = await engine(['repl']);
+    final doomed = await pidIn('body.pid');
+    expect(await send(ProcessSignal.sigterm, killed), 143);
+    expect(alive(doomed), isFalse, reason: 'SIGTERM still stops child');
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

@@ -598,6 +598,9 @@ abstract interface class ProcessStarter {
   /// belonging to neither, and a section that folds lines from two tasks folds
   /// nothing; collecting each task's output and printing it whole is the price
   /// of running them together, and it is why parallelism is opt-in.
+  ///
+  /// When [interactive] is true and [stdin] / [output] are omitted, the child
+  /// always inherits stdio directly for unbuffered terminal interaction.
   Future<int> start(
     String executable,
     List<String> arguments, {
@@ -608,6 +611,7 @@ abstract interface class ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   });
 
   /// Runs [executable] with [arguments] to the end, with its standard input

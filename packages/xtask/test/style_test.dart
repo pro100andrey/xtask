@@ -31,6 +31,7 @@ final class _Starter implements ProcessStarter {
     Future<void>? until,
     void Function(String line)? output,
     String? stdin,
+    bool interactive = false,
   }) async => ExitCode.success;
 
   @override
