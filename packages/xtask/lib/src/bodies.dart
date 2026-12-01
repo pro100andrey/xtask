@@ -282,8 +282,9 @@ final class BodyResolver {
   /// What the project registered, plus the built-in verbs.
   final Map<String, Verb> verbs;
 
-  /// The ambient environment a task's `env:` is added to, and the one
-  /// `env-required` is checked against.
+  /// The ambient environment, before [fileEnvironment] and each task's
+  /// `env-unset:` / `env:` / `env-paths:` are applied. `env-required` is checked
+  /// against [environment] layered with [fileEnvironment].
   final Map<String, String> environment;
 
   /// Top-level `env:` declared on the file, applied over [environment] and

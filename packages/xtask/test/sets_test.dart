@@ -969,6 +969,10 @@ void main() {
         zeroOrMoreDirectories(r'{x,a/\{b,**/c\}}'),
         {r'{x,a/\{b,**/c\}}', r'{x,a/\{b,c\}}'},
       );
+      expect(
+        zeroOrMoreDirectories('{a,[x,**/c]}'),
+        {'{a,[x,**/c]}'},
+      );
     });
   });
 }

@@ -65,18 +65,21 @@ XtaskFile parseXtaskFile(String source, {Uri? sourceUrl}) {
   // before this function has run — a run is masked from its first line, and
   // that can be a refusal of this very file.
   final secrets = _envNames(root, 'secret-env', null).toSet();
+  final fileEnvMap = Map<String, String>.unmodifiable(
+    _env(root, null, secrets),
+  );
   return XtaskFile(
     version: version,
     entry: entry == null ? null : _entry(entry),
     entrySpan: entry?.span,
-    env: Map.unmodifiable(_env(root, null, secrets)),
+    env: fileEnvMap,
     envSpan: fileEnv?.span,
     gates: Map.unmodifiable(_gates(root)),
     // Unmodifiable, and the order of `tasks` is why: its ORDER is load-bearing
     // — a gate set runs its tasks in the order they appear — and a map anybody
     // downstream can reorder is an order nobody can rely on.
     sets: Map.unmodifiable(_sets(root)),
-    tasks: Map.unmodifiable(_tasks(root, secrets)),
+    tasks: Map.unmodifiable(_tasks(root, secrets, fileEnvMap.keys)),
   );
 }
 
@@ -229,7 +232,11 @@ NamedSet _namedSet(YamlNode node, String name, SourceSpan keySpan) {
   );
 }
 
-Map<String, Task> _tasks(YamlMap root, Set<String> secrets) {
+Map<String, Task> _tasks(
+  YamlMap root,
+  Set<String> secrets,
+  Iterable<String> fileEnvKeys,
+) {
   final node = root.nodes['tasks'];
   if (node == null) {
     return const {};
@@ -245,7 +252,7 @@ Map<String, Task> _tasks(YamlMap root, Set<String> secrets) {
   final tasks = <String, Task>{};
   for (final key in _keyNodes(map)) {
     final name = _name(key, 'a task name');
-    tasks[name] = _task(map.nodes[name]!, name, key.span, secrets);
+    tasks[name] = _task(map.nodes[name]!, name, key.span, secrets, fileEnvKeys);
   }
   return tasks;
 }
@@ -257,6 +264,7 @@ Task _task(
   String name,
   SourceSpan keySpan,
   Set<String> secrets,
+  Iterable<String> fileEnvKeys,
 ) {
   final map = _asMap(node, 'task `$name`');
   _refuseUnknownKeys(map, taskKeys, 'key in task `$name`');
@@ -301,7 +309,11 @@ Task _task(
   );
   // The document is here and nowhere else, so this is where a rule whose
   // subject is a key can be told where that key is written.
-  _refuseIncoherent(task, (key) => map.nodes[key]?.span);
+  _refuseIncoherent(
+    task,
+    (key) => map.nodes[key]?.span,
+    fileEnvKeys: fileEnvKeys,
+  );
   return task;
 }
 
@@ -315,8 +327,16 @@ Task _task(
 /// This stays the only gate. A run does not validate first, and
 /// `BodyResolver._withMember` throws a `StateError` on a member that is not
 /// there, on the strength of the file having been refused here.
-void _refuseIncoherent(Task task, SourceSpan? Function(String key) keySpan) {
-  final wrong = incoherences(task, keySpan: keySpan);
+void _refuseIncoherent(
+  Task task,
+  SourceSpan? Function(String key) keySpan, {
+  Iterable<String> fileEnvKeys = const [],
+}) {
+  final wrong = incoherences(
+    task,
+    keySpan: keySpan,
+    fileEnvKeys: fileEnvKeys,
+  );
   if (wrong.isEmpty) {
     return;
   }

@@ -1486,8 +1486,9 @@ final class Executor {
     Iterable<String>? unsetEnv,
     bool includeParentEnvironment = true,
   }) {
-    final customized =
-        env != null || unsetEnv != null || !includeParentEnvironment;
+    final customEnv = env != null && env.isNotEmpty;
+    final customUnset = unsetEnv != null && unsetEnv.isNotEmpty;
+    final customized = customEnv || customUnset || !includeParentEnvironment;
     if (!customized) {
       return (resolver: bodies.resolver, environment: body.environment);
     }
@@ -1505,12 +1506,19 @@ final class Executor {
 
     final changesSearchEnv =
         !includeParentEnvironment ||
-        (env != null && env.keys.any(touchesSearchEnv)) ||
-        (unsetEnv != null && unsetEnv.any(touchesSearchEnv));
+        (customEnv && env.keys.any(touchesSearchEnv)) ||
+        (customUnset && unsetEnv.any(touchesSearchEnv));
+    if (!changesSearchEnv) {
+      return (resolver: bodies.resolver, environment: environment);
+    }
+    final lookupEnv = mergeEnvironment(
+      includeParentEnvironment ? bodies.resolver.environment : const {},
+      unset: unsetEnv ?? const [],
+      set: env ?? const {},
+      windows: windows,
+    );
     return (
-      resolver: changesSearchEnv
-          ? bodies.resolver.withEnvironment(environment)
-          : bodies.resolver,
+      resolver: bodies.resolver.withEnvironment(lookupEnv),
       environment: environment,
     );
   }

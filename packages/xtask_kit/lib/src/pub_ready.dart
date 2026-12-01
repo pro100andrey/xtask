@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'package_tests.dart';
+import 'paths.dart';
 import 'publish.dart';
 import 'pubspec.dart';
 
@@ -61,6 +63,7 @@ final class PubReadyIssue {
 }
 
 const _licenseNames = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'];
+final _dartPackageName = RegExp(r'^[a-z_][a-z0-9_]*$');
 
 /// Inspects [directory] synchronously against [options] and returns every
 /// readiness issue found.
@@ -97,6 +100,13 @@ List<PubReadyIssue> inspectPubPackage(
     issues.add(
       PubReadyIssue(pkg, '`name:` in pubspec.yaml must be a non-empty string'),
     );
+  } else if (!_dartPackageName.hasMatch(name)) {
+    issues.add(
+      PubReadyIssue(
+        pkg,
+        'invalid package `name:` `$name` (must match ^[a-z_][a-z0-9_]*\$)',
+      ),
+    );
   }
 
   final rawVersion = manifest['version'];
@@ -109,10 +119,17 @@ List<PubReadyIssue> inspectPubPackage(
     );
   } else if (rawVersion.trim().isEmpty) {
     issues.add(PubReadyIssue(pkg, 'empty `version:` in pubspec.yaml'));
+  } else if (rawVersion != rawVersion.trim()) {
+    issues.add(
+      PubReadyIssue(
+        pkg,
+        '`version:` `$rawVersion` must not have surrounding whitespace',
+      ),
+    );
   } else {
     try {
-      Version.parse(rawVersion.trim());
-      versionText = rawVersion.trim();
+      Version.parse(rawVersion);
+      versionText = rawVersion;
     } on FormatException {
       issues.add(
         PubReadyIssue(pkg, 'invalid semver `version`: `$rawVersion`'),
@@ -132,8 +149,31 @@ List<PubReadyIssue> inspectPubPackage(
     );
   }
 
-  if (manifest['publish_to'] == 'none') {
+  final publishTo = manifest['publish_to'];
+  if (publishTo == 'none') {
     issues.add(PubReadyIssue(pkg, 'specifies `publish_to: none`'));
+  } else if (publishTo != null) {
+    if (publishTo is! String || publishTo.trim().isEmpty) {
+      issues.add(
+        PubReadyIssue(
+          pkg,
+          '`publish_to:` in pubspec.yaml must be a hosted registry URL '
+          'or `none`',
+        ),
+      );
+    } else {
+      final uri = Uri.tryParse(publishTo);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        issues.add(
+          PubReadyIssue(
+            pkg,
+            'invalid `publish_to:` URL `$publishTo` in pubspec.yaml',
+          ),
+        );
+      }
+    }
   }
 
   final environment = manifest['environment'];
@@ -210,11 +250,11 @@ List<PubReadyIssue> inspectPubPackage(
   }
 
   if (options.requireChangelog) {
-    final normalizedLog = p.posix.normalize(options.changelog.trim());
-    if (p.isAbsolute(options.changelog) ||
-        p.windows.isAbsolute(options.changelog) ||
-        options.changelog.contains(r'\') ||
-        p.posix.split(normalizedLog).contains('..')) {
+    final normalizedLog = normalizeRelativePosixPath(
+      options.changelog,
+      allowDot: false,
+    );
+    if (normalizedLog == null) {
       issues.add(
         PubReadyIssue(
           pkg,
@@ -223,7 +263,9 @@ List<PubReadyIssue> inspectPubPackage(
         ),
       );
     } else {
-      final changelogFile = File(p.join(directory.path, options.changelog));
+      final changelogFile = File(
+        p.joinAll([directory.path, ...p.posix.split(normalizedLog)]),
+      );
       if (!changelogFile.existsSync()) {
         issues.add(PubReadyIssue(pkg, 'missing ${options.changelog}'));
       } else {
@@ -279,7 +321,7 @@ Future<int> checkPubReady(
   final targets = directories.toList();
   if (targets.isEmpty) {
     context.log('no packages specified to check');
-    return ExitCode.taskFailed;
+    return ExitCode.invalidFile;
   }
 
   var failed = false;
@@ -298,8 +340,19 @@ Future<int> checkPubReady(
     }
 
     if (options.runDryRun) {
+      var pubTool = 'dart';
+      try {
+        final pubspecText = File(
+          p.join(resolved.path, 'pubspec.yaml'),
+        ).readAsStringSync();
+        if (usesFlutter(pubspecText)) {
+          pubTool = 'flutter';
+        }
+      } on Object {
+        // Static inspection above already guarantees readable valid YAML.
+      }
       final dryRun = await context.capture([
-        'dart',
+        pubTool,
         'pub',
         'publish',
         '--dry-run',
@@ -314,7 +367,7 @@ Future<int> checkPubReady(
           dryRun.stdout.trim(),
         ].where((s) => s.isNotEmpty).join('\n');
         context.log(
-          '✗ $dir: `dart pub publish --dry-run` failed (exit '
+          '✗ $dir: `$pubTool pub publish --dry-run` failed (exit '
           '${dryRun.exitCode})${detail.isEmpty ? '' : '\n$detail'}',
         );
         continue;
@@ -335,7 +388,17 @@ Future<int> checkPubReady(
 Verb pubReady({
   Iterable<String>? packages,
   PubReadyOptions options = const PubReadyOptions(),
-}) => (context) {
+}) => (context) async {
+  if (packages != null && context.args.isNotEmpty) {
+    context.log(
+      'pubReady has configured packages and takes no `--` arguments',
+    );
+    return ExitCode.invalidFile;
+  }
+  if (packages == null && context.args.any((arg) => arg.startsWith('-'))) {
+    context.log('usage: pubReady -- <package> [<package> ...]');
+    return ExitCode.invalidFile;
+  }
   final targets = _resolveTargetDirectories(context, packages);
   return checkPubReady(context, targets, options: options);
 };

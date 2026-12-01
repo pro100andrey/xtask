@@ -31,8 +31,8 @@ before it the verb checks:
 - that the `pubspec.yaml` names the package and its version and does not say
   `publish_to: none`;
 - that `CHANGELOG.md` names the version in a heading (`## 1.2.0`,
-  `## [1.2.0] - 2026-10-23`, `# v1.2.0`) — pub.dev shows, for each version,
-  the changelog it was uploaded with;
+  `## [1.2.0] - 2026-10-23`, `# v1.2.0`) unless `requireChangelog: false` is
+  passed — pub.dev shows, for each version, the changelog it was uploaded with;
 - that `git status` shows the package matching HEAD, untracked files
   included — pub packs the directory, not the index;
 - that every file `dart pub publish --dry-run` lists is one git tracks — a
@@ -67,8 +67,10 @@ pub.dev itself says a new version may take, looked for every half minute and
 then every minute. The wait is one line, `waiting until … serves …`, and its
 end; a registry that cannot be asked is said once for each new reason. The
 registry is where pub uploads: the `publish_to:` URL, or `PUB_HOSTED_URL`, or
-pub.dev, asked through pub's API without a credential; a private registry
-that wants one takes a `probe:` of the project's own.
+pub.dev, asked through pub's API without a credential. A private registry that
+requires credentials takes a custom `probe:` (or `probeFor: pubGetProbe`, which
+resolves in a temporary scratch `PUB_CACHE` via `dart pub get --no-offline` using
+Dart's stored pub tokens).
 
 The wait is there for what runs next: a package that depends on the version
 just uploaded resolves against the registry. Where nothing does,
@@ -76,12 +78,47 @@ just uploaded resolves against the registry. Where nothing does,
 `needsUnserved` says which it is: whether one of the manifests of the
 packages published beside it needs a version the registry does not serve yet.
 
+## Checking readiness
+
+`pubReady` (and `checkPubReady` / `inspectPubPackage`) checks packages before a
+release without uploading anything: required `pubspec.yaml` fields (`name`,
+semver `version`, `description`, `environment.sdk`, and no `publish_to: none`),
+hosted dependencies (rejecting `path:` / `git:` entries and non-empty
+`dependency_overrides:`), non-empty `README.md`, a license file, a changelog
+entry naming the version, and optionally `pub publish --dry-run`.
+
+## Publishing a workspace
+
+`pubPublishWorkspace` (and `publishWorkspace`, configured via
+`WorkspacePublishOptions`) orders publishable workspace packages topologically
+using `workspacePublishOrder` (`publish_to: none` packages skipped by default).
+Every publishable manifest is pre-validated before the first upload, packages
+that later packages depend on wait until the registry serves them, and a failure
+after at least one package was uploaded answers `4`
+(`ExitCode.continuationFailed`).
+
+```dart
+'publish-ws': pubPublishWorkspace(
+  packages: const ['packages/core', 'packages/cli'],
+  options: const WorkspacePublishOptions(
+    tag: releaseTagPattern,
+    alreadyServed: AlreadyServed.skip,
+  ),
+  probeFor: pubGetProbe,
+),
+```
+
+When `packages:` is configured in Dart, extra `--` arguments on the CLI are
+refused with `2`; leave `packages:` unset to pass package directories after `--`.
+
 ## Tagging what went out
 
 `tag:` names the tag a version gets once it is uploaded, `{{name}}` and
 `{{version}}` in it, as pub.dev's publishing from GitHub Actions names them:
 `releaseTagPattern`, `{{name}}-v{{version}}`, where a repository publishes
-several packages on their own, or `v{{version}}` where it has one.
+several packages on their own, or `v{{version}}` where it has one. `remote:`,
+`prerelease:`, and `latest:` on `PubPackage` (or `WorkspacePublishOptions`)
+customize the push target and GitHub release flags.
 
 ```dart
 'publish-my-pkg': pubPublish(
@@ -95,11 +132,15 @@ several packages on their own, or `v{{version}}` where it has one.
 ```
 
 The tag is annotated, `my_pkg 1.2.0`, at HEAD (which the checks before the
-upload found the package matching), and pushed to `origin`; with `gh` on the
-PATH the tag gets a GitHub release too, titled the same, its notes the
-changelog's entry for the version. Only a version this publish uploaded is
-tagged: one the registry served already may have gone out from an older
-commit. A tag that cannot be made is a `4`, as the upload stands.
+upload found the package matching), and pushed to `remote` (`origin` by
+default); with `gh` on the PATH the tag gets a GitHub release too, titled the
+same, its notes the changelog's entry for the version passed via `--notes-file
+-` on stdin (unless `requireChangelog: false`). `pubTagRelease` and
+`tagRelease` also accept `prerelease:` and `latest:` overrides, and fail before
+tagging if both resolve true. Only a version this publish uploaded is tagged:
+one the registry served already may have gone out from an older commit. A tag
+that cannot be made, or a `gh release create` failure after the tag was pushed,
+is a `4` (`ExitCode.continuationFailed`), as the upload / pushed tag stands.
 
 `pubTagRelease` tags a version published before, or one whose tag failed:
 its arguments are the package and the commit it went out from (HEAD where
@@ -118,16 +159,23 @@ tasks:
 
 ## Exit codes
 
-Three endings. Nothing was uploaded: `2` where there is no package to publish
-(no `pubspec.yaml`, no name or version, `publish_to: none`), `1` for any other
-refusal. Uploaded and served: `0`. Uploaded, and the registry
-has not served it in time, or its tag could not be made: `4`. Pub answering other than `0` is not proof
+Three endings. Nothing was uploaded: `2` where the request or manifest is
+invalid (empty target list, invalid changelog/directory path, conflicting flags,
+missing/malformed `pubspec.yaml`, no name or version, `publish_to: none`,
+invalid `commit`/`remote`/`tag` in `tagRelease`), `1` for any other refusal.
+Uploaded and served (or tag + release created): `0`. Uploaded, and the
+registry has not served it in time, or its tag or GitHub release could not be
+made after uploading/pushing: `4`. Pub answering other than `0` is not proof
 that nothing went up, so the registry is asked once then: serving the version
 is a `0`. Not serving it is a `1` only after pub's `65`, its refusal before
 the upload (validation, credentials); after any other failure, and where the
 registry does not answer, it is a `4` — it may have been uploaded. The upload is not undone, and a pipeline must
 not read that as a failed publish — the registry will not take the version
 again.
+
+Note for unit tests: because `tagRelease` passes release notes via stdin,
+hand-built `VerbContext` instances in tests must supply `collectWith:` rather
+than `collect:`.
 
 ## On Windows
 

@@ -72,8 +72,9 @@ Future<int> regen(VerbContext context) async {
   //                  one; a last line without a newline is flushed for you
   // context.args     `args:` with `$all` expanded, then anything
   //                  the command line passed after `--`
-  // context.env      this machine's environment, without `env-unset:`,
-  //                  with `env:` and `env-paths:` winning a clash
+  // context.env      this machine's environment, with top-level `env:`,
+  //                  without `env-unset:`, with task `env:` and `env-paths:`
+  //                  winning a clash
   // context.root     the repository root, absolute — what a set's members
   //                  and `in:` are relative to
   // context.file('packages/a/x.dart'), context.directory(...)
@@ -174,10 +175,12 @@ What is not handed over, and what is refused:
   `SIGKILL` after a grace), and the run is refused with `130` or `143`, as it
   is for one between the `pub get`'s end and the run's start. The `pub get` gets a stdin that ends at once,
   so one that asks a question is answered with nothing rather than waited on.
-- Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), a
-  command line carrying a character `cmd.exe` would read (`&`, `|`, `%`, …) is
-  refused with `2` before anything runs. The SDK's `dart.exe` ahead of it on
-  `PATH` has no such limit.
+- An `entry:` (or default `bin/xtask.dart`) whose resolved symlink target leaves
+  the repository root is refused with `2`.
+- Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), either a
+  batch file path or a command line carrying a character `cmd.exe` would read
+  (`&`, `|`, `%`, …) is refused with `2` before anything runs. The SDK's
+  `dart.exe` ahead of it on `PATH` has no such limit.
 
 Each of those refusals writes the `--report` the command line asked for, as
 the engine's own refusals do, because the run that would have written it never
@@ -252,10 +255,12 @@ expect(code, ExitCode.success);
 ```
 
 When a verb calls `run`, `which`, `capture`, or `tee` with `env`, `unsetEnv`,
-`includeParentEnvironment`, or `stdin`, or awaits `isInterrupted` /
+`includeParentEnvironment`, `timeout`, or `stdin`, or awaits `isInterrupted` /
 `interrupted`, pass `startWith`, `locateWith`, `collectWith`, `relayWith`,
-`isInterrupted`, and `interrupted` to `VerbContext` (an interrupted verb is
-expected to return a non-zero exit code).
+`isInterrupted`, and `interrupted` to `VerbContext` (`start` is optional when
+`startWith` is provided; an interrupted verb should return a non-zero exit code).
+Per-call `env` values passed from inside a verb are not added to startup-only
+`secret-env:` masking.
 
 `start` is how `context.run` starts a program, so a fake one records what the
 verb asked for. `locate` and `collect` stand behind `which` and `capture` the

@@ -238,7 +238,7 @@ environment:
       );
       expect(relaxed.map((i) => i.message), hasLength(2));
 
-      expect(await checkPubReady(context(), const []), ExitCode.taskFailed);
+      expect(await checkPubReady(context(), const []), ExitCode.invalidFile);
       makeValidPackage('packages/ok');
       final interruptedCtx = VerbContext(
         args: const [],
@@ -260,6 +260,63 @@ environment:
         () => checkPubReady(context(), const ['../outside']),
         throwsException,
       );
+    });
+
+    test('validates package name, version whitespace, publish_to URL, '
+        'changelog traversal, unexpected args, and flutter SDK', () async {
+      final badDir = Directory(p.join(root.path, 'bad_pkg'))..createSync();
+      File(p.join(badDir.path, 'pubspec.yaml')).writeAsStringSync('''
+name: Bad-Pkg!
+version: " 1.0.0 "
+publish_to: not-a-url
+description: ok
+environment:
+  sdk: ^3.12.0
+''');
+      File(p.join(badDir.path, 'README.md')).writeAsStringSync('# hi\n');
+      File(p.join(badDir.path, 'LICENSE')).writeAsStringSync('MIT\n');
+      final issues = inspectPubPackage(
+        badDir,
+        options: const PubReadyOptions(changelog: '../CHANGELOG.md'),
+      ).map((i) => i.message).join('\n');
+      expect(issues, contains('invalid package `name:`'));
+      expect(issues, contains('must not have surrounding whitespace'));
+      expect(issues, contains('invalid `publish_to:` URL'));
+      expect(issues, contains('invalid changelog path'));
+
+      expect(
+        await pubReady(packages: const ['bad_pkg'])(context(args: ['extra'])),
+        ExitCode.invalidFile,
+      );
+      expect(
+        await pubReady()(context(args: ['--bad'])),
+        ExitCode.invalidFile,
+      );
+
+      final flDir = makeValidPackage(
+        'flutter_pkg',
+        name: 'flutter_pkg',
+        ver: '1.0.0',
+      );
+      File(p.join(flDir.path, 'pubspec.yaml')).writeAsStringSync('''
+name: flutter_pkg
+version: 1.0.0
+description: Flutter plugin test.
+environment:
+  sdk: ^3.12.0
+dependencies:
+  flutter:
+    sdk: flutter
+''');
+      final commands = <List<String>>[];
+      expect(
+        await checkPubReady(
+          context(capturedCommands: commands),
+          const ['flutter_pkg'],
+        ),
+        ExitCode.success,
+      );
+      expect(commands.single, ['flutter', 'pub', 'publish', '--dry-run']);
     });
   });
 }

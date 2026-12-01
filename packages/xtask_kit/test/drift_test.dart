@@ -181,5 +181,73 @@ void main() {
         );
       },
     );
+
+    test('handles sha256Bytes, dot root, traversal rejection, post-action '
+        'exception, diamond & chained symlinks', () async {
+      final digest = sha256Bytes(utf8.encode('abc'));
+      expect(digest.length, 32);
+      expect(
+        [for (final b in digest) b.toRadixString(16).padLeft(2, '0')].join(),
+        sha256Hex(utf8.encode('abc')),
+      );
+
+      File(p.join(root.path, 'lib', 'item.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('v1');
+
+      final dotSnap = snapshotFiles(root, const ['.']);
+      expect(dotSnap.hashes.containsKey('lib/item.dart'), isTrue);
+      expect(diffSnapshots(dotSnap, dotSnap).isEmpty, isTrue);
+      expect(diffSnapshots(dotSnap, dotSnap).hasChanges, isFalse);
+
+      expect(
+        () => snapshotFiles(root, const ['lib/..']),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      if (!Platform.isWindows) {
+        final badLink = Link(p.join(root.path, 'lib', 'bad_link'));
+        expect(
+          await assertFilesUnchanged(
+            context(),
+            const ['lib'],
+            () async {
+              badLink.createSync(p.join(root.path, 'lib', 'item.dart'));
+              return ExitCode.success;
+            },
+          ),
+          ExitCode.taskFailed,
+        );
+        expect(logged.join('\n'), contains('symbolic link not permitted'));
+        badLink.deleteSync();
+      }
+
+      if (!Platform.isWindows) {
+        final secret = File(p.join(outside.path, 'secret.txt'))
+          ..writeAsStringSync('secret');
+        Link(p.join(outside.path, 'hop')).createSync(secret.path);
+        Link(
+          p.join(root.path, 'chain'),
+        ).createSync(p.join(outside.path, 'hop'));
+        expect(
+          () => snapshotFiles(root, const ['chain'], followLinks: true),
+          throwsA(isA<FileSystemException>()),
+        );
+
+        final shared = Directory(p.join(root.path, 'shared'))..createSync();
+        File(p.join(shared.path, 's.dart')).writeAsStringSync('shared');
+        Link(p.join(root.path, 'alias_dir')).createSync(shared.path);
+        final diamond = snapshotFiles(
+          root,
+          const ['shared', 'alias_dir'],
+          followLinks: true,
+        );
+        expect(diamond.hashes['shared/s.dart'], isNotEmpty);
+        expect(
+          diamond.hashes['alias_dir/s.dart'],
+          diamond.hashes['shared/s.dart'],
+        );
+      }
+    });
   });
 }

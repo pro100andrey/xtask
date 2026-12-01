@@ -104,8 +104,9 @@ secret-env: [SIGNING_KEY, PUB_TOKEN]
 
 Their values are printed as `***` in everything the engine itself writes.
 The values are the ones this run has: what the machine holds under the name,
-and what any task's `env:` or `env-paths:` sets it to — the latter as the
-absolute path the body is given. The key is at the top level and not on
+and what top-level `env:` or any task's `env:` or `env-paths:` sets it to — the
+latter as the absolute path the body is given (per-call `env:` overrides added
+inside a Dart verb are not tracked). The key is at the top level and not on
 a task, because the output is one stream: a token one task declared and
 another printed is printed all the same, and a list per task would hide it in
 the lines of the task that remembered to say so. A task's `env-unset:` keeps

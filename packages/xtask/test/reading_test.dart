@@ -259,6 +259,12 @@ tasks:
         expect(() => fmt.platforms.add('windows'), throwsUnsupportedError);
         expect(() => fmt.args.add('x'), throwsUnsupportedError);
         expect(() => fmt.env['X'] = 'y', throwsUnsupportedError);
+        expect(fmt.name, 'fmt');
+        expect(fmt.hasBody, isTrue);
+        expect(dev.name, 'dev');
+        expect(dev.hasBody, isTrue);
+        expect(composite.name, 'all');
+        expect(composite.hasBody, isFalse);
         expect(() => fmt.envRequired.add('X'), throwsUnsupportedError);
         expect(() => fmt.envUnset.add('X'), throwsUnsupportedError);
         expect(() => fmt.envPaths['X'] = 'y', throwsUnsupportedError);

@@ -250,4 +250,195 @@ dependencies:
       throwsArgumentError,
     );
   });
+
+  test('handles map dep version before source, compound ranges, newline '
+      'rejection, dartConst variants, Keep-a-Changelog preamble, verify/bump '
+      'guards, and rollback', () async {
+    const depBeforeSource = '''
+name: app
+version: 1.0.0
+environment:
+  sdk: ^3.12.0
+dependencies:
+  dep_a:
+    version: ^1.0.0
+    path: ../dep_a
+  dep_b:
+    hosted: https://pub.internal
+    version: ^1.0.0
+''';
+    final updatedDeps = updatePubspecVersion(
+      depBeforeSource,
+      '1.2.0',
+      dependencyConstraints: const {
+        'dep_a': '>=1.2.0 <2.0.0',
+        'dep_b': '>=1.2.0 <2.0.0',
+      },
+    );
+    expect(updatedDeps, contains('version: ^1.0.0\n    path: ../dep_a'));
+    expect(
+      updatedDeps,
+      contains("hosted: https://pub.internal\n    version: '>=1.2.0 <2.0.0'"),
+    );
+
+    const compoundUnquoted = '''
+name: app
+version: 1.0.0
+environment:
+  sdk: ^3.12.0
+dependencies:
+  core: ^1.0.0 <2.0.0 # bound
+''';
+    expect(
+      updatePubspecVersion(
+        compoundUnquoted,
+        '1.2.0',
+        dependencyConstraints: const {'core': '^1.2.0'},
+      ),
+      contains('core: ^1.2.0 # bound'),
+    );
+
+    expect(
+      () => updatePubspecVersion(depBeforeSource, '1.0.0\nspoof: 1'),
+      throwsFormatException,
+    );
+    expect(
+      () => updatePubspecVersion(
+        depBeforeSource,
+        '1.0.0',
+        dependencyConstraints: const {'dep_b': '^1.0.0\nspoof: 1'},
+      ),
+      throwsArgumentError,
+    );
+
+    writeFile('packages/a/pubspec.yaml', '''
+name: a
+version: 1.0.0
+environment:
+  sdk: ^3.12.0
+''');
+    writeFile('packages/b/pubspec.yaml', '''
+name: b
+version: 2.0.0
+environment:
+  sdk: ^3.12.0
+''');
+    expect(
+      await applyVersionBump(
+        context(),
+        packages: const ['packages/a', 'packages/b'],
+        spec: 'minor',
+      ),
+      ExitCode.invalidFile,
+    );
+
+    // Verify 0-group regex, mismatch, and invalid extraFile path in
+    // verifyVersions.
+    writeFile('packages/a/lib/ver.dart', '''
+// const version = '0.0.0';
+static const String version = "1.0.0";
+''');
+    final dartFile = VersionFile.dartConst('packages/a/lib/ver.dart');
+    expect(
+      await verifyVersions(
+        context(),
+        packages: const ['packages/a'],
+        extraFiles: [dartFile],
+      ),
+      ExitCode.success,
+    );
+    expect(
+      await verifyVersions(
+        context(),
+        packages: const ['packages/a'],
+        extraFiles: [
+          VersionFile(
+            path: 'packages/a/lib/ver.dart',
+            pattern: RegExp('1.0.0'),
+            format: (v) => v,
+          ),
+        ],
+      ),
+      ExitCode.taskFailed,
+    );
+    await expectLater(
+      () => verifyVersions(
+        context(),
+        packages: const ['packages/a'],
+        extraFiles: [
+          VersionFile(
+            path: '../outside.dart',
+            pattern: RegExp('(.*)'),
+            format: (v) => v,
+          ),
+        ],
+      ),
+      throwsException,
+    );
+
+    writeFile('packages/a/CHANGELOG.md', '''
+# Changelog
+
+All notable changes are documented here.
+
+## [1.0.0] - 2026-01-01
+
+- Initial.
+''');
+    expect(
+      await applyVersionBump(
+        context(),
+        packages: const ['packages/a'],
+        spec: 'minor',
+        extraFiles: [dartFile],
+        updateChangelog: true,
+      ),
+      ExitCode.success,
+    );
+    expect(
+      readFile('packages/a/lib/ver.dart'),
+      contains(
+        "// const version = '0.0.0';\n"
+        'static const String version = "1.1.0";',
+      ),
+    );
+    expect(
+      readFile('packages/a/CHANGELOG.md'),
+      startsWith(
+        '# Changelog\n\nAll notable changes are documented here.\n\n'
+        '## 1.1.0\n\n## [1.0.0]',
+      ),
+    );
+
+    // Rollback test when an extra file exists and is readable, but cannot be
+    // written (chmod 444 on non-root POSIX).
+    if (!Platform.isWindows) {
+      final roFile = File(p.join(root.path, 'packages', 'a', 'ro_ver.dart'))
+        ..writeAsStringSync("const version = '1.1.0';\n");
+      Process.runSync('chmod', ['444', roFile.path]);
+      addTearDown(() => Process.runSync('chmod', ['644', roFile.path]));
+      var canStillWrite = false;
+      try {
+        roFile.writeAsStringSync("const version = '1.1.0';\n");
+        canStillWrite = true;
+      } on FileSystemException {
+        canStillWrite = false;
+      }
+      if (!canStillWrite) {
+        final beforePubspec = readFile('packages/a/pubspec.yaml');
+        expect(
+          await applyVersionBump(
+            context(),
+            packages: const ['packages/a'],
+            spec: '1.2.0',
+            extraFiles: [
+              VersionFile.dartConst('packages/a/ro_ver.dart'),
+            ],
+          ),
+          ExitCode.taskFailed,
+        );
+        expect(readFile('packages/a/pubspec.yaml'), beforePubspec);
+      }
+    }
+  });
 }

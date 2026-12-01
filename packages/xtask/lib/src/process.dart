@@ -89,12 +89,11 @@ final class SystemProcessStarter implements ProcessStarter {
     // question, asked once: it decides both the flush below and the start mode
     // further down. When [stdin] is supplied, the child needs a pipe we own
     // and cannot inherit this process's stdio; an `interactive: true` task
-    // attaches directly to this process's descriptors unless stdin is supplied
-    // or output is being captured/stdout was already closed.
-    var inherits =
-        stdin == null &&
-        output == null &&
-        (interactive || (!readerGone() && !_stdoutIsGone));
+    // attaches directly to this process's descriptors whenever [stdin] and
+    // [output] are omitted.
+    final writesDirect =
+        output == null && (interactive || (!readerGone() && !_stdoutIsGone));
+    var inherits = stdin == null && writesDirect;
 
     // Dart's `stdout` is asynchronous when it is a pipe, and an inheriting
     // child writes to that same descriptor directly — so without this a task's
@@ -110,7 +109,7 @@ final class SystemProcessStarter implements ProcessStarter {
     // **A deadline reached gives up the ORDERING and nothing else.** Only the
     // closed pipe says the descriptor is unusable. Reading a slow flush as a
     // dead one sent every later task's output to `_nowhere`.
-    if (inherits && !_stdoutIsGone && !_orderingGivenUp) {
+    if (writesDirect && !_stdoutIsGone && !_orderingGivenUp) {
       try {
         await flushStdout().timeout(
           orderingDeadline,
@@ -122,7 +121,7 @@ final class SystemProcessStarter implements ProcessStarter {
         }
         _stdoutIsGone = true;
       }
-      inherits = interactive || !_stdoutIsGone;
+      inherits = stdin == null && (interactive || !_stdoutIsGone);
     }
 
     // Held so they can be cancelled on every path out. A grandchild that
@@ -162,23 +161,51 @@ final class SystemProcessStarter implements ProcessStarter {
 
     // Drained, not left to fill. A piped child whose output nobody collects
     // blocks on a full pipe once it has written 64K, which is a run stopped by
-    // its own buffer.
-    final collect = output ?? (inherits ? null : _nowhere);
-    if (collect != null) {
-      // Both streams into one buffer in arrival order, which is what a
-      // terminal would have shown, and kept as futures so collecting is not
-      // waited on before the process is. Malformed bytes pass through: the
-      // strict decoder throws from inside the data handler, where nothing can
-      // catch it, and these bytes are for a person to read rather than for
-      // this engine to validate.
+    // its own buffer. When [stdin] prevented inheriting stdio and nobody
+    // supplied [output], forward bytes to this process's own stdout/stderr.
+    if (output != null) {
       for (final stream in [process.stdout, process.stderr]) {
         reading.add(
           stream
               .transform(const Utf8Decoder(allowMalformed: true))
               .transform(const LineSplitter())
-              .listen(collect),
+              .listen(output),
         );
       }
+    } else if (!inherits && stdin != null && !readerGone()) {
+      reading
+        ..add(
+          process.stdout.listen((chunk) {
+            if (_stdoutIsGone) {
+              return;
+            }
+            try {
+              stdout.add(chunk);
+            } on FileSystemException catch (error) {
+              if (!isAClosedPipe(error)) {
+                rethrow;
+              }
+              _stdoutIsGone = true;
+            }
+          }),
+        )
+        ..add(
+          process.stderr.listen((chunk) {
+            try {
+              stderr.add(chunk);
+            } on FileSystemException catch (error) {
+              if (!isAClosedPipe(error)) {
+                rethrow;
+              }
+            }
+          }),
+        );
+    } else if (!inherits) {
+      for (final stream in [process.stdout, process.stderr]) {
+        reading.add(stream.listen((_) {}));
+      }
+    }
+    if (reading.isNotEmpty) {
       collecting = Future.wait([
         for (final subscription in reading) subscription.asFuture<void>(),
       ]);
@@ -376,9 +403,6 @@ final class SystemProcessStarter implements ProcessStarter {
   /// failure: it was not allowed to finish.
   static const interrupted = 130;
 }
-
-/// Where the output of a child goes when nobody is reading this process.
-void _nowhere(String line) {}
 
 /// Writes [input] to [sink] and closes it without letting early-exit pipe
 /// errors escape as unhandled async errors.

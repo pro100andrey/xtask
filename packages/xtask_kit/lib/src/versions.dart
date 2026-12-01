@@ -9,6 +9,7 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
 import 'markdown.dart';
+import 'paths.dart';
 import 'publish.dart';
 import 'pubspec.dart';
 
@@ -40,6 +41,13 @@ final class VersionFile {
     required this.path,
     required this.pattern,
     required this.format,
+  }) : _formatMatch = null;
+
+  const VersionFile._({
+    required this.path,
+    required this.pattern,
+    required this.format,
+    required this._formatMatch,
   });
 
   /// Matches `"version": "x.y.z"` in a JSON manifest (for example
@@ -50,7 +58,8 @@ final class VersionFile {
     format: (version) => '"version": "$version"',
   );
 
-  /// Matches `const <name> = 'x.y.z';` in a Dart source file.
+  /// Matches `const <name> = 'x.y.z';` (with optional `static` / `String` type
+  /// and single or double quotes) on its own line in a Dart source file.
   factory VersionFile.dartConst(String path, {String name = 'version'}) {
     if (!RegExp(r'^[A-Za-z_$][A-Za-z0-9_$]*$').hasMatch(name)) {
       throw ArgumentError.value(
@@ -59,12 +68,23 @@ final class VersionFile {
         'must be a valid Dart identifier',
       );
     }
-    return VersionFile(
+    return VersionFile._(
       path: path,
       pattern: RegExp(
-        "const\\s+${RegExp.escape(name)}\\s*=\\s*'([^'\\r\\n]+)'\\s*;",
+        r'^[ \t]*(?:static[ \t]+)?const[ \t]+(?:String[ \t]+)?' +
+            RegExp.escape(name) +
+            r'''[ \t]*=[ \t]*['"]([^'"\r\n]+)['"][ \t]*;''',
+        multiLine: true,
       ),
       format: (version) => "const $name = '$version';",
+      formatMatch: (match, version) {
+        final full = match.group(0)!;
+        final eq = full.indexOf('=');
+        final rhs = full.substring(eq + 1);
+        final oldVersion = match.group(1)!;
+        return '${full.substring(0, eq + 1)}'
+            '${rhs.replaceFirst(oldVersion, version)}';
+      },
     );
   }
 
@@ -76,18 +96,29 @@ final class VersionFile {
 
   /// Replacement formatter for the matched substring given the new version.
   final String Function(String version) format;
+
+  final String Function(Match match, String version)? _formatMatch;
 }
 
+const _scalarValuePattern =
+    r'(?:\x27[^\x27]*\x27|"[^"]*"|'
+    r'[^\s#{}\[\]\x27"](?:[^{}\[\]#]*?[^\s#{}\[\]])?)';
+
 final _topVersionLine = RegExp(
-  r'^version:\s*(?:[^\s#]+|\x27[^\x27]*\x27|"[^"]*")(\s*(?:#.*)?)$',
+  r'^version:\s*'
+  '$_scalarValuePattern'
+  r'(\s*(?:#.*)?)$',
 );
 final _depScalarLine = RegExp(
   r'^(\s+)([a-z_][a-z0-9_]*):(\s*)'
-  r'(?:[^\s#{}\[\]]+|\x27[^\x27]*\x27|"[^"]*")(\s*(?:#.*)?)$',
+  '$_scalarValuePattern'
+  r'(\s*(?:#.*)?)$',
 );
 final _depMapHeaderLine = RegExp(r'^(\s+)([a-z_][a-z0-9_]*):\s*(?:#.*)?$');
 final _nestedVersionLine = RegExp(
-  r'^(\s+)version:(\s*)(?:[^\s#]+|\x27[^\x27]*\x27|"[^"]*")(\s*(?:#.*)?)$',
+  r'^(\s+)version:(\s*)'
+  '$_scalarValuePattern'
+  r'(\s*(?:#.*)?)$',
 );
 final _nestedSourceLine = RegExp(r'^\s+(path|git|sdk):');
 final _topSectionLine = RegExp(r'^([A-Za-z0-9_-]+):\s*(?:#.*)?$');
@@ -100,8 +131,15 @@ String updatePubspecVersion(
   String newVersion, {
   Map<String, String> dependencyConstraints = const {},
 }) {
+  if (newVersion != newVersion.trim()) {
+    throw FormatException(
+      'invalid version `$newVersion`: must not have surrounding whitespace',
+    );
+  }
+  Version.parse(newVersion);
+
   final hasBom = text.startsWith('\uFEFF');
-  final body = hasBom ? text.substring(1) : text;
+  final body = stripBom(text);
   final lineEnding = body.contains('\r\n') ? '\r\n' : '\n';
   final hadTrailingNewline = body.endsWith('\n');
   final rawLines = body.split(RegExp(r'\r?\n'));
@@ -115,78 +153,103 @@ String updatePubspecVersion(
   String? activeMapDep;
   var activeMapDepIndent = 0;
   var activeMapHasExternalSource = false;
+  final activeMapLines = <String>[];
   final out = <String>[];
+
+  void flushActiveMapDep() {
+    if (activeMapDep == null) {
+      return;
+    }
+    final next = dependencyConstraints[activeMapDep!];
+    if (!activeMapHasExternalSource && next != null) {
+      final formatted = _formatYamlScalar(next);
+      for (final buffered in activeMapLines) {
+        if (_nestedVersionLine.firstMatch(buffered) case final verMatch?) {
+          out.add(
+            '${verMatch.group(1)}version:${verMatch.group(2)}'
+            '$formatted${verMatch.group(3) ?? ''}',
+          );
+        } else {
+          out.add(buffered);
+        }
+      }
+    } else {
+      out.addAll(activeMapLines);
+    }
+    activeMapLines.clear();
+    activeMapDep = null;
+    activeMapDepIndent = 0;
+    activeMapHasExternalSource = false;
+  }
 
   for (final line in rawLines) {
     final trimmed = line.trim();
-    if (trimmed.isNotEmpty && !trimmed.startsWith('#')) {
-      final indent = line.length - line.trimLeft().length;
-      if (indent == 0) {
-        activeMapDep = null;
-        sectionDepIndent = null;
-        if (_topVersionLine.firstMatch(line) case final match?) {
-          inDependencySection = false;
-          updatedVersion = true;
-          out.add('version: $newVersion${match.group(1) ?? ''}');
-          continue;
-        }
-        final section = _topSectionLine.firstMatch(line)?.group(1);
-        inDependencySection =
-            section == 'dependencies' || section == 'dev_dependencies';
+    if (trimmed.isEmpty || trimmed.startsWith('#')) {
+      if (activeMapDep != null) {
+        activeMapLines.add(line);
+      } else {
         out.add(line);
+      }
+      continue;
+    }
+
+    final indent = line.length - line.trimLeft().length;
+    if (indent == 0) {
+      flushActiveMapDep();
+      sectionDepIndent = null;
+      if (_topVersionLine.firstMatch(line) case final match?) {
+        inDependencySection = false;
+        updatedVersion = true;
+        out.add('version: $newVersion${match.group(1) ?? ''}');
         continue;
       }
+      final section = _topSectionLine.firstMatch(line)?.group(1);
+      inDependencySection =
+          section == 'dependencies' || section == 'dev_dependencies';
+      out.add(line);
+      continue;
+    }
 
-      if (inDependencySection && dependencyConstraints.isNotEmpty) {
-        if (activeMapDep != null && indent > activeMapDepIndent) {
-          if (_nestedSourceLine.hasMatch(line)) {
-            activeMapHasExternalSource = true;
-          } else if (!activeMapHasExternalSource) {
-            if (_nestedVersionLine.firstMatch(line) case final verMatch?) {
-              if (dependencyConstraints[activeMapDep] case final next?) {
-                final formatted = _formatYamlScalar(next);
-                out.add(
-                  '${verMatch.group(1)}version:${verMatch.group(2)}'
-                  '$formatted${verMatch.group(3) ?? ''}',
-                );
-                continue;
-              }
-            }
+    if (inDependencySection && dependencyConstraints.isNotEmpty) {
+      if (activeMapDep != null && indent > activeMapDepIndent) {
+        if (_nestedSourceLine.hasMatch(line)) {
+          activeMapHasExternalSource = true;
+        }
+        activeMapLines.add(line);
+        continue;
+      }
+      flushActiveMapDep();
+
+      sectionDepIndent ??= indent;
+      if (indent == sectionDepIndent) {
+        if (_depMapHeaderLine.firstMatch(line) case final mapMatch?) {
+          final depName = mapMatch.group(2)!;
+          if (dependencyConstraints.containsKey(depName)) {
+            activeMapDep = depName;
+            activeMapDepIndent = indent;
+            activeMapHasExternalSource = false;
+            activeMapLines.add(line);
+          } else {
+            out.add(line);
           }
-          out.add(line);
           continue;
         }
-        activeMapDep = null;
-        activeMapHasExternalSource = false;
-
-        sectionDepIndent ??= indent;
-        if (indent == sectionDepIndent) {
-          if (_depMapHeaderLine.firstMatch(line) case final mapMatch?) {
-            final depName = mapMatch.group(2)!;
-            if (dependencyConstraints.containsKey(depName)) {
-              activeMapDep = depName;
-              activeMapDepIndent = indent;
-              activeMapHasExternalSource = false;
-            }
-            out.add(line);
+        if (_depScalarLine.firstMatch(line) case final depMatch?) {
+          final depName = depMatch.group(2)!;
+          if (dependencyConstraints[depName] case final nextConstraint?) {
+            final formatted = _formatYamlScalar(nextConstraint);
+            out.add(
+              '${depMatch.group(1)}$depName:${depMatch.group(3)}'
+              '$formatted${depMatch.group(4) ?? ''}',
+            );
             continue;
-          }
-          if (_depScalarLine.firstMatch(line) case final depMatch?) {
-            final depName = depMatch.group(2)!;
-            if (dependencyConstraints[depName] case final nextConstraint?) {
-              final formatted = _formatYamlScalar(nextConstraint);
-              out.add(
-                '${depMatch.group(1)}$depName:${depMatch.group(3)}'
-                '$formatted${depMatch.group(4) ?? ''}',
-              );
-              continue;
-            }
           }
         }
       }
     }
     out.add(line);
   }
+  flushActiveMapDep();
 
   if (!updatedVersion) {
     throw const FormatException(
@@ -199,11 +262,20 @@ String updatePubspecVersion(
   return hasBom ? '\uFEFF$rebuilt' : rebuilt;
 }
 
-String _formatYamlScalar(String value) =>
-    _needsYamlQuotes(value) ? "'$value'" : value;
+String _formatYamlScalar(String value) {
+  if (value.contains('\n') || value.contains('\r')) {
+    throw ArgumentError.value(
+      value,
+      'dependencyConstraints',
+      'must not contain newlines',
+    );
+  }
+  return _needsYamlQuotes(value) ? "'${value.replaceAll("'", "''")}'" : value;
+}
 
 bool _needsYamlQuotes(String constraint) =>
     constraint.contains(' ') ||
+    constraint.contains('\t') ||
     RegExp(r'''^[><=!&*%@`{\[\x27"#|-]''').hasMatch(constraint);
 
 /// Verifies that every package in [packages] and every entry in [extraFiles]
@@ -218,7 +290,7 @@ Future<int> verifyVersions(
   final dirs = packages.toList();
   if (dirs.isEmpty) {
     context.log('no packages specified to check versions');
-    return ExitCode.taskFailed;
+    return ExitCode.invalidFile;
   }
 
   final targetExpected = expected?.trim();
@@ -236,13 +308,13 @@ Future<int> verifyVersions(
   final manifests = <String, Map<Object?, Object?>>{};
   final pkgNames = <String, String>{};
   final versions = <String, Version>{};
-  final problems = <String>[];
+  final invalidManifests = <String>[];
 
   for (final dir in dirs) {
     final resolved = context.directory(dir);
     final pubspecFile = File(p.join(resolved.path, 'pubspec.yaml'));
     if (!pubspecFile.existsSync()) {
-      problems.add('$dir: missing pubspec.yaml');
+      invalidManifests.add('$dir: missing pubspec.yaml');
       continue;
     }
     try {
@@ -251,25 +323,35 @@ Future<int> verifyVersions(
       final name = manifest['name'];
       final rawVersion = manifest['version'];
       if (name is! String || name.trim().isEmpty) {
-        problems.add('$dir: missing `name:` in pubspec.yaml');
+        invalidManifests.add('$dir: missing `name:` in pubspec.yaml');
         continue;
       }
       if (rawVersion is! String || rawVersion.trim().isEmpty) {
-        problems.add('$dir ($name): missing `version:` in pubspec.yaml');
+        invalidManifests.add(
+          '$dir ($name): missing `version:` in pubspec.yaml',
+        );
         continue;
       }
       pkgNames[dir] = name;
       versions[dir] = Version.parse(rawVersion.trim());
     } on FormatException catch (error) {
-      problems.add('$dir: invalid pubspec.yaml: ${error.message}');
+      invalidManifests.add('$dir: invalid pubspec.yaml: ${error.message}');
+    } on FileSystemException catch (error) {
+      invalidManifests.add(
+        '$dir: cannot read pubspec.yaml: '
+        '${error.osError?.message ?? error.message}',
+      );
     }
   }
 
-  if (problems.isNotEmpty) {
-    problems.forEach(context.log);
-    return ExitCode.taskFailed;
+  if (invalidManifests.isNotEmpty) {
+    for (final problem in invalidManifests) {
+      context.log('✗ $problem');
+    }
+    return ExitCode.invalidFile;
   }
 
+  final problems = <String>[];
   final baseline = targetExpected != null
       ? Version.parse(targetExpected)
       : versions[dirs.first]!;
@@ -289,9 +371,20 @@ Future<int> verifyVersions(
       problems.add('${extra.path}: file not found');
       continue;
     }
-    final text = file.readAsStringSync();
+    final String text;
+    try {
+      text = file.readAsStringSync();
+    } on FileSystemException catch (error) {
+      problems.add(
+        '${extra.path}: cannot read file: '
+        '${error.osError?.message ?? error.message}',
+      );
+      continue;
+    }
     final match = extra.pattern.firstMatch(text);
-    final captured = match?.group(1);
+    final captured = match != null && match.groupCount >= 1
+        ? match.group(1)
+        : null;
     if (match == null || captured == null) {
       problems.add('${extra.path}: version pattern did not match');
       continue;
@@ -407,13 +500,25 @@ Future<int> applyVersionBump(
   final dirs = packages.toList();
   if (dirs.isEmpty) {
     context.log('no packages specified to bump');
-    return ExitCode.taskFailed;
+    return ExitCode.invalidFile;
+  }
+
+  String? normalizedChangelog;
+  if (updateChangelog) {
+    normalizedChangelog = normalizeRelativePosixPath(
+      changelog,
+      allowDot: false,
+    );
+    if (normalizedChangelog == null) {
+      context.log('invalid changelog path `$changelog`');
+      return ExitCode.invalidFile;
+    }
   }
 
   final pubspecFiles = <String, File>{};
   final pubspecTexts = <String, String>{};
   final packageNames = <String, String>{};
-  final currentVersions = <String, String>{};
+  final parsedVersions = <String, Version>{};
 
   for (final dir in dirs) {
     final resolved = context.directory(dir);
@@ -422,7 +527,16 @@ Future<int> applyVersionBump(
       context.log('$dir: missing pubspec.yaml');
       return ExitCode.invalidFile;
     }
-    final text = file.readAsStringSync();
+    final String text;
+    try {
+      text = file.readAsStringSync();
+    } on FileSystemException catch (error) {
+      context.log(
+        '$dir: cannot read pubspec.yaml: '
+        '${error.osError?.message ?? error.message}',
+      );
+      return ExitCode.invalidFile;
+    }
     final Map<Object?, Object?> manifest;
     try {
       manifest = readPubspec(text);
@@ -431,26 +545,55 @@ Future<int> applyVersionBump(
       return ExitCode.invalidFile;
     }
     final name = manifest['name'];
-    final version = manifest['version'];
+    final rawVersion = manifest['version'];
     if (name is! String ||
         name.trim().isEmpty ||
-        version is! String ||
-        version.trim().isEmpty) {
+        rawVersion is! String ||
+        rawVersion.trim().isEmpty) {
       context.log(
         '$dir: pubspec.yaml must declare non-empty string `name:` and '
         '`version:`',
       );
       return ExitCode.invalidFile;
     }
+    final Version parsed;
+    try {
+      parsed = Version.parse(rawVersion.trim());
+    } on FormatException catch (error) {
+      context.log(
+        '$dir: invalid `version:` `$rawVersion`: ${error.message}',
+      );
+      return ExitCode.invalidFile;
+    }
     pubspecFiles[dir] = file;
     pubspecTexts[dir] = text;
     packageNames[dir] = name;
-    currentVersions[dir] = version.trim();
+    parsedVersions[dir] = parsed;
+  }
+
+  final isRelativeSpec = switch (spec.trim()) {
+    'major' || 'minor' || 'patch' => true,
+    _ => false,
+  };
+  if (isRelativeSpec) {
+    final baseline = parsedVersions[dirs.first]!;
+    final mismatched = [
+      for (final dir in dirs)
+        if (parsedVersions[dir]! != baseline)
+          '$dir (${packageNames[dir]}: ${parsedVersions[dir]})',
+    ];
+    if (mismatched.isNotEmpty) {
+      context.log(
+        'cannot apply relative bump `$spec` because packages are not at '
+        'the same version (baseline $baseline): ${mismatched.join(', ')}',
+      );
+      return ExitCode.invalidFile;
+    }
   }
 
   final Version next;
   try {
-    next = parseNextVersion(currentVersions[dirs.first]!, spec);
+    next = parseNextVersion('${parsedVersions[dirs.first]!}', spec);
   } on FormatException catch (error) {
     context.log('cannot resolve version spec `$spec`: ${error.message}');
     return ExitCode.invalidFile;
@@ -461,20 +604,29 @@ Future<int> applyVersionBump(
       ? {for (final name in packageNames.values) name: '^$nextStr'}
       : const <String, String>{};
 
-  final writes = <String, ({File file, String content})>{};
-  void stageWrite(File file, String content) {
-    writes[p.canonicalize(file.path)] = (file: file, content: content);
+  final writes = <String, ({File file, String original, String content})>{};
+  void stageWrite(File file, String original, String content) {
+    writes[p.canonicalize(file.path)] = (
+      file: file,
+      original: writes[p.canonicalize(file.path)]?.original ?? original,
+      content: content,
+    );
   }
 
-  String currentContent(File file) {
+  ({String original, String text}) currentContent(File file) {
     final key = p.canonicalize(file.path);
-    return writes[key]?.content ?? file.readAsStringSync();
+    if (writes[key] case final existing?) {
+      return (original: existing.original, text: existing.content);
+    }
+    final disk = file.readAsStringSync();
+    return (original: disk, text: disk);
   }
 
   try {
     for (final dir in dirs) {
       stageWrite(
         pubspecFiles[dir]!,
+        pubspecTexts[dir]!,
         updatePubspecVersion(
           pubspecTexts[dir]!,
           nextStr,
@@ -482,24 +634,25 @@ Future<int> applyVersionBump(
         ),
       );
       if (updateChangelog) {
-        final normLog = p.posix.normalize(changelog.trim());
-        if (p.isAbsolute(changelog) ||
-            p.windows.isAbsolute(changelog) ||
-            changelog.contains(r'\') ||
-            p.posix.split(normLog).contains('..')) {
-          context.log('$dir: invalid changelog path `$changelog`');
-          return ExitCode.invalidFile;
-        }
-        final logFile = context.file(
-          p.join(context.directory(dir).path, changelog),
+        final pkgRel = p.relative(
+          pubspecFiles[dir]!.parent.path,
+          from: context.root,
         );
+        final relLog = pkgRel.isEmpty || pkgRel == '.'
+            ? normalizedChangelog!
+            : '${p.posix.joinAll(p.split(pkgRel))}/$normalizedChangelog';
+        final logFile = context.file(relLog);
         if (!logFile.existsSync()) {
           context.log('$dir: missing $changelog for updateChangelog');
           return ExitCode.invalidFile;
         }
-        final logText = currentContent(logFile);
+        final (:original, text: logText) = currentContent(logFile);
         if (!changelogNames(logText, nextStr)) {
-          stageWrite(logFile, _insertChangelogHeading(logText, nextStr));
+          stageWrite(
+            logFile,
+            original,
+            _insertChangelogHeading(logText, nextStr),
+          );
         }
       }
     }
@@ -510,26 +663,47 @@ Future<int> applyVersionBump(
         context.log('${extra.path}: file not found');
         return ExitCode.invalidFile;
       }
-      final text = currentContent(file);
+      final (:original, :text) = currentContent(file);
       final match = extra.pattern.firstMatch(text);
       if (match == null || match.groupCount < 1 || match.group(1) == null) {
         context.log('${extra.path}: version pattern did not match');
         return ExitCode.invalidFile;
       }
-      final replaced = text.replaceRange(
-        match.start,
-        match.end,
-        extra.format(nextStr),
-      );
-      stageWrite(file, replaced);
+      final replacement = extra._formatMatch != null
+          ? extra._formatMatch(match, nextStr)
+          : extra.format(nextStr);
+      final replaced = text.replaceRange(match.start, match.end, replacement);
+      stageWrite(file, original, replaced);
     }
   } on FormatException catch (error) {
     context.log(error.message);
     return ExitCode.invalidFile;
+  } on FileSystemException catch (error) {
+    context.log(
+      '${error.path ?? 'file'}: ${error.osError?.message ?? error.message}',
+    );
+    return ExitCode.invalidFile;
   }
 
-  for (final write in writes.values) {
-    write.file.writeAsStringSync(write.content);
+  final written = <({File file, String original, String content})>[];
+  try {
+    for (final write in writes.values) {
+      write.file.writeAsStringSync(write.content);
+      written.add(write);
+    }
+  } on FileSystemException catch (error) {
+    for (final prev in written.reversed) {
+      try {
+        prev.file.writeAsStringSync(prev.original);
+      } on FileSystemException {
+        // Best-effort rollback on partial write failure.
+      }
+    }
+    context.log(
+      '${error.path ?? 'file'}: failed to write bumped version: '
+      '${error.osError?.message ?? error.message}',
+    );
+    return ExitCode.taskFailed;
   }
 
   context.log('✓ bumped ${dirs.length} packages to $nextStr');
@@ -538,22 +712,34 @@ Future<int> applyVersionBump(
 
 String _insertChangelogHeading(String text, String version) {
   final hasBom = text.startsWith('\uFEFF');
-  final body = hasBom ? text.substring(1) : text;
+  final body = stripBom(text);
   final eol = body.contains('\r\n') ? '\r\n' : '\n';
   final lines = markdownLines(text);
-  final firstHeading = markdownHeadingsInLines(lines).firstOrNull;
+  final headings = markdownHeadingsInLines(lines).toList();
+  final firstHeading = headings.firstOrNull;
   final updated = StringBuffer();
   if (hasBom) {
     updated.write('\uFEFF');
   }
   if (firstHeading != null && firstHeading.level == 1) {
-    for (var i = 0; i <= firstHeading.lineIndex; i++) {
+    final firstH2 = headings
+        .where((h) => h.lineIndex > firstHeading.lineIndex && h.level == 2)
+        .firstOrNull;
+    final insertAt = firstH2?.lineIndex ?? (firstHeading.lineIndex + 1);
+    for (var i = 0; i < insertAt; i++) {
       updated
         ..write(lines[i])
         ..write(eol);
     }
-    updated.write('$eol## $version$eol');
-    for (var i = firstHeading.lineIndex + 1; i < lines.length; i++) {
+    if (insertAt == firstHeading.lineIndex + 1 ||
+        (insertAt > 0 && lines[insertAt - 1].isNotEmpty)) {
+      updated.write(eol);
+    }
+    updated.write('## $version$eol');
+    if (firstH2 != null) {
+      updated.write(eol);
+    }
+    for (var i = insertAt; i < lines.length; i++) {
       updated.write(lines[i]);
       if (i + 1 < lines.length || body.endsWith('\n')) {
         updated.write(eol);

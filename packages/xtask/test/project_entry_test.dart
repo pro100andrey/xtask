@@ -1069,6 +1069,35 @@ tasks:
       expect(said.single, contains('escapes the repository'));
     }, testOn: 'posix');
 
+    test(
+      'default bin/xtask.dart symlink escaping root sets explicitEntry false',
+      () async {
+        final outside = Directory.systemTemp.createTempSync(
+          'xtask_def_escape_',
+        );
+        addTearDown(() => outside.deleteSync(recursive: true));
+        final evil = File(p.join(outside.path, 'evil.dart'))
+          ..writeAsStringSync('void main() {}\n');
+        File(p.join(root, 'xtask.yaml')).writeAsStringSync('version: 1\n');
+        Link(p.join(root, 'bin', 'xtask.dart'))
+          ..parent.createSync(recursive: true)
+          ..createSync(evil.path);
+
+        final entry = entryFrom(root)!;
+        expect(entry.explicitEntry, isFalse);
+        final said = <String>[];
+        final code = await runProjectEntry(
+          entry,
+          workingDirectory: root,
+          environment: const {},
+          err: said.add,
+        );
+        expect(code, ExitCode.invalidFile);
+        expect(said.single, contains('escapes the repository'));
+      },
+      testOn: 'posix',
+    );
+
     test('UTF-8 BOM in xtask.yaml and pubspec.yaml is stripped', () {
       File(p.join(root, 'xtask.yaml')).writeAsStringSync(
         '\uFEFFversion: 1\nentry: tool/xtask.dart\n',

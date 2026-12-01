@@ -78,7 +78,11 @@ export 'src/publish.dart'
         uncommittedRefusal,
         untrackedRefusal;
 export 'src/publish_workspace.dart'
-    show pubPublishWorkspace, publishWorkspace, workspacePublishOrder;
+    show
+        WorkspacePublishOptions,
+        pubPublishWorkspace,
+        publishWorkspace,
+        workspacePublishOrder;
 export 'src/release_tag.dart'
     show
         changelogEntry,

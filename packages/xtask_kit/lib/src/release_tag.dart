@@ -7,10 +7,10 @@ library;
 
 import 'dart:convert';
 
-import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import 'markdown.dart';
+import 'paths.dart';
 import 'publish.dart' show manifestField;
 
 /// The tag of a package's version where a repository publishes several
@@ -128,13 +128,22 @@ Future<int> tagRelease(
     context.log('invalid remote `$remote`: remote cannot start with `-`');
     return ExitCode.invalidFile;
   }
-  final trimmed = directory.trim().replaceAll(r'\', '/');
-  final normalized = p.posix.normalize(trimmed.isEmpty ? '.' : trimmed);
-  if (p.posix.isAbsolute(normalized) ||
-      normalized == '..' ||
-      normalized.startsWith('../')) {
+  final normalized = normalizeRelativePosixPath(
+    (directory.trim().isEmpty ? '.' : directory).replaceAll(r'\', '/'),
+  );
+  if (normalized == null) {
     context.log(
       'invalid directory `$directory`: must stay inside the repository',
+    );
+    return ExitCode.invalidFile;
+  }
+  final normalizedChangelog = normalizeRelativePosixPath(
+    changelog,
+    allowDot: false,
+  );
+  if (normalizedChangelog == null) {
+    context.log(
+      'invalid changelog path `$changelog`: must stay inside the package',
     );
     return ExitCode.invalidFile;
   }
@@ -142,6 +151,9 @@ Future<int> tagRelease(
       context.capture(['git', ...args], workingDirectory: context.root);
 
   final resolved = await git(['rev-parse', '--verify', '$commit^{commit}']);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (resolved.exitCode != 0) {
     context.log('no commit $commit to tag: ${resolved.stderr.trim()}');
     return ExitCode.taskFailed;
@@ -150,6 +162,9 @@ Future<int> tagRelease(
   final at = normalized == '.' ? '' : '$normalized/';
 
   final manifest = await git(['show', '$sha:${at}pubspec.yaml']);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (manifest.exitCode != 0) {
     context.log('$commit has no ${at}pubspec.yaml: ${manifest.stderr.trim()}');
     return ExitCode.invalidFile;
@@ -171,6 +186,13 @@ Future<int> tagRelease(
     return ExitCode.invalidFile;
   }
   final release = '$name $version';
+  final isPrerelease = prerelease ?? version.split('+').first.contains('-');
+  if (isPrerelease && (latest ?? false)) {
+    context.log(
+      'cannot mark prerelease $release as both `prerelease` and `latest`',
+    );
+    return ExitCode.invalidFile;
+  }
   if (!pattern.contains('{{version}}')) {
     context.log(
       'the tag pattern $pattern has no {{version}}, so every version would '
@@ -184,7 +206,10 @@ Future<int> tagRelease(
     return ExitCode.invalidFile;
   }
 
-  final log = await git(['show', '$sha:$at$changelog']);
+  final log = await git(['show', '$sha:$at$normalizedChangelog']);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   final rawNotes = log.exitCode == 0
       ? changelogEntry(log.stdout, version)
       : null;
@@ -204,6 +229,9 @@ Future<int> tagRelease(
     '--verify',
     'refs/tags/$tag^{commit}',
   ]);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (local.exitCode == 0) {
     if (local.stdout.trim() != sha) {
       context.log(
@@ -214,6 +242,9 @@ Future<int> tagRelease(
     }
   } else {
     final made = await git(['tag', '-a', '-m', release, '--', tag, sha]);
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
     if (made.exitCode != 0) {
       context.log('`git tag $tag` failed: ${made.stderr.trim()}');
       return ExitCode.taskFailed;
@@ -232,6 +263,9 @@ Future<int> tagRelease(
     'refs/tags/$tag',
     'refs/tags/$tag^{}',
   ]);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (listed.exitCode != 0) {
     context.log(
       'whether $remote has $tag is not known: `git ls-remote` failed: '
@@ -242,6 +276,9 @@ Future<int> tagRelease(
   final there = _peeled(listed.stdout, tag);
   if (there == null) {
     final pushed = await git(['push', '--', remote, 'refs/tags/$tag']);
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
     if (pushed.exitCode != 0) {
       context.log('`git push $remote $tag` failed: ${pushed.stderr.trim()}');
       return ExitCode.taskFailed;
@@ -268,6 +305,9 @@ Future<int> tagRelease(
     'view',
     tag,
   ], workingDirectory: context.root);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (viewed.exitCode == 0) {
     context.log('⊘ the GitHub release $tag is there already');
     return ExitCode.success;
@@ -275,7 +315,6 @@ Future<int> tagRelease(
   // gh takes no empty notes: a version with none is released under its name;
   // passed over stdin to avoid Windows' 32 KB command-line length limit.
   final body = notes.isEmpty ? release : notes;
-  final isPrerelease = prerelease ?? version.split('+').first.contains('-');
   final created = await context.capture(
     [
       'gh',
@@ -294,6 +333,9 @@ Future<int> tagRelease(
     workingDirectory: context.root,
     stdin: body,
   );
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (created.exitCode != 0) {
     context.log(
       '`gh release create $tag` failed: ${created.stderr.trim()}; the tag '

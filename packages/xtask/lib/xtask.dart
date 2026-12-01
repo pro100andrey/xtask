@@ -223,6 +223,7 @@ final class _Writer {
 
   final IOSink _sink;
   var _closed = false;
+  var _dirty = false;
   Future<void>? _pendingFlush;
 
   /// Lines written while a flush was in flight, in the order they were
@@ -248,14 +249,21 @@ final class _Writer {
   /// a deadline would only put the crash back. Where that future never
   /// settles there is no reader left, `done` latches [gone], and a held line
   /// had nowhere to go.
-  Future<void> flush() {
-    if (_closed) {
-      return Future<void>.value();
+  Future<void> flush() async {
+    var flushedOnce = false;
+    while (!_closed) {
+      if (_pendingFlush case final pending?) {
+        await pending;
+        flushedOnce = true;
+        continue;
+      }
+      if (flushedOnce && !_dirty && _held.isEmpty) {
+        break;
+      }
+      _dirty = false;
+      flushedOnce = true;
+      await (_pendingFlush = _sink.flush().whenComplete(_letHeldOut));
     }
-    if (_pendingFlush case final pending?) {
-      return pending;
-    }
-    return _pendingFlush = _sink.flush().whenComplete(_letHeldOut);
   }
 
   void _letHeldOut() {
@@ -277,6 +285,7 @@ final class _Writer {
       return;
     }
     try {
+      _dirty = true;
       _sink.writeln(line);
     } on FileSystemException catch (error) {
       if (!isAClosedPipe(error)) {

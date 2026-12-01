@@ -65,6 +65,7 @@ const handOverLimit = 8;
 typedef ProjectEntry = ({
   String root,
   String entry,
+  bool explicitEntry,
   List<String> arguments,
   String? resolveIn,
   ({String path, String? task})? report,
@@ -141,14 +142,15 @@ ProjectEntry? projectEntry(
   if (entry == null) {
     return null;
   }
-  final file = p.joinAll([root, ...p.posix.split(entry)]);
+  final file = p.joinAll([root, ...p.posix.split(entry.entry)]);
   if (!File(file).existsSync()) {
     return null;
   }
   if (!staysUnder(root, file)) {
     return (
       root: root,
-      entry: entry,
+      entry: entry.entry,
+      explicitEntry: entry.explicit,
       arguments: const [],
       resolveIn: null,
       report: reportAskedIn(args),
@@ -181,7 +183,8 @@ ProjectEntry? projectEntry(
   if (named && resolved && nearest != null && p.equals(nearest, home)) {
     return (
       root: root,
-      entry: entry,
+      entry: entry.entry,
+      explicitEntry: entry.explicit,
       arguments: ['run', '$name:xtask', ...args],
       resolveIn: null,
       report: reportAskedIn(args),
@@ -189,7 +192,8 @@ ProjectEntry? projectEntry(
   }
   return (
     root: root,
-    entry: entry,
+    entry: entry.entry,
+    explicitEntry: entry.explicit,
     arguments: [
       'run',
       p.relative(file, from: workingDirectory),
@@ -210,7 +214,7 @@ ProjectEntry? projectEntry(
 /// Read here rather than by the parser, so that a file this engine cannot
 /// otherwise read — written for a newer `xtask` — is still handed to the
 /// project that can.
-String? _entryOf(String root) {
+({String entry, bool explicit})? _entryOf(String root) {
   final Object? document;
   try {
     document = loadYaml(
@@ -219,12 +223,15 @@ String? _entryOf(String root) {
       ),
     );
   } on Exception {
-    return defaultEntry;
+    return (entry: defaultEntry, explicit: false);
   }
   return switch (document) {
-    {'entry': final String entry} when entryProblem(entry) == null => entry,
+    {'entry': final String entry} when entryProblem(entry) == null => (
+      entry: entry,
+      explicit: true,
+    ),
     {'entry': _} => null,
-    _ => defaultEntry,
+    _ => (entry: defaultEntry, explicit: false),
   };
 }
 
@@ -288,7 +295,10 @@ Future<int> runProjectEntry(
 
   final entryFile = p.joinAll([entry.root, ...p.posix.split(entry.entry)]);
   if (!staysUnder(entry.root, entryFile)) {
-    return refuse(ExitCode.invalidFile, entryLeavesRoot(entry.entry));
+    return refuse(
+      ExitCode.invalidFile,
+      entryLeavesRoot(entry.entry, explicit: entry.explicitEntry),
+    );
   }
 
   final depth = int.tryParse(environment[handOverVariable] ?? '') ?? 0;
@@ -316,6 +326,19 @@ Future<int> runProjectEntry(
   // first. Not `dart run :xtask` as the way round: that goes through the
   // same batch file; the SDK's `dart.exe` does not.
   if (shell) {
+    if (shellMetacharacterIn([dart]) case (
+      :final argument,
+      :final character,
+    )) {
+      return refuse(
+        ExitCode.invalidFile,
+        'xtask: `${sanitizeShellArgument(argument)}` is a batch file whose '
+        'path holds `${shellCharacterLabel(character)}`, which would be '
+        '${shellCharacterReason(character)} by `cmd.exe` — put the Dart '
+        "SDK's `dart.exe` ahead of it on PATH, or run `${entry.entry}` with "
+        'that `dart.exe` yourself',
+      );
+    }
     if (shellMetacharacterIn(entry.arguments) case (
       :final argument,
       :final character,

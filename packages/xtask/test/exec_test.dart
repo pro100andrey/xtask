@@ -3509,7 +3509,7 @@ tasks:
             startedVerb.complete();
             await context.interrupted;
             sawInterrupted = context.isInterrupted;
-            return ExitCode.success;
+            return ExitCode.taskFailed;
           },
         },
       );
@@ -4433,5 +4433,68 @@ void _admissionTable() {
       );
       expect((verdict as SkipIt).why, isA<NeedsStopped>());
     });
+  });
+
+  group('regression checks', () {
+    test('VerbContext accepts startWith alone and allows empty env/unsetEnv on '
+        'hand-built context', () async {
+      final started = <List<String>>[];
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: Directory.current.path,
+        workingDirectory: Directory.current.path,
+        log: (_) {},
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              started.add(argv);
+              return ExitCode.success;
+            },
+      );
+      expect(await ctx.start(['tool']), ExitCode.success);
+      expect(
+        await ctx.run(['tool'], env: const {}, unsetEnv: const []),
+        ExitCode.success,
+      );
+      expect(started, [
+        ['tool'],
+        ['tool'],
+      ]);
+      expect(
+        () => VerbContext(
+          args: const [],
+          env: const {},
+          root: Directory.current.path,
+          workingDirectory: Directory.current.path,
+          log: (_) {},
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test(
+      'SystemProcessStarter.start with stdin and output: null completes '
+      'cleanly',
+      testOn: '!windows',
+      () async {
+        final code = await SystemProcessStarter().start(
+          '/bin/sh',
+          ['-c', 'cat >/dev/null'],
+          workingDirectory: Directory.current.path,
+          environment: Platform.environment,
+          runInShell: false,
+          stdin: 'hello stdin\n',
+        );
+        expect(code, ExitCode.success);
+      },
+    );
   });
 }

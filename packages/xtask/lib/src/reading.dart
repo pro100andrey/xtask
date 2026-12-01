@@ -100,7 +100,6 @@ final class TaskInfo {
     required this.interactive,
     required this.serial,
     required this.interruptible,
-    required this.hasBody,
     this.each,
     this.all,
     this.workingDirectory,
@@ -174,7 +173,7 @@ final class TaskInfo {
   final int? timeout;
 
   /// Whether this task has a `do:` or `run:` body (false for composites).
-  final bool hasBody;
+  bool get hasBody => verb != null || run != null;
 
   /// Verb named by `do:`, or null.
   final String? verb;
@@ -218,14 +217,10 @@ final class TaskFileInfo {
 }
 
 TaskInfo _taskInfoOf(Task task) {
-  final (:hasBody, :verb, :run) = switch (task.body) {
-    DoBody(:final verb) => (hasBody: true, verb: verb, run: null),
-    RunBody(:final argv) => (
-      hasBody: true,
-      verb: null,
-      run: List<String>.unmodifiable(argv),
-    ),
-    null => (hasBody: false, verb: null, run: null),
+  final (:verb, :run) = switch (task.body) {
+    DoBody(:final verb) => (verb: verb, run: null),
+    RunBody(:final argv) => (verb: null, run: List<String>.unmodifiable(argv)),
+    null => (verb: null, run: null),
   };
   return TaskInfo(
     name: task.name,
@@ -249,7 +244,6 @@ TaskInfo _taskInfoOf(Task task) {
     workingDirectory: task.workingDirectory,
     unchanged: task.unchanged,
     timeout: task.timeout,
-    hasBody: hasBody,
     verb: verb,
     run: run,
   );
@@ -280,6 +274,10 @@ TaskFileInfo readTaskFile({String? workingDirectory}) {
 /// The resolved execution order of [name] (a task name or declared gate set),
 /// including transitive `needs:` and `then:` continuations, without running
 /// anything.
+///
+/// Throws [XtaskFormatException] under the same conditions as [gateMembers],
+/// as well as when [name] is unknown, is an empty gate set, or reaches a cycle
+/// or dangling dependency.
 List<String> planMembers(String name, {String? workingDirectory}) {
   final (root: _, path: _, :file) = readFrom(
     workingDirectory ?? Directory.current.path,
@@ -310,9 +308,9 @@ List<String> gateMembers(String gate, {String? workingDirectory}) {
   final (root: _, path: _, :file) = readFrom(
     workingDirectory ?? Directory.current.path,
   );
-  return [
+  return List.unmodifiable([
     for (final task in tasksInGate(file, declaredGate(file, gate))) task.name,
-  ];
+  ]);
 }
 
 /// [gate], if the file declares it.

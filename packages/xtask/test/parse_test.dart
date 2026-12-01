@@ -1867,6 +1867,23 @@ tasks: {}
             contains('looked for as written'),
           );
         }
+        for (final taskEnv in [
+          'env: {Path: b}',
+          'env-paths: {Path: ./bin}',
+          'env-required: [Path]',
+          'env-unset: [Path]',
+        ]) {
+          expect(
+            refusalOf(
+              () => parseXtaskFile(
+                'version: 1\nenv:\n  PATH: /usr/bin\n'
+                'tasks:\n  a: {desc: x, $taskEnv, run: [dart]}\n',
+              ),
+            ),
+            contains('which differs only in case from'),
+            reason: taskEnv,
+          );
+        }
       },
     );
   });

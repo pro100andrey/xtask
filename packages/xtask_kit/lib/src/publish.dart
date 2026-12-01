@@ -12,6 +12,8 @@ import 'package:xtask/xtask.dart';
 
 import 'env.dart';
 import 'markdown.dart';
+import 'package_tests.dart';
+import 'paths.dart';
 import 'pubspec.dart';
 import 'release_tag.dart';
 
@@ -62,6 +64,9 @@ final class PubPackage {
     this.alreadyServed = AlreadyServed.refuse,
     this.waitUntilServed = true,
     this.tag,
+    this.remote = 'origin',
+    this.prerelease,
+    this.latest,
   });
 
   /// The package — the directory holding its `pubspec.yaml` — from the root.
@@ -98,6 +103,17 @@ final class PubPackage {
   /// the registry served already may have gone out from another commit, and
   /// is tagged there with [pubTagRelease].
   final String? tag;
+
+  /// Git remote used when pushing [tag], defaulting to `origin`.
+  final String remote;
+
+  /// Optional GitHub release `--prerelease` override forwarded when [tag]
+  /// is set.
+  final bool? prerelease;
+
+  /// Optional GitHub release `--latest` / `--latest=false` override forwarded
+  /// when [tag] is set.
+  final bool? latest;
 }
 
 /// What [publishToPub] does with a version its registry already serves.
@@ -250,8 +266,11 @@ RegistryProbe pubGetProbe(
   return context.withScratchDir((scratch) async {
     final cacheDir = Directory(p.join(scratch.path, 'cache'))..createSync();
     final probeDir = Directory(p.join(scratch.path, 'probe'))..createSync();
+    final probeName = package == 'xtask_pub_probe'
+        ? 'xtask_pub_probe_host'
+        : 'xtask_pub_probe';
     File(p.join(probeDir.path, 'pubspec.yaml')).writeAsStringSync(
-      'name: xtask_pub_probe\n'
+      'name: $probeName\n'
       'publish_to: none\n\n'
       'environment:\n'
       "  sdk: '$sdkConstraint'\n\n"
@@ -262,7 +281,7 @@ RegistryProbe pubGetProbe(
     );
 
     final result = await context.capture(
-      [dartExecutable, 'pub', 'get', '--no-precompile'],
+      [dartExecutable, 'pub', 'get', '--no-precompile', '--no-offline'],
       workingDirectory: probeDir.path,
       env: {'PUB_CACHE': cacheDir.path},
       timeout: timeout,
@@ -270,10 +289,8 @@ RegistryProbe pubGetProbe(
     if (result.exitCode == ExitCode.success) {
       final versions = _versionsFromPubGet(
         cacheDir: cacheDir,
-        probeDir: probeDir,
         registry: uri,
         package: package,
-        allowLockFallback: true,
       );
       if (versions != null) {
         return versions;
@@ -288,10 +305,8 @@ RegistryProbe pubGetProbe(
     // mismatches, the registry still served the version listing.
     final cached = _versionsFromPubGet(
       cacheDir: cacheDir,
-      probeDir: probeDir,
       registry: uri,
       package: package,
-      allowLockFallback: false,
     );
     if (cached != null) {
       return cached;
@@ -299,10 +314,29 @@ RegistryProbe pubGetProbe(
 
     final combined = '${result.stderr}\n${result.stdout}'.trim();
     final lower = combined.toLowerCase();
-    if (lower.contains('could not find package $package') ||
-        lower.contains("package $package doesn't exist") ||
-        lower.contains("depends on $package any which doesn't exist") ||
-        lower.contains('no versions of $package match')) {
+    const errorIndicators = [
+      'authorization',
+      'unauthorized',
+      'forbidden',
+      '401',
+      '403',
+      '500',
+      '502',
+      '503',
+      '504',
+      'timed out',
+      'timeout',
+      'socketexception',
+      'handshake',
+      'certificate',
+      'connection refused',
+      'failed host lookup',
+    ];
+    final isNotFound =
+        (lower.contains('could not find package $package at ') ||
+            lower.contains("package $package doesn't exist")) &&
+        !errorIndicators.any(lower.contains);
+    if (isNotFound) {
       return const <String>{};
     }
     final firstLine = combined
@@ -319,43 +353,24 @@ RegistryProbe pubGetProbe(
 
 Set<String>? _versionsFromPubGet({
   required Directory cacheDir,
-  required Directory probeDir,
   required Uri registry,
   required String package,
-  required bool allowLockFallback,
 }) {
   try {
     final hostedDir = Directory(p.join(cacheDir.path, 'hosted'));
-    if (hostedDir.existsSync()) {
-      File? fallback;
-      for (final entity in hostedDir.listSync(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is File &&
-            p.basename(entity.parent.path) == '.cache' &&
-            p.basename(entity.path) == '$package-versions.json') {
-          if (_matchesHostedHost(hostedDir, entity, registry.host)) {
-            return servedVersions(entity.readAsStringSync());
-          }
-          fallback ??= entity;
-        }
-      }
-      if (fallback != null) {
-        return servedVersions(fallback.readAsStringSync());
-      }
-    }
-    if (!allowLockFallback) {
+    if (!hostedDir.existsSync()) {
       return null;
     }
-    final lockFile = File(p.join(probeDir.path, 'pubspec.lock'));
-    if (lockFile.existsSync()) {
-      final lock = readPubspec(lockFile.readAsStringSync());
-      if (lock['packages'] case final Map<Object?, Object?> packages) {
-        if (packages[package] case final Map<Object?, Object?> pkgEntry) {
-          if (pkgEntry['version'] case final String version) {
-            return {version};
-          }
+    final expectedNames = _hostedCacheDirNames(registry);
+    for (final entity in hostedDir.listSync(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is File &&
+          p.basename(entity.parent.path) == '.cache' &&
+          p.basename(entity.path) == '$package-versions.json') {
+        if (_matchesHostedCacheDir(hostedDir, entity, expectedNames)) {
+          return servedVersions(entity.readAsStringSync());
         }
       }
     }
@@ -367,15 +382,47 @@ Set<String>? _versionsFromPubGet({
   }
 }
 
-bool _matchesHostedHost(Directory hostedDir, File file, String host) {
+Set<String> _hostedCacheDirNames(Uri registry) {
+  final buffer = StringBuffer(registry.host.toLowerCase());
+  final defaultPort = registry.scheme == 'https' ? 443 : 80;
+  if (registry.hasPort && registry.port != defaultPort) {
+    buffer.write('%3a${registry.port}');
+  }
+  var path = registry.path;
+  while (path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  for (final byte in utf8.encode(path)) {
+    final isUnreserved =
+        (byte >= 0x41 && byte <= 0x5A) ||
+        (byte >= 0x61 && byte <= 0x7A) ||
+        (byte >= 0x30 && byte <= 0x39) ||
+        byte == 0x2D ||
+        byte == 0x2E ||
+        byte == 0x5F;
+    if (isUnreserved) {
+      buffer.writeCharCode(byte);
+    } else {
+      buffer
+        ..write('%')
+        ..write(byte.toRadixString(16).padLeft(2, '0'));
+    }
+  }
+  final name = buffer.toString();
+  return {name, if (registry.scheme == 'http') 'http%3a%2f%2f$name'};
+}
+
+bool _matchesHostedCacheDir(
+  Directory hostedDir,
+  File file,
+  Set<String> expectedNames,
+) {
   final rel = p.relative(file.path, from: hostedDir.path);
   final segments = p.split(rel);
-  if (segments.isEmpty) {
+  if (segments.length != 3) {
     return false;
   }
-  final dirName = segments.first.toLowerCase();
-  final target = host.toLowerCase();
-  return dirName == target || dirName.startsWith('$target%3a');
+  return expectedNames.contains(segments.first.toLowerCase());
 }
 
 /// `do:` a verb publishing [package] to pub ([publishToPub]).
@@ -444,38 +491,74 @@ Future<int> publishToPub(
   PubPackage package, {
   RegistryProbe probe = askRegistry,
   Future<void> Function(Duration delay)? pause,
+}) async => (await publishToPubWithOutcome(
+  context,
+  package,
+  probe: probe,
+  pause: pause,
+)).code;
+
+/// Internal variant of [publishToPub] that also reports whether an upload was
+/// attempted/performed (distinct from [AlreadyServed.skip] or pre-flight refusal).
+Future<({int code, bool uploaded})> publishToPubWithOutcome(
+  VerbContext context,
+  PubPackage package, {
+  RegistryProbe probe = askRegistry,
+  Future<void> Function(Duration delay)? pause,
 }) async {
   final directory = context.directory(package.directory);
   final pubspec = File(p.join(directory.path, 'pubspec.yaml'));
   if (!pubspec.existsSync()) {
     context.log('there is no package at ${package.directory}: no pubspec.yaml');
-    return ExitCode.invalidFile;
+    return (code: ExitCode.invalidFile, uploaded: false);
   }
+  final String text;
   final String? name;
   final String? version;
   final String? publishTo;
+  final bool flutter;
   try {
-    final text = pubspec.readAsStringSync();
-    name = manifestField(text, 'name');
-    version = manifestField(text, 'version');
-    publishTo = manifestField(text, 'publish_to');
+    text = pubspec.readAsStringSync();
+    final manifest = readPubspec(text);
+    name = _manifestString(manifest, 'name');
+    version = _manifestString(manifest, 'version');
+    publishTo = _manifestString(manifest, 'publish_to');
+    flutter = usesFlutter(text);
   } on FormatException catch (error) {
     context.log('${pubspec.path}: ${error.message}');
-    return ExitCode.invalidFile;
+    return (code: ExitCode.invalidFile, uploaded: false);
+  } on FileSystemException catch (error) {
+    context.log('${pubspec.path}: ${error.osError?.message ?? error.message}');
+    return (code: ExitCode.invalidFile, uploaded: false);
   }
   if (name == null || version == null) {
     context.log(
       '${pubspec.path} names no ${name == null ? 'package' : 'version'}, '
       'so there is nothing to publish',
     );
-    return ExitCode.invalidFile;
+    return (code: ExitCode.invalidFile, uploaded: false);
+  }
+  if (publishTo != null && publishTo.trim().isEmpty) {
+    context.log('${pubspec.path} has an empty `publish_to:`');
+    return (code: ExitCode.invalidFile, uploaded: false);
   }
   if (publishTo == 'none') {
     context.log(
       '$name says `publish_to: none`, so pub will not publish it; take that '
       'line out first if it is to be published',
     );
-    return ExitCode.invalidFile;
+    return (code: ExitCode.invalidFile, uploaded: false);
+  }
+  final normalizedChangelog = normalizeRelativePosixPath(
+    package.changelog,
+    allowDot: false,
+  );
+  if (package.requireChangelog && normalizedChangelog == null) {
+    context.log(
+      'invalid changelog path `${package.changelog}`: must stay inside '
+      'the package',
+    );
+    return (code: ExitCode.invalidFile, uploaded: false);
   }
   // Where pub uploads it, in pub's order: a registry asked other than the
   // one uploaded to would answer about a different package.
@@ -497,33 +580,45 @@ Future<int> publishToPub(
   if (skip) {
     final served = await _served(context, probe, registry, name, version);
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: false);
     }
     if (served == null) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: false);
     }
     if (served) {
       context.log('⊘ $registry already serves $release — nothing to publish');
-      return ExitCode.success;
+      return (code: ExitCode.success, uploaded: false);
     }
   }
 
   if (package.requireChangelog) {
-    final changelog = File(p.join(directory.path, package.changelog));
+    final changelog = File(
+      p.joinAll([directory.path, ...p.posix.split(normalizedChangelog!)]),
+    );
     if (!changelog.existsSync()) {
       context.log(
         'there is no ${package.changelog} in ${package.directory} to say what '
         '$version is; write it before the version goes out',
       );
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: false);
     }
-    if (!changelogNames(changelog.readAsStringSync(), version)) {
+    final String changelogText;
+    try {
+      changelogText = changelog.readAsStringSync();
+    } on FileSystemException catch (error) {
+      context.log(
+        'cannot read ${changelog.path}: '
+        '${error.osError?.message ?? error.message}',
+      );
+      return (code: ExitCode.invalidFile, uploaded: false);
+    }
+    if (!changelogNames(changelogText, version)) {
       context.log(
         '${package.changelog} in ${package.directory} names no $version in a '
         'heading — what was uploaded is what pub.dev shows for the version, '
         'and it cannot be corrected after. Name it first: `## $version`',
       );
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: false);
     }
   }
 
@@ -537,6 +632,9 @@ Future<int> publishToPub(
     '--',
     package.directory,
   ], workingDirectory: context.root);
+  if (context.isInterrupted) {
+    return (code: ExitCode.taskFailed, uploaded: false);
+  }
   if (status.exitCode != 0) {
     // An empty answer would read as "clean"; a git that cannot answer is not
     // permission to go on.
@@ -544,7 +642,7 @@ Future<int> publishToPub(
       '`git status` failed (exit ${status.exitCode}), so whether the package '
       'matches HEAD is not known: ${status.stderr.trim()}',
     );
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (uncommittedRefusal(
         package.directory,
@@ -555,8 +653,10 @@ Future<int> publishToPub(
       )
       case final refusal?) {
     context.log(refusal);
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
+
+  final pubTool = flutter ? 'flutter' : 'dart';
 
   // What pub itself would pack, against what git tracks. `git status` does
   // not show what git ignores, and pub does not read every ignore git does:
@@ -564,11 +664,14 @@ Future<int> publishToPub(
   // `.git/info/exclude` it never reads. A file ignored by one and not the
   // other is uploaded from a state that exists on one machine.
   final dryRun = await context.capture([
-    'dart',
+    pubTool,
     'pub',
     'publish',
     '--dry-run',
   ], workingDirectory: package.directory);
+  if (context.isInterrupted) {
+    return (code: ExitCode.taskFailed, uploaded: false);
+  }
   final shipped = publishedFiles(dryRun.stdout);
   if (shipped == null) {
     // Its exit code is no verdict — a dry run with warnings answers 65 — but
@@ -578,10 +681,10 @@ Future<int> publishToPub(
       dryRun.stderr.trim(),
     ].where((text) => text.isNotEmpty);
     context.log(
-      '`dart pub publish --dry-run` (exit ${dryRun.exitCode}) listed no '
+      '`$pubTool pub publish --dry-run` (exit ${dryRun.exitCode}) listed no '
       'files, so what would be uploaded is not known:\n${said.join('\n')}',
     );
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   // From the package, not the root: a package that is a git submodule is
   // tracked by its own repository, of which the superproject's
@@ -592,12 +695,15 @@ Future<int> publishToPub(
     'ls-files',
     '-z',
   ], workingDirectory: package.directory);
+  if (context.isInterrupted) {
+    return (code: ExitCode.taskFailed, uploaded: false);
+  }
   if (tracked.exitCode != 0) {
     context.log(
       '`git ls-files` failed (exit ${tracked.exitCode}), so whether git '
       'tracks what pub would upload is not known: ${tracked.stderr.trim()}',
     );
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (untrackedRefusal(
         package.directory,
@@ -608,53 +714,56 @@ Future<int> publishToPub(
       )
       case final refusal?) {
     context.log(refusal);
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
 
   // Asked again, just before the upload, in either mode: the checks above
   // take a while, and another run may have published the version meanwhile.
   final served = await _served(context, probe, registry, name, version);
   if (context.isInterrupted) {
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (served == null) {
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (served && skip) {
     context.log('⊘ $registry already serves $release — nothing to publish');
-    return ExitCode.success;
+    return (code: ExitCode.success, uploaded: false);
   }
   if (served) {
     context.log(
       '$registry already serves $release, and a version is never uploaded '
       'twice; bump the version',
     );
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
 
   context.log('publishing $release to $registry');
   final published = await context.run([
-    'dart',
+    pubTool,
     'pub',
     'publish',
     '--force',
   ], workingDirectory: package.directory);
   if (context.isInterrupted) {
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (published != ExitCode.success) {
     String why;
     try {
       final versions = await probe(registry, name);
       if (context.isInterrupted) {
-        return ExitCode.taskFailed;
+        return (code: ExitCode.taskFailed, uploaded: false);
       }
       if (versions.contains(version)) {
         context.log(
-          '`dart pub publish` answered $published, but ✓ $registry serves '
+          '`$pubTool pub publish` answered $published, but ✓ $registry serves '
           '$release: the upload went through',
         );
-        return await _tagged(context, package, release, ExitCode.success);
+        return (
+          code: await _tagged(context, package, release, ExitCode.success),
+          uploaded: true,
+        );
       }
       // 65 is pub refusing before anything went up — its validation, its
       // credentials — and only that is proof of nothing uploaded. Any other
@@ -662,27 +771,27 @@ Future<int> publishToPub(
       // was accepted and before the registry lists it.
       if (published == _pubRefused) {
         context.log(
-          '`dart pub publish` refused $release ($published) and $registry '
+          '`$pubTool pub publish` refused $release ($published) and $registry '
           'does not serve it, so it was not uploaded',
         );
-        return ExitCode.taskFailed;
+        return (code: ExitCode.taskFailed, uploaded: false);
       }
       why = '$registry does not list it yet';
     } on Object catch (error) {
       if (context.isInterrupted) {
-        return ExitCode.taskFailed;
+        return (code: ExitCode.taskFailed, uploaded: false);
       }
       why = error is RegistryUnavailable ? error.reason : '$error';
     }
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: false);
     }
     context.log(
-      '`dart pub publish` answered $published, and whether $release may have '
-      'been uploaded is not known — $why. Look at $registry before '
+      '`$pubTool pub publish` answered $published, and whether $release may '
+      'have been uploaded is not known — $why. Look at $registry before '
       'publishing it again',
     );
-    return ExitCode.continuationFailed;
+    return (code: ExitCode.continuationFailed, uploaded: true);
   }
 
   if (!package.waitUntilServed) {
@@ -690,7 +799,10 @@ Future<int> publishToPub(
       '✓ $release uploaded; not waiting for $registry to serve it, as '
       'nothing here needs it to',
     );
-    return _tagged(context, package, release, ExitCode.success);
+    return (
+      code: await _tagged(context, package, release, ExitCode.success),
+      uploaded: true,
+    );
   }
 
   // One line for the wait, and none for each look that found nothing: that
@@ -703,7 +815,7 @@ Future<int> publishToPub(
   String? said;
   for (final delay in package.waits) {
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: true);
     }
     if (pause == null) {
       await _cancellableDelay(delay, context.interrupted);
@@ -713,21 +825,24 @@ Future<int> publishToPub(
       await pause(delay);
     }
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: true);
     }
     String? why;
     try {
       final versions = await probe(registry, name);
       if (context.isInterrupted) {
-        return ExitCode.taskFailed;
+        return (code: ExitCode.taskFailed, uploaded: true);
       }
       if (versions.contains(version)) {
         context.log('✓ $registry serves $release');
-        return await _tagged(context, package, release, ExitCode.success);
+        return (
+          code: await _tagged(context, package, release, ExitCode.success),
+          uploaded: true,
+        );
       }
     } on Object catch (error) {
       if (context.isInterrupted) {
-        return ExitCode.taskFailed;
+        return (code: ExitCode.taskFailed, uploaded: true);
       }
       // After the upload, a registry that cannot be asked is one more reason
       // to look again, not a verdict: what is being waited out is the
@@ -737,7 +852,7 @@ Future<int> publishToPub(
       why = error is RegistryUnavailable ? error.reason : '$error';
     }
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      return (code: ExitCode.taskFailed, uploaded: true);
     }
     if (why != null && why != said) {
       context.log('  $why');
@@ -745,14 +860,17 @@ Future<int> publishToPub(
     said = why;
   }
   if (context.isInterrupted) {
-    return ExitCode.taskFailed;
+    return (code: ExitCode.taskFailed, uploaded: true);
   }
   context.log(
     'the upload succeeded and is not undone, but $registry does not serve '
     '$release yet. That is the registry catching up, not a defect here: '
     'give it a few minutes before running what depends on it',
   );
-  return _tagged(context, package, release, ExitCode.continuationFailed);
+  return (
+    code: await _tagged(context, package, release, ExitCode.continuationFailed),
+    uploaded: true,
+  );
 }
 
 /// [answer], what a publish that uploaded [release] comes to, once the
@@ -775,6 +893,9 @@ Future<int> _tagged(
     pattern: pattern,
     changelog: package.changelog,
     requireChangelog: package.requireChangelog,
+    remote: package.remote,
+    prerelease: package.prerelease,
+    latest: package.latest,
   );
   if (tagged != ExitCode.success) {
     context.log(
@@ -977,6 +1098,13 @@ bool changelogNames(String text, String version) => markdownHeadings(
   text,
 ).any((heading) => headingNamesVersion(heading.line, version));
 
+String? _manifestString(Map<Object?, Object?> manifest, String key) =>
+    switch (manifest[key]) {
+      null => null,
+      final String value => value,
+      _ => throw FormatException('`$key:` is not a string'),
+    };
+
 /// The value of the top-level [key] in [text], a `pubspec.yaml`, or null
 /// where it has none.
 ///
@@ -987,11 +1115,7 @@ bool changelogNames(String text, String version) => markdownHeadings(
 /// pub refuses it; reading it back as text would let a publish start on a
 /// manifest pub will not take.
 String? manifestField(String text, String key) =>
-    switch (readPubspec(text)[key]) {
-      null => null,
-      final String value => value,
-      _ => throw FormatException('`$key:` is not a string'),
-    };
+    _manifestString(readPubspec(text), key);
 
 Future<void> _cancellableDelay(
   Duration delay,

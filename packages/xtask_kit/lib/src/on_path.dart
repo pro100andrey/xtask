@@ -48,7 +48,14 @@ String onPathLine(
       : [command];
   final path = envValue(environment, 'PATH', windows: windows) ?? '';
   final directory = p.dirname(installed);
-  for (final entry in path.split(windows ? ';' : ':')) {
+  for (final rawEntry in path.split(windows ? ';' : ':')) {
+    var entry = rawEntry;
+    if (windows &&
+        entry.length >= 2 &&
+        entry.startsWith('"') &&
+        entry.endsWith('"')) {
+      entry = entry.substring(1, entry.length - 1);
+    }
     if (entry.isEmpty) {
       continue;
     }

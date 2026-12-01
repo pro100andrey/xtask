@@ -308,6 +308,37 @@ Future<int> installCliOn(
     return ExitCode.taskFailed;
   }
 
+  final newLibNames = <String>{
+    if (windows)
+      for (final bundle in bundles)
+        if (Directory(p.join(bundle, 'lib')) case final dir
+            when dir.existsSync())
+          for (final file in dir.listSync().whereType<File>())
+            p.basename(file.path),
+  };
+  final retiredSharedLibs = <String>[
+    if (windows && Directory(places.lib).existsSync())
+      for (final oldLib in Directory(
+        places.lib,
+      ).listSync(followLinks: false).whereType<File>())
+        if (!newLibNames.contains(p.basename(oldLib.path)))
+          if (_otherInstalledCarries(
+                places,
+                cli.name,
+                p.basename(oldLib.path),
+              ) ==
+              null)
+            if (p.join(places.bindirLib, p.basename(oldLib.path))
+                case final sharedPath
+                when FileSystemEntity.typeSync(
+                          sharedPath,
+                          followLinks: false,
+                        ) ==
+                        FileSystemEntityType.file &&
+                    _same(oldLib, File(sharedPath)))
+              sharedPath,
+  ];
+
   try {
     _swapIn(fresh, places, aside);
     Directory(places.bindir).createSync(recursive: true);
@@ -347,6 +378,9 @@ Future<int> installCliOn(
           windows: windows,
           skipIdentical: true,
         );
+      }
+      for (final sharedPath in retiredSharedLibs) {
+        _retire(sharedPath, aside, windows);
       }
     }
   } on FileSystemException catch (error) {
@@ -667,8 +701,9 @@ bool _same(File a, File b) {
     return false;
   }
   final left = a.openSync();
-  final right = b.openSync();
+  RandomAccessFile? right;
   try {
+    right = b.openSync();
     const block = 64 * 1024;
     while (true) {
       final l = left.readSync(block);
@@ -687,7 +722,7 @@ bool _same(File a, File b) {
     }
   } finally {
     left.closeSync();
-    right.closeSync();
+    right?.closeSync();
   }
 }
 

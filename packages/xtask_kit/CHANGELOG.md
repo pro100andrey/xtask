@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- `pubReady` / `checkPubReady` / `inspectPubPackage` (`PubReadyOptions`,
+  `PubReadyIssue`): pre-release package readiness checks (`pubspec.yaml`
+  fields, hosted dependency check, `README.md`, license file, changelog, and
+  `pub publish --dry-run`).
+- `pubPublishWorkspace` / `publishWorkspace` / `workspacePublishOrder`
+  (`WorkspacePublishOptions`): dependency-ordered multi-package publishing with
+  registry wait handling for downstream dependencies.
+- `pubGetProbe`: `RegistryProbe` resolving packages in a scratch `PUB_CACHE` via
+  `dart pub get --no-offline` for authenticated private hosted registries.
+- `checkVersions` / `bumpVersions` (`verifyVersions`, `applyVersionBump`,
+  `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`,
+  `VersionFile`): synchronized SemVer verification and atomic bumping with
+  rollback on write errors.
+- `assertFilesUnchanged` / `snapshotFiles` / `diffSnapshots` /
+  `sha256Bytes` / `sha256Hex` (`FileSnapshot`, `SnapshotDiff`): pure-Dart
+  streaming FIPS 180-4 SHA-256 snapshot and file drift detection.
+- `requireChangelog` on `PubPackage`, `pubTagRelease`, and `tagRelease`;
+  `remote`, `prerelease`, and `latest` overrides on `PubPackage` and
+  `tagRelease`.
+
+### Changed
+
+- **Test migration note:** `tagRelease` now passes release notes over stdin
+  (`--notes-file -`) rather than `--notes`, so downstream unit tests calling
+  `tagRelease` / `pubPublish(tag: ...)` must provide `collectWith:` instead of
+  `collect:` on hand-built `VerbContext` instances.
+- Empty package target lists in `publishWorkspace`, `checkPubReady`,
+  `verifyVersions`, and `applyVersionBump` answer `ExitCode.invalidFile` (`2`);
+  `pubPublishWorkspace(packages: ...)` and `pubReady(packages: ...)` reject
+  unexpected `--` arguments with `ExitCode.invalidFile` (`2`).
+- `publishWorkspace` pre-validates all publishable manifests and answers
+  `ExitCode.continuationFailed` (`4`) if a package fails after an earlier
+  package was uploaded.
+- `runBashScript`, `vsCodeInstall`, and `vsCodeUninstall` map non-zero child
+  exit codes cleanly and warn on corrupt VS Code `storage.json`; `tagRelease`
+  returns `ExitCode.continuationFailed` (`4`) if `gh release create` fails
+  after pushing a tag.
+- Windows CLI installs check shared libraries in `~/.local/lib`, preserve
+  DLLs still used by sibling installs, and retire removed DLLs on upgrade.
+
 ## 0.2.0
 
 ### Added

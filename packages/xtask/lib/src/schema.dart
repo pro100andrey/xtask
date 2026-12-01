@@ -222,8 +222,9 @@ const _globSet = <String, Map<String, Object?>>{
         'naming it is about to run, so `--validate` and `--dry-run` see a '
         'different moment; naming the producer buys exactly one thing — the '
         'emptiness of this set is not judged before that task has run. Every '
-        'task reading the set has to reach the producer through `needs:`, '
-        'and a run still refuses the set empty.',
+        'task reading or checking `unchanged:` on the set has to reach the '
+        'producer through `needs:` (the producer itself may check '
+        '`unchanged:`), and a run still refuses the set empty.',
   },
   'exclude': {
     'type': 'array',

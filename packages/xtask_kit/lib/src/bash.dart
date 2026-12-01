@@ -189,5 +189,8 @@ String? _bashUnder(String root, bool Function(String path) exists) {
 /// Whether [directory] is where WSL's `bash.exe` launcher lives.
 bool _isWsl(String directory) {
   final parts = _windows.split(directory.toLowerCase());
-  return parts.contains('system32') || parts.contains('windowsapps');
+  return parts.contains('system32') ||
+      parts.contains('sysnative') ||
+      parts.contains('syswow64') ||
+      parts.contains('windowsapps');
 }

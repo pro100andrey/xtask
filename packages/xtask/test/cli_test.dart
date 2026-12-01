@@ -1920,5 +1920,45 @@ tasks:
         }
       });
     });
+
+    group('completion script', () {
+      test(
+        'bash completion does not evaluate command substitution in names',
+        testOn: '!windows',
+        () async {
+          final whichBash = await Process.run('which', ['bash']);
+          if (whichBash.exitCode != 0) {
+            markTestSkipped('bash not available');
+            return;
+          }
+          final binDir = Directory(p.join(root.path, 'bin'))..createSync();
+          final pwned = File(p.join(root.path, 'pwned'));
+          final fakeXtask = File(p.join(binDir.path, 'xtask'))
+            ..writeAsStringSync('''
+#!/bin/sh
+if [ "\$1" = "--names" ]; then
+  printf 'task\\t\$(touch %s)\\n' '${pwned.path}'
+  printf 'task\\tsafe\\n'
+fi
+''');
+          await Process.run('chmod', ['+x', fakeXtask.path]);
+          final script = completionScript('bash');
+          final bashCmd =
+              '$script\n'
+              'COMP_LINE="xtask s"\n'
+              'COMP_POINT=\${#COMP_LINE}\n'
+              '_xtask\n'
+              'printf "%s\\n" "\${COMPREPLY[@]}"\n';
+          final result = await Process.run(
+            'bash',
+            ['-c', bashCmd],
+            environment: {'PATH': '${binDir.path}:/usr/bin:/bin'},
+          );
+          expect(result.exitCode, 0, reason: '${result.stderr}');
+          expect(pwned.existsSync(), isFalse);
+          expect((result.stdout as String).trim(), 'safe');
+        },
+      );
+    });
   });
 }

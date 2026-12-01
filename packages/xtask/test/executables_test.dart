@@ -435,5 +435,18 @@ void main() {
         ),
       );
     });
+
+    test('rejects shell metacharacters in the executable path itself', () {
+      expect(
+        () => refuseShellMetacharacters(
+          't',
+          r'C:\bad&dir\dart.bat',
+          const ['test'],
+        ),
+        throwsA(
+          predicate<Object>((e) => e.toString().contains('&')),
+        ),
+      );
+    });
   });
 }

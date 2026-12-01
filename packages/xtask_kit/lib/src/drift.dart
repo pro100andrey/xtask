@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'paths.dart';
+
 const _k = <int>[
   0x428a2f98,
   0x71374491,
@@ -88,45 +90,50 @@ const _h0 = <int>[
 int _rotr(int x, int n) =>
     ((x & 0xffffffff) >>> n) | ((x << (32 - n)) & 0xffffffff);
 
-/// Computes the FIPS 180-4 SHA-256 digest of [bytes].
-Uint8List sha256Bytes(List<int> bytes) {
-  final bitLength = bytes.length * 8;
-  final paddedLength = ((bytes.length + 9 + 63) ~/ 64) * 64;
-  final padded = Uint8List(paddedLength);
-  for (var i = 0; i < bytes.length; i++) {
-    padded[i] = bytes[i] & 0xff;
+/// Incremental FIPS 180-4 SHA-256 hasher processing data in O(1) memory.
+final class _Sha256Hasher {
+  _Sha256Hasher() : _state = Uint32List.fromList(_h0);
+
+  final Uint32List _state;
+  final _w = Uint32List(64);
+  final _block = Uint8List(64);
+  var _blockLen = 0;
+  var _totalBytes = 0;
+
+  void add(List<int> bytes) {
+    final len = bytes.length;
+    if (len == 0) {
+      return;
+    }
+    _totalBytes += len;
+    var offset = 0;
+    if (_blockLen > 0) {
+      while (_blockLen < 64 && offset < len) {
+        _block[_blockLen++] = bytes[offset++] & 0xff;
+      }
+      if (_blockLen == 64) {
+        _compress(_block, 0);
+        _blockLen = 0;
+      }
+    }
+    while (offset + 64 <= len) {
+      _compress(bytes, offset);
+      offset += 64;
+    }
+    while (offset < len) {
+      _block[_blockLen++] = bytes[offset++] & 0xff;
+    }
   }
-  padded[bytes.length] = 0x80;
-  final highBits = bitLength ~/ 0x100000000;
-  final lowBits = bitLength & 0xffffffff;
-  final lenOffset = paddedLength - 8;
-  padded[lenOffset] = (highBits >>> 24) & 0xff;
-  padded[lenOffset + 1] = (highBits >>> 16) & 0xff;
-  padded[lenOffset + 2] = (highBits >>> 8) & 0xff;
-  padded[lenOffset + 3] = highBits & 0xff;
-  padded[lenOffset + 4] = (lowBits >>> 24) & 0xff;
-  padded[lenOffset + 5] = (lowBits >>> 16) & 0xff;
-  padded[lenOffset + 6] = (lowBits >>> 8) & 0xff;
-  padded[lenOffset + 7] = lowBits & 0xff;
 
-  var h0 = _h0[0];
-  var h1 = _h0[1];
-  var h2 = _h0[2];
-  var h3 = _h0[3];
-  var h4 = _h0[4];
-  var h5 = _h0[5];
-  var h6 = _h0[6];
-  var h7 = _h0[7];
-
-  final w = Uint32List(64);
-  for (var offset = 0; offset < paddedLength; offset += 64) {
+  void _compress(List<int> source, int offset) {
+    final w = _w;
     for (var i = 0; i < 16; i++) {
       final j = offset + i * 4;
       w[i] =
-          ((padded[j] << 24) |
-              (padded[j + 1] << 16) |
-              (padded[j + 2] << 8) |
-              padded[j + 3]) &
+          (((source[j] & 0xff) << 24) |
+              ((source[j + 1] & 0xff) << 16) |
+              ((source[j + 2] & 0xff) << 8) |
+              (source[j + 3] & 0xff)) &
           0xffffffff;
     }
     for (var i = 16; i < 64; i++) {
@@ -137,14 +144,14 @@ Uint8List sha256Bytes(List<int> bytes) {
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
     }
 
-    var a = h0;
-    var b = h1;
-    var c = h2;
-    var d = h3;
-    var e = h4;
-    var f = h5;
-    var g = h6;
-    var h = h7;
+    var a = _state[0];
+    var b = _state[1];
+    var c = _state[2];
+    var d = _state[3];
+    var e = _state[4];
+    var f = _state[5];
+    var g = _state[6];
+    var h = _state[7];
 
     for (var i = 0; i < 64; i++) {
       final s1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25);
@@ -164,37 +171,84 @@ Uint8List sha256Bytes(List<int> bytes) {
       a = (temp1 + temp2) & 0xffffffff;
     }
 
-    h0 = (h0 + a) & 0xffffffff;
-    h1 = (h1 + b) & 0xffffffff;
-    h2 = (h2 + c) & 0xffffffff;
-    h3 = (h3 + d) & 0xffffffff;
-    h4 = (h4 + e) & 0xffffffff;
-    h5 = (h5 + f) & 0xffffffff;
-    h6 = (h6 + g) & 0xffffffff;
-    h7 = (h7 + h) & 0xffffffff;
+    _state[0] = (_state[0] + a) & 0xffffffff;
+    _state[1] = (_state[1] + b) & 0xffffffff;
+    _state[2] = (_state[2] + c) & 0xffffffff;
+    _state[3] = (_state[3] + d) & 0xffffffff;
+    _state[4] = (_state[4] + e) & 0xffffffff;
+    _state[5] = (_state[5] + f) & 0xffffffff;
+    _state[6] = (_state[6] + g) & 0xffffffff;
+    _state[7] = (_state[7] + h) & 0xffffffff;
   }
 
-  final digest = Uint8List(32);
-  final words = [h0, h1, h2, h3, h4, h5, h6, h7];
-  for (var i = 0; i < 8; i++) {
-    final word = words[i];
-    final j = i * 4;
-    digest[j] = (word >>> 24) & 0xff;
-    digest[j + 1] = (word >>> 16) & 0xff;
-    digest[j + 2] = (word >>> 8) & 0xff;
-    digest[j + 3] = word & 0xff;
+  Uint8List close() {
+    _block[_blockLen++] = 0x80;
+    if (_blockLen > 56) {
+      for (var i = _blockLen; i < 64; i++) {
+        _block[i] = 0;
+      }
+      _compress(_block, 0);
+      _blockLen = 0;
+    }
+    for (var i = _blockLen; i < 56; i++) {
+      _block[i] = 0;
+    }
+    final bitLength = _totalBytes * 8;
+    final highBits = bitLength ~/ 0x100000000;
+    final lowBits = bitLength & 0xffffffff;
+    _block[56] = (highBits >>> 24) & 0xff;
+    _block[57] = (highBits >>> 16) & 0xff;
+    _block[58] = (highBits >>> 8) & 0xff;
+    _block[59] = highBits & 0xff;
+    _block[60] = (lowBits >>> 24) & 0xff;
+    _block[61] = (lowBits >>> 16) & 0xff;
+    _block[62] = (lowBits >>> 8) & 0xff;
+    _block[63] = lowBits & 0xff;
+    _compress(_block, 0);
+
+    final digest = Uint8List(32);
+    for (var i = 0; i < 8; i++) {
+      final word = _state[i];
+      final j = i * 4;
+      digest[j] = (word >>> 24) & 0xff;
+      digest[j + 1] = (word >>> 16) & 0xff;
+      digest[j + 2] = (word >>> 8) & 0xff;
+      digest[j + 3] = word & 0xff;
+    }
+    return digest;
   }
-  return digest;
 }
 
-/// Computes the lowercase hex SHA-256 digest of [bytes].
-String sha256Hex(List<int> bytes) {
-  final digest = sha256Bytes(bytes);
+/// Computes the FIPS 180-4 SHA-256 digest of [bytes].
+Uint8List sha256Bytes(List<int> bytes) => (_Sha256Hasher()..add(bytes)).close();
+
+String _hexDigest(Uint8List digest) {
   final out = StringBuffer();
   for (final byte in digest) {
     out.write(byte.toRadixString(16).padLeft(2, '0'));
   }
   return out.toString();
+}
+
+/// Computes the lowercase hex SHA-256 digest of [bytes].
+String sha256Hex(List<int> bytes) => _hexDigest(sha256Bytes(bytes));
+
+String _sha256FileHex(File file) {
+  final hasher = _Sha256Hasher();
+  final raf = file.openSync();
+  try {
+    const chunkSize = 64 * 1024;
+    while (true) {
+      final chunk = raf.readSync(chunkSize);
+      if (chunk.isEmpty) {
+        break;
+      }
+      hasher.add(chunk);
+    }
+  } finally {
+    raf.closeSync();
+  }
+  return _hexDigest(hasher.close());
 }
 
 /// Immutable map of POSIX relative paths to SHA-256 hex digests.
@@ -253,22 +307,24 @@ FileSnapshot snapshotFiles(
   Iterable<String> paths, {
   bool followLinks = false,
 }) {
-  final canonicalRoot = _canonicalPath(root.path);
+  final canonicalRoot = _canonicalOrNearestAncestor(root.path);
   final hashes = <String, String>{};
+  final activeDirs = <String>{};
 
-  final visitedDirs = <String>{};
+  bool isInsideRoot(String target) =>
+      p.equals(target, canonicalRoot) || p.isWithin(canonicalRoot, target);
 
   void checkLinkTarget(String linkPath) {
     final target = Link(linkPath).targetSync();
-    final resolved = target.isEmpty
-        ? _canonicalPath(linkPath)
-        : p.isAbsolute(target) || p.windows.isAbsolute(target)
-        ? _canonicalPath(target)
-        : p.normalize(
-            p.join(_canonicalPath(p.dirname(linkPath)), target),
-          );
-    if (!p.equals(resolved, canonicalRoot) &&
-        !p.isWithin(canonicalRoot, resolved)) {
+    final parentCanonical = _canonicalOrNearestAncestor(p.dirname(linkPath));
+    final rawTarget = target.isEmpty
+        ? linkPath
+        : (p.isAbsolute(target) || p.windows.isAbsolute(target)
+              ? target
+              : p.join(parentCanonical, target));
+    final resolvedTarget = _canonicalOrNearestAncestor(rawTarget);
+    final resolvedLink = _canonicalOrNearestAncestor(linkPath);
+    if (!isInsideRoot(resolvedTarget) || !isInsideRoot(resolvedLink)) {
       throw FileSystemException(
         'symbolic link escapes repository root',
         linkPath,
@@ -300,6 +356,17 @@ FileSnapshot snapshotFiles(
       }
       current = parent;
     }
+    if (followLinks &&
+        FileSystemEntity.typeSync(normalized) !=
+            FileSystemEntityType.notFound) {
+      final canonical = _canonicalOrNearestAncestor(normalized);
+      if (!isInsideRoot(canonical)) {
+        throw FileSystemException(
+          'symbolic link escapes repository root',
+          candidate,
+        );
+      }
+    }
   }
 
   void walk(String fullPath, String posixRel) {
@@ -316,9 +383,8 @@ FileSnapshot snapshotFiles(
         );
       }
       checkLinkTarget(fullPath);
-      final resolved = _canonicalPath(fullPath);
-      if (!p.equals(resolved, canonicalRoot) &&
-          !p.isWithin(canonicalRoot, resolved)) {
+      final resolved = _canonicalOrNearestAncestor(fullPath);
+      if (!isInsideRoot(resolved)) {
         throw FileSystemException(
           'symbolic link escapes repository root',
           fullPath,
@@ -326,20 +392,30 @@ FileSnapshot snapshotFiles(
       }
       final targetType = FileSystemEntity.typeSync(fullPath);
       if (targetType == FileSystemEntityType.file) {
-        hashes[posixRel] = sha256Hex(File(fullPath).readAsBytesSync());
+        hashes[posixRel] = _sha256FileHex(File(fullPath));
       } else if (targetType == FileSystemEntityType.directory) {
-        if (visitedDirs.add(resolved)) {
-          _walkDirectory(Directory(fullPath), posixRel, walk);
+        if (activeDirs.add(resolved)) {
+          try {
+            _walkDirectory(Directory(fullPath), posixRel, walk);
+          } finally {
+            activeDirs.remove(resolved);
+          }
         }
       }
       return;
     }
     if (type == FileSystemEntityType.file) {
-      hashes[posixRel] = sha256Hex(File(fullPath).readAsBytesSync());
+      hashes[posixRel] = _sha256FileHex(File(fullPath));
     } else if (type == FileSystemEntityType.directory) {
-      final resolvedDir = _canonicalPath(fullPath);
-      if (!followLinks || visitedDirs.add(resolvedDir)) {
+      final resolvedDir = _canonicalOrNearestAncestor(fullPath);
+      if (!followLinks) {
         _walkDirectory(Directory(fullPath), posixRel, walk);
+      } else if (activeDirs.add(resolvedDir)) {
+        try {
+          _walkDirectory(Directory(fullPath), posixRel, walk);
+        } finally {
+          activeDirs.remove(resolvedDir);
+        }
       }
     }
   }
@@ -349,25 +425,18 @@ FileSnapshot snapshotFiles(
     if (trimmed.isEmpty) {
       throw const FormatException('snapshot path must not be empty');
     }
-    if (trimmed.contains(r'\') ||
-        p.isAbsolute(trimmed) ||
-        p.windows.isAbsolute(trimmed) ||
-        RegExp('^[A-Za-z]:').hasMatch(trimmed)) {
+    final normalized = normalizeRelativePosixPath(trimmed);
+    if (normalized == null) {
       throw FileSystemException(
-        'snapshot path must be relative to repository root',
+        'snapshot path must stay inside repository root',
         rawPath,
       );
     }
-    final segments = p.posix.split(p.posix.normalize(trimmed));
-    if (segments.contains('..')) {
-      throw FileSystemException(
-        'snapshot path escapes repository root',
-        rawPath,
-      );
-    }
-    final cleanPosix = segments.join('/');
-    final joined = p.join(root.path, p.joinAll(segments));
-    walk(joined, cleanPosix);
+    final segments = p.posix.split(normalized);
+    final joined = normalized == '.'
+        ? root.path
+        : p.join(root.path, p.joinAll(segments));
+    walk(joined, normalized);
   }
 
   return FileSnapshot(hashes);
@@ -389,14 +458,24 @@ void _walkDirectory(
   }
 }
 
-String _canonicalPath(String path) {
-  try {
-    return Directory(path).resolveSymbolicLinksSync();
-  } on FileSystemException {
+String _canonicalOrNearestAncestor(String path) {
+  var probe = p.normalize(path);
+  final tail = <String>[];
+  while (true) {
     try {
-      return File(path).resolveSymbolicLinksSync();
+      final resolved = FileSystemEntity.isDirectorySync(probe)
+          ? Directory(probe).resolveSymbolicLinksSync()
+          : File(probe).resolveSymbolicLinksSync();
+      return tail.isEmpty
+          ? resolved
+          : p.normalize(p.joinAll([resolved, ...tail.reversed]));
     } on FileSystemException {
-      return p.canonicalize(path);
+      final parent = p.dirname(probe);
+      if (parent == probe) {
+        return p.canonicalize(path);
+      }
+      tail.add(p.basename(probe));
+      probe = parent;
     }
   }
 }
@@ -430,28 +509,38 @@ Future<int> assertFilesUnchanged(
   Iterable<String> paths,
   Future<int> Function() action, {
   String? hint,
+  bool followLinks = false,
 }) async {
   final root = Directory(context.root);
   final pathList = paths.toList();
   final FileSnapshot before;
   try {
-    before = snapshotFiles(root, pathList);
-  } on Object catch (error) {
+    before = snapshotFiles(root, pathList, followLinks: followLinks);
+  } on FormatException catch (error) {
+    context.log('$error');
+    return ExitCode.invalidFile;
+  } on FileSystemException catch (error) {
     context.log('$error');
     return ExitCode.invalidFile;
   }
 
   final code = await action();
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
   if (code != ExitCode.success) {
     return code;
   }
 
   final FileSnapshot after;
   try {
-    after = snapshotFiles(root, pathList);
-  } on Object catch (error) {
+    after = snapshotFiles(root, pathList, followLinks: followLinks);
+  } on FormatException catch (error) {
     context.log('$error');
-    return ExitCode.invalidFile;
+    return ExitCode.taskFailed;
+  } on FileSystemException catch (error) {
+    context.log('$error');
+    return ExitCode.taskFailed;
   }
 
   final diff = diffSnapshots(before, after);

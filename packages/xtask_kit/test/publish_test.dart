@@ -889,6 +889,7 @@ void main() {
       final stop = Completer<void>();
       var isStopped = false;
       var probes = 0;
+      final enteredPause = Completer<void>();
 
       final interruptedContext = VerbContext(
         args: const [],
@@ -931,12 +932,15 @@ void main() {
         },
         pause: (delay) async {
           if (delay > Duration.zero) {
+            if (!enteredPause.isCompleted) {
+              enteredPause.complete();
+            }
             await Completer<void>().future;
           }
         },
       );
 
-      await Future<void>.delayed(Duration.zero);
+      await enteredPause.future;
       isStopped = true;
       stop.complete();
 
@@ -947,13 +951,21 @@ void main() {
 
     test('skips post-failure registry probe once interrupted', () async {
       var probes = 0;
+      var startCalled = false;
+      var isStopped = false;
+      final stop = Completer<void>();
       final interruptedContext = VerbContext(
         args: const [],
         env: env,
         root: root.path,
         workingDirectory: root.path,
         log: said.add,
-        start: (argv, {workingDirectory}) async => 130,
+        start: (argv, {workingDirectory}) async {
+          startCalled = true;
+          isStopped = true;
+          stop.complete();
+          return 130;
+        },
         collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
           ['git', 'status', ...] => (
             exitCode: 0,
@@ -972,8 +984,8 @@ void main() {
           ),
           _ => throw StateError('unexpected capture $argv'),
         },
-        isInterrupted: () => true,
-        interrupted: Future<void>.value(),
+        isInterrupted: () => isStopped,
+        interrupted: stop.future,
       );
 
       final code = await publishToPub(
@@ -984,12 +996,14 @@ void main() {
           return const {};
         },
       );
+      expect(startCalled, isTrue);
       expect(code, ExitCode.taskFailed);
       expect(probes, 1, reason: 'post-failure HTTP probe is skipped');
     });
 
     test('default wait Timer cancels cleanly on interruption', () async {
       final stop = Completer<void>();
+      final enteredWait = Completer<void>();
       var isStopped = false;
       var probes = 0;
 
@@ -998,7 +1012,12 @@ void main() {
         env: env,
         root: root.path,
         workingDirectory: root.path,
-        log: said.add,
+        log: (line) {
+          said.add(line);
+          if (line.contains('waiting until') && !enteredWait.isCompleted) {
+            enteredWait.complete();
+          }
+        },
         start: (argv, {workingDirectory}) async => ExitCode.success,
         collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
           ['git', 'status', ...] => (
@@ -1035,7 +1054,7 @@ void main() {
         },
       );
 
-      await Future<void>.delayed(Duration.zero);
+      await enteredWait.future;
       isStopped = true;
       stop.complete();
 
@@ -1043,6 +1062,7 @@ void main() {
       stopwatch.stop();
       expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
       expect(probes, 1);
+      expect(said.join('\n'), contains('waiting until'));
     });
 
     test(

@@ -374,12 +374,13 @@ Future<int> _uninstall(VerbContext context, LinuxApp app) async {
   // app — `<size>/apps/<id>.<ext>` — which is also what makes it this app's.
   final theme = Directory(places.icons);
   if (theme.existsSync()) {
-    for (final size in theme.listSync().whereType<Directory>()) {
+    for (final size
+        in theme.listSync(followLinks: false).whereType<Directory>()) {
       final apps = Directory(p.join(size.path, 'apps'));
       if (!apps.existsSync()) {
         continue;
       }
-      for (final icon in apps.listSync().whereType<File>()) {
+      for (final icon in apps.listSync(followLinks: false).whereType<File>()) {
         if (p.basenameWithoutExtension(icon.path) == app.applicationId) {
           icon.deleteSync();
         }

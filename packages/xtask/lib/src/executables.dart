@@ -391,6 +391,19 @@ void refuseShellMetacharacters(
   String executable,
   List<String> arguments,
 ) {
+  if (shellMetacharacterIn([executable]) case (
+    :final argument,
+    :final character,
+  )) {
+    throw RunFailure(
+      ExitCode.invalidFile,
+      'task `$task` starts batch file `${sanitizeShellArgument(argument)}`, '
+      'whose path holds `${shellCharacterLabel(character)}` — Windows starts '
+      'one through `cmd.exe` whatever the caller asks for, and it would be '
+      '${shellCharacterReason(character)}. Put the real executable or a clean '
+      'path ahead of it on PATH, or make this task a verb',
+    );
+  }
   if (shellMetacharacterIn(arguments) case (
     :final argument,
     :final character,

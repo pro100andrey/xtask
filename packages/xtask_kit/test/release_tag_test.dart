@@ -634,6 +634,58 @@ See #issue-12 for details.
           expect(ghNotes.last, tricky);
         },
       );
+
+      test(
+        'refuses prerelease+latest, invalid changelog traversal, empty version '
+        'heading check, and interruption',
+        () async {
+          expect(changelogEntry('## \n\nbody\n', ''), isNull);
+          expect(changelogNames('## \n', ''), isFalse);
+          commit('1.2.0-rc.1');
+          expect(
+            await tagRelease(
+              context(),
+              'packages/demo',
+              prerelease: true,
+              latest: true,
+            ),
+            ExitCode.invalidFile,
+          );
+          expect(
+            await tagRelease(
+              context(),
+              'packages/demo',
+              changelog: '../CHANGELOG.md',
+            ),
+            ExitCode.invalidFile,
+          );
+          expect(here('demo-v1.2.0-rc.1'), isNull);
+
+          final stopCtx = VerbContext(
+            args: const [],
+            env: const {},
+            root: root.path,
+            workingDirectory: root.path,
+            log: said.add,
+            start: (_, {workingDirectory}) async => 0,
+            collectWith:
+                (
+                  _, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async => (exitCode: 0, stdout: '', stderr: ''),
+            isInterrupted: () => true,
+          );
+          expect(
+            await tagRelease(stopCtx, 'packages/demo'),
+            ExitCode.taskFailed,
+          );
+        },
+      );
     });
   });
 }

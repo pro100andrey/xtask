@@ -95,7 +95,7 @@ final class VerbContext {
     required this.root,
     required this.workingDirectory,
     required this.log,
-    required this.start,
+    Future<int> Function(List<String> argv, {String? workingDirectory})? start,
     this.member,
     this.locate,
     this.collect,
@@ -107,7 +107,13 @@ final class VerbContext {
     bool Function()? isInterrupted,
     Future<void>? interrupted,
     LogSink? out,
-  }) : _isInterrupted = isInterrupted ?? _notInterrupted,
+  }) : start =
+           start ??
+           startWith ??
+           (throw ArgumentError(
+             'VerbContext requires either `start` or `startWith`',
+           )),
+       _isInterrupted = isInterrupted ?? _notInterrupted,
        _interruptedOverride = interrupted,
        out = out ?? LogSink(log);
 
@@ -122,7 +128,8 @@ final class VerbContext {
   /// Long-running verbs performing HTTP polls or wait loops check this to abort
   /// promptly instead of waiting out multi-minute delays after interruption.
   /// After aborting on interruption, the verb should return a non-zero exit
-  /// code (such as `ExitCode.taskFailed` or `ExitCode.interrupted`).
+  /// code (such as `ExitCode.taskFailed`; the engine overrides the run's exit
+  /// code with `128 + signal` once interrupted).
   bool get isInterrupted => _isInterrupted();
 
   /// Completes once the run receives a stop signal, or never completes when
@@ -147,9 +154,10 @@ final class VerbContext {
   /// verb that wants to tell them apart cannot, and has not needed to.
   final List<String> args;
 
-  /// The environment the body would see: this machine's, without what the
-  /// task's `env-unset:` names, with its own `env:` and `env-paths:` applied
-  /// over it — and winning where both name the same variable.
+  /// The environment the body would see: this machine's, with top-level `env:`
+  /// applied, without what the task's `env-unset:` names, and with its own
+  /// `env:` and `env-paths:` applied over it — winning where they name the
+  /// same variable.
   ///
   /// **Not the task's `env:` on its own**, which is what the name suggests and
   /// what this doc comment said until somebody read it beside the code. A verb
@@ -341,8 +349,8 @@ final class VerbContext {
         stdin: stdin,
       );
     }
-    if (env != null ||
-        unsetEnv != null ||
+    if ((env != null && env.isNotEmpty) ||
+        (unsetEnv != null && unsetEnv.isNotEmpty) ||
         !includeParentEnvironment ||
         timeout != null ||
         stdin != null) {
@@ -380,7 +388,9 @@ final class VerbContext {
         includeParentEnvironment: includeParentEnvironment,
       );
     }
-    if (env != null || unsetEnv != null || !includeParentEnvironment) {
+    if ((env != null && env.isNotEmpty) ||
+        (unsetEnv != null && unsetEnv.isNotEmpty) ||
+        !includeParentEnvironment) {
       throw StateError(
         'this VerbContext was built without `locateWith`, so per-call '
         'environment overrides on `which` cannot be applied',
@@ -423,8 +433,8 @@ final class VerbContext {
         stdin: stdin,
       );
     }
-    if (env != null ||
-        unsetEnv != null ||
+    if ((env != null && env.isNotEmpty) ||
+        (unsetEnv != null && unsetEnv.isNotEmpty) ||
         !includeParentEnvironment ||
         stdin != null) {
       return Future.error(
@@ -475,8 +485,8 @@ final class VerbContext {
         stdin: stdin,
       );
     }
-    if (env != null ||
-        unsetEnv != null ||
+    if ((env != null && env.isNotEmpty) ||
+        (unsetEnv != null && unsetEnv.isNotEmpty) ||
         !includeParentEnvironment ||
         stdin != null) {
       return Future.error(

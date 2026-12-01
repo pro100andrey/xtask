@@ -103,25 +103,25 @@ String _fill(String template, Map<String, String> values) =>
 String _bash() {
   String arm(String option) {
     final value = _after(option);
-    final words = switch (value) {
-      _Value.shells => completionShells.join(' '),
-      _Value.jobs => 'auto',
-      _Value.files => '',
-      _ =>
-        r'$(_xtask_names '
-            "'${_kinds(value)}')",
-    };
-    final compgen = switch (value) {
-      _Value.files => r'compgen -f -- "$cur"',
-      _Value.sets => 'compgen -S = -W "$words" -- "\$cur"',
-      _ => 'compgen -W "$words" -- "\$cur"',
+    if (value == _Value.sets) {
+      return [
+        '    ${_pattern(option)})',
+        // `compopt` is bash 4's, and macOS ships 3.2: there the `=` is
+        // followed by a space, which is all that is lost.
+        '      compopt -o nospace 2>/dev/null',
+        '      _xtask_complete_names set = ;;',
+      ].join('\n');
+    }
+    final shells = completionShells.join(' ');
+    final action = switch (value) {
+      _Value.shells => '_xtask_reply < <(compgen -W "$shells" -- "\$cur")',
+      _Value.jobs => r'_xtask_reply < <(compgen -W "auto" -- "$cur")',
+      _Value.files => r'_xtask_reply < <(compgen -f -- "$cur")',
+      _ => "_xtask_complete_names '${_kinds(value)}'",
     };
     return [
       '    ${_pattern(option)})',
-      // `compopt` is bash 4's, and macOS ships 3.2: there the `=` is
-      // followed by a space, which is all that is lost.
-      if (value == _Value.sets) '      compopt -o nospace 2>/dev/null',
-      '      _xtask_reply < <($compgen) ;;',
+      '      $action ;;',
     ].join('\n');
   }
 
@@ -144,6 +144,13 @@ _xtask_reply() {
   while IFS= read -r item; do
     COMPREPLY+=("$item")
   done
+}
+_xtask_complete_names() {
+  local kinds=$1 suffix=${2-} item
+  COMPREPLY=()
+  while IFS= read -r item; do
+    [[ $item == "$cur"* ]] && COMPREPLY+=("$item$suffix")
+  done < <(_xtask_names "$kinds")
 }
 _xtask() {
   # The words as the line has them. COMP_WORDS splits at `:` and `=` as well,
@@ -180,7 +187,7 @@ _xtask() {
       if [[ $cur == -* ]]; then
         _xtask_reply < <(compgen -W "@OPTIONS@" -- "$cur")
       else
-        _xtask_reply < <(compgen -W "$(_xtask_names 'gate task')" -- "$cur")
+        _xtask_complete_names 'gate task'
       fi
       ;;
   esac
@@ -192,7 +199,7 @@ _xtask() {
     COMPREPLY=("${COMPREPLY[@]#"$colon"}")
   fi
   if [[ -n $kept ]]; then
-    COMPREPLY=("${COMPREPLY[@]/#/$kept}")
+    COMPREPLY=("${COMPREPLY[@]/#/"$kept"}")
   fi
 }
 complete -F _xtask xtask

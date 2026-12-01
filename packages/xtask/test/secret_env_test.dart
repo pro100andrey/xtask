@@ -409,6 +409,7 @@ tasks:
       (
         root: root.path,
         entry: 'bin/xtask.dart',
+        explicitEntry: true,
         arguments: ['run', 'bin/xtask.dart', '--', _token],
         resolveIn: null,
         report: null,

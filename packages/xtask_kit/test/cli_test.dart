@@ -934,7 +934,7 @@ void main() {
   );
 
   test(
-    'Windows allows exclusive library upgrade and leaves foreign files alone',
+    'Windows allows exclusive library upgrade and leaves foreign dir alone',
     () async {
       bundles(windowsNames: true);
       expect(await windowsInstall(), ExitCode.success);
@@ -948,12 +948,28 @@ void main() {
         'shared-v2',
       );
 
-      // Replacing a DLL with a foreign file/dir or broken link is refused on
-      // install and left untouched on uninstall.
+      // Replacing a DLL with a foreign dir is refused on install and left
+      // untouched on uninstall.
       final foreignDir = Directory(p.join(places.bindirLib, 'libmodel.so'));
       File(foreignDir.path).deleteSync();
       foreignDir.createSync();
       File(p.join(foreignDir.path, 'keep')).writeAsStringSync('keep');
+
+      expect(await windowsInstall(), ExitCode.taskFailed);
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.success,
+      );
+      expect(File(p.join(foreignDir.path, 'keep')).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'Windows leaves broken symlink DLL alone on install and uninstall',
+    testOn: '!windows',
+    () async {
+      bundles(windowsNames: true);
+      expect(await windowsInstall(), ExitCode.success);
 
       final brokenLink = Link(p.join(places.bindirLib, 'libshared.so'));
       File(brokenLink.path).deleteSync();
@@ -964,7 +980,6 @@ void main() {
         await uninstallCliOn(context(), _cli, windows: true),
         ExitCode.success,
       );
-      expect(File(p.join(foreignDir.path, 'keep')).existsSync(), isTrue);
       expect(
         FileSystemEntity.typeSync(brokenLink.path, followLinks: false),
         FileSystemEntityType.link,
@@ -988,6 +1003,17 @@ void main() {
       Process.runSync('chmod', ['555', shareBin]);
       addTearDown(() => Process.runSync('chmod', ['755', shareBin]));
 
+      final probeFile = File(p.join(shareBin, '.perm_probe'));
+      try {
+        probeFile
+          ..writeAsStringSync('x')
+          ..deleteSync();
+        markTestSkipped('file permissions are ignored for the current user');
+        return;
+      } on FileSystemException {
+        // Expected when non-root.
+      }
+
       expect(
         await uninstallCliOn(context(), _cli, windows: true),
         ExitCode.taskFailed,
@@ -998,4 +1024,16 @@ void main() {
     },
     testOn: '!windows',
   );
+
+  test('Windows exclusive library upgrade retires removed DLL', () async {
+    bundles(windowsNames: true);
+    expect(await windowsInstall(), ExitCode.success);
+    expect(File(p.join(places.bindirLib, 'libmodel.so')).existsSync(), isTrue);
+
+    File(
+      p.join(root.path, 'build', 'server', 'bundle', 'lib', 'libmodel.so'),
+    ).deleteSync();
+    expect(await windowsInstall(), ExitCode.success);
+    expect(File(p.join(places.bindirLib, 'libmodel.so')).existsSync(), isFalse);
+  });
 }

@@ -4,6 +4,8 @@ library;
 
 import 'dart:convert';
 
+import 'paths.dart';
+
 /// One ATX heading found outside any fenced code block.
 typedef MarkdownHeading = ({int lineIndex, int level, String line});
 
@@ -15,12 +17,8 @@ Iterable<MarkdownHeading> markdownHeadings(String markdown) =>
 /// Splits [markdown] into lines after stripping any leading UTF-8 BOM.
 List<String> markdownLines(String markdown) => _linesOf(markdown);
 
-List<String> _linesOf(String markdown) {
-  final clean = markdown.startsWith('\uFEFF')
-      ? markdown.substring(1)
-      : markdown;
-  return const LineSplitter().convert(clean);
-}
+List<String> _linesOf(String markdown) =>
+    const LineSplitter().convert(stripBom(markdown));
 
 /// Yields every ATX heading across pre-split [lines], ignoring fenced blocks.
 Iterable<MarkdownHeading> markdownHeadingsInLines(List<String> lines) sync* {
@@ -125,6 +123,9 @@ int _leadingSpaces(String line) {
 /// Whether ATX [headingLine] contains [version] (or `v$version`) as a whole
 /// version token after stripping CommonMark opening and optional closing `#`s.
 bool headingNamesVersion(String headingLine, String version) {
+  if (version.isEmpty) {
+    return false;
+  }
   final content = headingLine
       .replaceFirst(RegExp(r'^ {0,3}#{1,6}(?:[ \t]+|$)'), '')
       .replaceFirst(RegExp(r'(?:^|[ \t]+)#+[ \t]*$'), '');

@@ -19,6 +19,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import 'env.dart';
+import 'paths.dart';
 
 /// A VS Code extension the project builds, and what [vsCodeInstall] needs to
 /// know to install it.
@@ -275,9 +276,10 @@ String? vsCodeUserDir(Map<String, String> environment) {
     return appData == null ? null : p.join(appData, 'Code', 'User');
   }
   if (Platform.isLinux) {
-    final config =
-        named('XDG_CONFIG_HOME') ??
-        (home == null ? null : p.join(home, '.config'));
+    final xdg = named('XDG_CONFIG_HOME');
+    final config = xdg != null && p.isAbsolute(xdg)
+        ? xdg
+        : (home == null ? null : p.join(home, '.config'));
     return config == null ? null : p.join(config, 'Code', 'User');
   }
   return null;
@@ -300,9 +302,7 @@ ProfileNames readProfileNames(Map<String, String> environment) {
   }
   try {
     final raw = storage.readAsStringSync();
-    final document = jsonDecode(
-      raw.startsWith('\uFEFF') ? raw.substring(1) : raw,
-    );
+    final document = jsonDecode(stripBom(raw));
     final profiles = document is Map ? document['userDataProfiles'] : null;
     return ProfileNames([
       'Default',
@@ -390,11 +390,18 @@ int? _noCode(VerbContext context) {
   Object? document;
   try {
     final raw = file.readAsStringSync();
-    document = jsonDecode(raw.startsWith('\uFEFF') ? raw.substring(1) : raw);
+    document = jsonDecode(stripBom(raw));
   } on FormatException catch (error) {
     return (
       manifest: null,
       refusal: '${file.path} is not JSON: ${error.message}',
+    );
+  } on FileSystemException catch (error) {
+    return (
+      manifest: null,
+      refusal:
+          'cannot read ${file.path}: '
+          '${error.osError?.message ?? error.message}',
     );
   }
   String? field(String key) => switch (document is Map ? document[key] : null) {

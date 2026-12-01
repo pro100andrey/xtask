@@ -46,6 +46,7 @@ List<String> _argv(Task task) => switch (task.body) {
 List<XtaskFormatException> incoherences(
   Task task, {
   SourceSpan? Function(String key)? keySpan,
+  Iterable<String> fileEnvKeys = const [],
 }) => [
   ..._allMarker(task),
   ..._eachMarker(task),
@@ -54,8 +55,46 @@ List<XtaskFormatException> incoherences(
   ..._setTwice(task, keySpan),
   ..._requiredAndUnset(task, keySpan),
   ..._spelledTwice(task, keySpan),
+  ..._caseVsFileEnv(task, keySpan, fileEnvKeys),
   ..._bodyCannotHonourIt(task, keySpan),
 ];
+
+/// A variable a task's `env:`, `env-paths:`, `env-required:`, or `env-unset:`
+/// spells in a different case from top-level `env:`.
+///
+/// On POSIX two differently-cased spellings remain distinct variables, whereas
+/// Windows reads both as one — so letting both pass validation produces a file
+/// that behaves differently per OS.
+Iterable<XtaskFormatException> _caseVsFileEnv(
+  Task task,
+  SourceSpan? Function(String key)? keySpan,
+  Iterable<String> fileEnvKeys,
+) sync* {
+  if (fileEnvKeys.isEmpty) {
+    return;
+  }
+  final topByUpper = {for (final name in fileEnvKeys) name.toUpperCase(): name};
+  for (final (key, names) in [
+    ('env', task.env.keys),
+    ('env-paths', task.envPaths.keys),
+    ('env-required', task.envRequired),
+    ('env-unset', task.envUnset),
+  ]) {
+    for (final name in names) {
+      final topKey = topByUpper[name.toUpperCase()];
+      if (topKey != null && topKey != name) {
+        yield XtaskFormatException(
+          'task `${task.name}` names `$name` in `$key:`, which differs only '
+          'in case from `$topKey` in top-level `env:`. Windows reads both as '
+          'one variable — spell them the same way (names are compared without '
+          'case, because Windows reads them that way)',
+          keySpan?.call(key) ?? task.span,
+        );
+        break;
+      }
+    }
+  }
+}
 
 /// A variable a task's `env:` sets and its `env-unset:` removes.
 ///
