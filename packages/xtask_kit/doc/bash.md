@@ -37,8 +37,8 @@ So there it runs under Git's bash, looked for:
 ## Refusals and exit codes
 
 Without a script it refuses with `2`. On Windows with no Git's bash found it
-answers `3`, a missing tool, saying where it looked. The script's own exit
-code is the task's.
+answers `3`, a missing tool, saying where it looked. Any non-zero exit code from
+the script is reported as `1`.
 
 ## As functions
 

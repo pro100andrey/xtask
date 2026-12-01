@@ -210,6 +210,22 @@ void main() {
       expect(said.single, allOf(contains('Git'), contains('WSL')));
       expect(started, isEmpty);
     });
+
+    test('maps any non-zero script exit code to taskFailed', () async {
+      final nonZero = VerbContext(
+        args: const ['tool/release.sh'],
+        env: const {},
+        root: Directory.systemTemp.path,
+        workingDirectory: Directory.systemTemp.path,
+        log: said.add,
+        start: (argv, {workingDirectory}) async => 3,
+      );
+      expect(
+        await runBashScript(nonZero, windows: false),
+        ExitCode.taskFailed,
+      );
+      expect(said.single, contains('exit 3'));
+    });
   });
 
   group('findBash', () {

@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'env.dart';
+
 /// `do:` a verb running a shell script under bash ([runBashScript]): the
 /// task's `args:` name the script first and then what it is given.
 ///
@@ -25,8 +27,9 @@ import 'package:xtask/xtask.dart';
 Verb bashScript() => runBashScript;
 
 /// Runs the script [context]'s `args:` name, with the rest of them, under
-/// bash, and answers with its exit code. A function as well as a verb, for a
-/// project whose verb does more around the script.
+/// bash, mapping any non-zero script exit code to [ExitCode.taskFailed]. A
+/// function as well as a verb, for a project whose verb does more around the
+/// script.
 ///
 /// On Windows that bash is Git's ([findGitBash]); elsewhere it is `bash`, as
 /// `PATH` finds it. [windows] and [exists] are this machine's unless given —
@@ -54,7 +57,12 @@ Future<int> runBashScript(
     );
     return ExitCode.missingTool;
   }
-  return context.run([bash, ...context.args]);
+  final code = await context.run([bash, ...context.args]);
+  if (code != ExitCode.success) {
+    context.log('`${context.args.first}` failed (exit $code)');
+    return ExitCode.taskFailed;
+  }
+  return ExitCode.success;
 }
 
 /// The bash [runBashScript] runs a script under, found from [context] as it
@@ -140,17 +148,13 @@ Future<String?> findGitBash({
     }
   }
 
-  final variables = {
-    for (final MapEntry(:key, :value) in environment.entries)
-      key.toUpperCase(): value,
-  };
   for (final (variable, under) in const [
-    ('PROGRAMFILES', ['Git']),
-    ('PROGRAMW6432', ['Git']),
-    ('PROGRAMFILES(X86)', ['Git']),
+    ('ProgramFiles', ['Git']),
+    ('ProgramW6432', ['Git']),
+    ('ProgramFiles(x86)', ['Git']),
     ('LOCALAPPDATA', ['Programs', 'Git']),
   ]) {
-    final base = variables[variable]?.trim();
+    final base = envValue(environment, variable, windows: true)?.trim();
     if (base == null || base.isEmpty) {
       continue;
     }

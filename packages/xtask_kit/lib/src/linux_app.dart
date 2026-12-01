@@ -278,7 +278,9 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
       for (final name
           in app.contents ??
               [
-                for (final entry in Directory(bundle).listSync())
+                for (final entry in Directory(
+                  bundle,
+                ).listSync(followLinks: false))
                   p.basename(entry.path),
               ])
         p.join(bundle, name),
@@ -407,7 +409,7 @@ Map<String, String> _icons(VerbContext context, LinuxIcons? icons) =>
         for (final file
             in context
                 .directory(directory)
-                .listSync(recursive: true)
+                .listSync(recursive: true, followLinks: false)
                 .whereType<File>())
           p.relative(file.path, from: context.directory(directory).path):
               file.path,

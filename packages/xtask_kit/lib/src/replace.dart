@@ -50,18 +50,39 @@ Future<int> replaceDirectory(
     }
   }
   Directory(fresh).createSync(recursive: true);
-  final copied = await context.run(['cp', '-a', ...sources, fresh]);
+  final copied = await context.run(['cp', '-a', '--', ...sources, fresh]);
   if (copied != ExitCode.success) {
     context.log('`cp -a` into $fresh exited with $copied');
     _removed(fresh);
     return ExitCode.taskFailed;
   }
-  markDirectory(fresh, owner: owner);
-  if (Directory(into).existsSync()) {
-    Directory(into).renameSync(old);
+  try {
+    markDirectory(fresh, owner: owner);
+    final hadInto = Directory(into).existsSync();
+    if (hadInto) {
+      Directory(into).renameSync(old);
+    }
+    try {
+      Directory(p.dirname(into)).createSync(recursive: true);
+      Directory(fresh).renameSync(into);
+    } on FileSystemException {
+      if (hadInto &&
+          Directory(old).existsSync() &&
+          !Directory(into).existsSync()) {
+        try {
+          Directory(old).renameSync(into);
+        } on FileSystemException {
+          // Best-effort rollback; report the primary swap failure.
+        }
+      }
+      rethrow;
+    }
+  } on FileSystemException catch (error) {
+    _removed(fresh);
+    final reason = error.osError?.message ?? error.message;
+    context.log('${error.path ?? into}: $reason');
+    return ExitCode.taskFailed;
   }
-  Directory(p.dirname(into)).createSync(recursive: true);
-  Directory(fresh).renameSync(into);
   // The swap is done and the install works; the earlier copy that will not
   // go is said, and cleared by the next run — not a reason to answer that
   // the install failed, which is the rule the CLI install keeps too.
@@ -159,11 +180,19 @@ String? notOurDirectory(
   }
   final mark = File(p.join(path, ownerMark));
   if (type == FileSystemEntityType.directory) {
-    if (mark.existsSync()) {
-      if (mark.readAsStringSync().trim() == owner) {
-        return null;
+    final markType = FileSystemEntity.typeSync(mark.path, followLinks: false);
+    if (markType == FileSystemEntityType.file) {
+      try {
+        if (mark.readAsStringSync().trim() == owner) {
+          return null;
+        }
+      } on FileSystemException catch (error) {
+        return 'cannot read ${mark.path}: '
+            '${error.osError?.message ?? error.message}';
       }
-    } else if (adopt != null && _earlier(path, adopt, links)) {
+    } else if (markType == FileSystemEntityType.notFound &&
+        adopt != null &&
+        _earlier(path, adopt, links)) {
       return null;
     }
   }

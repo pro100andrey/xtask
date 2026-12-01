@@ -7,9 +7,11 @@ library;
 
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'publish.dart' show changelogNames, manifestField;
+import 'markdown.dart';
+import 'publish.dart' show manifestField;
 
 /// The tag of a package's version where a repository publishes several
 /// packages, each on its own: `xtask_kit-v0.2.0`. The form pub.dev's
@@ -34,32 +36,28 @@ String releaseTag(String pattern, String name, String version) {
 /// after it, up to the next heading of its level or above, trimmed — or null
 /// where no heading names [version] as [changelogNames] reads one.
 String? changelogEntry(String text, String version) {
-  final lines = const LineSplitter().convert(text);
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    if (!line.startsWith('#') || !changelogNames(line, version)) {
-      continue;
-    }
-    final level = _level(line);
-    final entry = <String>[];
-    for (var j = i + 1; j < lines.length; j++) {
-      final next = lines[j];
-      if (next.startsWith('#') && _level(next) <= level) {
-        break;
+  final lines = markdownLines(text);
+  int? startLine;
+  int? startLevel;
+  int? endLine;
+  for (final (:lineIndex, :level, :line) in markdownHeadingsInLines(lines)) {
+    if (startLine == null) {
+      if (headingNamesVersion(line, version)) {
+        startLine = lineIndex;
+        startLevel = level;
       }
-      entry.add(next);
+    } else if (level <= startLevel!) {
+      endLine = lineIndex;
+      break;
     }
-    return entry.join('\n').trim();
   }
-  return null;
-}
-
-int _level(String heading) {
-  var level = 0;
-  while (level < heading.length && heading[level] == '#') {
-    level++;
+  if (startLine == null) {
+    return null;
   }
-  return level;
+  return lines
+      .sublist(startLine + 1, endLine ?? lines.length)
+      .join('\n')
+      .trim();
 }
 
 /// `do:` a verb tagging a version published before: its arguments are the
@@ -68,6 +66,8 @@ int _level(String heading) {
 Verb pubTagRelease({
   String pattern = releaseTagPattern,
   String changelog = 'CHANGELOG.md',
+  bool? prerelease,
+  bool? latest,
 }) => (context) async {
   if (context.args.isEmpty || context.args.length > 2) {
     context.log(
@@ -82,6 +82,8 @@ Verb pubTagRelease({
     commit: context.args.length == 2 ? context.args[1] : 'HEAD',
     pattern: pattern,
     changelog: changelog,
+    prerelease: prerelease,
+    latest: latest,
   );
 };
 
@@ -102,7 +104,9 @@ Verb pubTagRelease({
 ///   tag moved under somebody who fetched it is the one thing this must not
 ///   do.
 /// - Without `gh` on the PATH, the release is not made, and that is said: the
-///   tag is the part that cannot wait.
+///   tag is the part that cannot wait. If `gh release create` fails after the
+///   tag was pushed, [tagRelease] answers `4` ([ExitCode.continuationFailed])
+///   so the caller knows the tag stands on [remote].
 Future<int> tagRelease(
   VerbContext context,
   String directory, {
@@ -110,7 +114,27 @@ Future<int> tagRelease(
   String pattern = releaseTagPattern,
   String changelog = 'CHANGELOG.md',
   String remote = 'origin',
+  bool? prerelease,
+  bool? latest,
 }) async {
+  if (commit.startsWith('-')) {
+    context.log('invalid commit `$commit`: commit cannot start with `-`');
+    return ExitCode.invalidFile;
+  }
+  if (remote.startsWith('-')) {
+    context.log('invalid remote `$remote`: remote cannot start with `-`');
+    return ExitCode.invalidFile;
+  }
+  final trimmed = directory.trim().replaceAll(r'\', '/');
+  final normalized = p.posix.normalize(trimmed.isEmpty ? '.' : trimmed);
+  if (p.posix.isAbsolute(normalized) ||
+      normalized == '..' ||
+      normalized.startsWith('../')) {
+    context.log(
+      'invalid directory `$directory`: must stay inside the repository',
+    );
+    return ExitCode.invalidFile;
+  }
   Future<Captured> git(List<String> args) =>
       context.capture(['git', ...args], workingDirectory: context.root);
 
@@ -120,7 +144,7 @@ Future<int> tagRelease(
     return ExitCode.taskFailed;
   }
   final sha = resolved.stdout.trim();
-  final at = directory == '.' || directory.isEmpty ? '' : '$directory/';
+  final at = normalized == '.' ? '' : '$normalized/';
 
   final manifest = await git(['show', '$sha:${at}pubspec.yaml']);
   if (manifest.exitCode != 0) {
@@ -152,6 +176,10 @@ Future<int> tagRelease(
     return ExitCode.invalidFile;
   }
   final tag = releaseTag(pattern, name, version);
+  if (tag.startsWith('-')) {
+    context.log('invalid tag `$tag`: tag cannot start with `-`');
+    return ExitCode.invalidFile;
+  }
 
   final log = await git(['show', '$sha:$at$changelog']);
   final notes = log.exitCode == 0 ? changelogEntry(log.stdout, version) : null;
@@ -179,7 +207,7 @@ Future<int> tagRelease(
       return ExitCode.taskFailed;
     }
   } else {
-    final made = await git(['tag', '-a', tag, '-m', release, sha]);
+    final made = await git(['tag', '-a', '-m', release, '--', tag, sha]);
     if (made.exitCode != 0) {
       context.log('`git tag $tag` failed: ${made.stderr.trim()}');
       return ExitCode.taskFailed;
@@ -193,6 +221,7 @@ Future<int> tagRelease(
   final listed = await git([
     'ls-remote',
     '--tags',
+    '--',
     remote,
     'refs/tags/$tag',
     'refs/tags/$tag^{}',
@@ -206,7 +235,7 @@ Future<int> tagRelease(
   }
   final there = _peeled(listed.stdout, tag);
   if (there == null) {
-    final pushed = await git(['push', remote, 'refs/tags/$tag']);
+    final pushed = await git(['push', '--', remote, 'refs/tags/$tag']);
     if (pushed.exitCode != 0) {
       context.log('`git push $remote $tag` failed: ${pushed.stderr.trim()}');
       return ExitCode.taskFailed;
@@ -239,6 +268,7 @@ Future<int> tagRelease(
   }
   // gh takes no empty notes: a version with none is released under its name
   final body = notes.isEmpty ? release : notes;
+  final isPrerelease = prerelease ?? version.split('+').first.contains('-');
   final created = await context.capture([
     'gh',
     'release',
@@ -247,6 +277,9 @@ Future<int> tagRelease(
     '--verify-tag',
     '--title',
     release,
+    if (isPrerelease) '--prerelease',
+    if (latest case final explicit?)
+      if (explicit) '--latest' else '--latest=false',
     '--notes',
     body,
   ], workingDirectory: context.root);
@@ -255,7 +288,7 @@ Future<int> tagRelease(
       '`gh release create $tag` failed: ${created.stderr.trim()}; the tag '
       'is pushed, and running this again makes the release',
     );
-    return ExitCode.taskFailed;
+    return ExitCode.continuationFailed;
   }
   context.log('✓ released $tag on GitHub');
   return ExitCode.success;

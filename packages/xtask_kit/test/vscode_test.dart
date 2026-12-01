@@ -227,11 +227,12 @@ void main() {
       expect(said.join('\n'), contains('--force'));
     });
 
-    test("answers with `code`'s own failure", () async {
+    test('maps a non-zero exit code from `code` to taskFailed', () async {
       manifest();
       vsix();
       answer = 7;
-      expect(await vsCodeInstall(_extension)(context()), 7);
+      expect(await vsCodeInstall(_extension)(context()), ExitCode.taskFailed);
+      expect(said.join('\n'), contains('exit 7'));
       expect(said.join('\n'), isNot(contains('✓')));
     });
   });
@@ -281,6 +282,20 @@ void main() {
         ExitCode.missingTool,
       );
     });
+
+    test(
+      'maps a non-zero exit code from `code` on uninstall to taskFailed',
+      () async {
+        manifest();
+        listed = {'Default': 'acme.demo@1.2.3\n'};
+        answer = 5;
+        expect(
+          await vsCodeUninstall(_extension)(context()),
+          ExitCode.taskFailed,
+        );
+        expect(said.join('\n'), contains('exit 5'));
+      },
+    );
   });
 
   group('profiles', () {
@@ -322,7 +337,30 @@ void main() {
       File(p.join(user, 'globalStorage', 'storage.json'))
         ..createSync(recursive: true)
         ..writeAsStringSync('{"userDataProfiles": "nope"}');
-      expect(readProfileNames(environment()).names, ['Default']);
+      final names = readProfileNames(environment());
+      expect(names.names, ['Default']);
+      expect(names.unreadable, isNull);
+    });
+
+    test('marks corrupt storage.json unreadable so --profile warns', () async {
+      final user = vsCodeUserDir(environment())!;
+      File(p.join(user, 'globalStorage', 'storage.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{not valid json');
+      final names = readProfileNames(environment());
+      expect(names.names, ['Default']);
+      expect(names.unreadable, isNotNull);
+
+      manifest();
+      vsix();
+      expect(
+        await vsCodeInstall(_extension)(
+          context(env: environment(profile: 'Dart Work')),
+        ),
+        ExitCode.success,
+      );
+      expect(started.single.sublist(1, 3), ['--profile', 'Dart Work']);
+      expect(said.join('\n'), contains('unverified'));
     });
 
     test('says it could not look where no user directory is known', () {

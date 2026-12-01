@@ -867,4 +867,19 @@ void main() {
       );
     });
   });
+
+  test('manifestField strips UTF-8 BOM and changelogNames skips fences', () {
+    expect(
+      manifestField('\uFEFFname: demo\nversion: 1.0.0\n', 'version'),
+      '1.0.0',
+    );
+    expect(
+      changelogNames('```yaml\n## 2.0.0\n```\n## 1.0.0\n', '2.0.0'),
+      isFalse,
+    );
+    expect(
+      changelogNames('```yaml\n## 2.0.0\n```\n## 1.0.0\n', '1.0.0'),
+      isTrue,
+    );
+  });
 }

@@ -848,4 +848,154 @@ void main() {
     }
     expect(await cliUninstall(_cli)(context()), ExitCode.success);
   });
+
+  test(
+    'Windows uninstall keeps .xtask_kit when part of the share dir is locked',
+    () async {
+      bundles(windowsNames: true);
+      expect(await windowsInstall(), ExitCode.success);
+
+      final shareBin = p.join(places.share, 'bin');
+      Process.runSync('chmod', ['555', shareBin]);
+      addTearDown(() => Process.runSync('chmod', ['755', shareBin]));
+
+      // Partial failure leaving bin/ behind must not strip .xtask_kit first.
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.taskFailed,
+      );
+      expect(
+        File(p.join(places.share, '.xtask_kit')).existsSync(),
+        isTrue,
+        reason: 'ownerMark stays intact so future runs still own it',
+      );
+
+      // Once unlocked, uninstall finishes cleanly.
+      Process.runSync('chmod', ['755', shareBin]);
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.success,
+      );
+      expect(Directory(places.share).existsSync(), isFalse);
+    },
+    testOn: '!windows',
+  );
+
+  test(
+    'Windows protects shared libraries across sibling CLI installs',
+    () async {
+      bundles(windowsNames: true);
+      expect(await windowsInstall(), ExitCode.success);
+
+      // Install a sibling CLI carrying the same `libshared.so`.
+      write('build/sib/bundle/bin/sib.exe', 'sib');
+      write('build/sib/bundle/lib/libshared.so', 'shared');
+      const sibling = DartCli(
+        name: 'sib',
+        bundles: ['build/sib/bundle'],
+        commands: {'sib': 'sib'},
+      );
+      expect(
+        await installCliOn(context(), sibling, windows: true),
+        ExitCode.success,
+      );
+
+      // Upgrading `demo` with a DIFFERENT `libshared.so` refuses before
+      // touching `~/.local/lib/libshared.so`.
+      write('build/cli/bundle/lib/libshared.so', 'shared-v2');
+      write('build/server/bundle/lib/libshared.so', 'shared-v2');
+      expect(await windowsInstall(), ExitCode.taskFailed);
+      expect(said.last, contains('shared with sib'));
+      expect(
+        File(p.join(places.bindirLib, 'libshared.so')).readAsStringSync(),
+        'shared',
+      );
+
+      // Uninstalling `demo` keeps `libshared.so` because `sib` still needs it.
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.success,
+      );
+      expect(
+        File(p.join(places.bindirLib, 'libshared.so')).existsSync(),
+        isTrue,
+      );
+
+      // Uninstalling `sib` too removes the now-unused `libshared.so`.
+      expect(
+        await uninstallCliOn(context(), sibling, windows: true),
+        ExitCode.success,
+      );
+      expect(
+        File(p.join(places.bindirLib, 'libshared.so')).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'Windows allows exclusive library upgrade and leaves foreign files alone',
+    () async {
+      bundles(windowsNames: true);
+      expect(await windowsInstall(), ExitCode.success);
+
+      // Upgrading without any sibling present succeeds and updates bindirLib.
+      write('build/cli/bundle/lib/libshared.so', 'shared-v2');
+      write('build/server/bundle/lib/libshared.so', 'shared-v2');
+      expect(await windowsInstall(), ExitCode.success);
+      expect(
+        File(p.join(places.bindirLib, 'libshared.so')).readAsStringSync(),
+        'shared-v2',
+      );
+
+      // Replacing a DLL with a foreign file/dir or broken link is refused on
+      // install and left untouched on uninstall.
+      final foreignDir = Directory(p.join(places.bindirLib, 'libmodel.so'));
+      File(foreignDir.path).deleteSync();
+      foreignDir.createSync();
+      File(p.join(foreignDir.path, 'keep')).writeAsStringSync('keep');
+
+      final brokenLink = Link(p.join(places.bindirLib, 'libshared.so'));
+      File(brokenLink.path).deleteSync();
+      brokenLink.createSync(p.join(root.path, 'missing_target'));
+
+      expect(await windowsInstall(), ExitCode.taskFailed);
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.success,
+      );
+      expect(File(p.join(foreignDir.path, 'keep')).existsSync(), isTrue);
+      expect(
+        FileSystemEntity.typeSync(brokenLink.path, followLinks: false),
+        FileSystemEntityType.link,
+      );
+    },
+  );
+
+  test(
+    'Windows _clear fallback does not follow symlinks outside share dir',
+    () async {
+      bundles(windowsNames: true);
+      expect(await windowsInstall(), ExitCode.success);
+
+      final outside = Directory.systemTemp.createTempSync('xtask_clear_keep_');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      final kept = File(p.join(outside.path, 'secret.txt'))
+        ..writeAsStringSync('kept');
+      Link(p.join(places.share, 'ext_link')).createSync(outside.path);
+
+      final shareBin = p.join(places.share, 'bin');
+      Process.runSync('chmod', ['555', shareBin]);
+      addTearDown(() => Process.runSync('chmod', ['755', shareBin]));
+
+      expect(
+        await uninstallCliOn(context(), _cli, windows: true),
+        ExitCode.taskFailed,
+      );
+      expect(kept.existsSync(), isTrue);
+      expect(kept.readAsStringSync(), 'kept');
+      Process.runSync('chmod', ['755', shareBin]);
+    },
+    testOn: '!windows',
+  );
 }

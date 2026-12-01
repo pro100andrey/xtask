@@ -58,6 +58,57 @@ void main() {
       expect(changelogEntry(changelog, '1.0.0'), isNull);
       expect(changelogEntry('- 1.2.0 in passing\n', '1.2.0'), isNull);
     });
+
+    test('ignores `#` lines inside fenced code blocks and `#tag` words', () {
+      const fenced = '''
+## 1.2.0
+
+```sh
+# a shell comment
+echo "# 1.1.0"
+```
+
+~~~yaml
+# another comment
+key: 1
+~~~
+
+See #issue-12 for details.
+
+## 1.1.0
+
+- Old.
+''';
+      expect(
+        changelogEntry(fenced, '1.2.0'),
+        contains('See #issue-12 for details.'),
+      );
+      expect(
+        changelogNames('```md\n## 2.0.0\n```\n\n## 1.2.0\n', '2.0.0'),
+        isFalse,
+      );
+      expect(changelogNames('###9.9.9\n', '9.9.9'), isFalse);
+
+      // CommonMark edge cases: BOM on line 0, 4-space indented code, unclosed
+      // fence at EOF, shorter/mismatched fence, closing hash sequence, and
+      // version boundaries (`_` vs `.`).
+      expect(changelogNames('\uFEFF# 1.2.0\n', '1.2.0'), isTrue);
+      expect(changelogEntry('\uFEFF## 1.2.0\n\n- Bom.\n', '1.2.0'), '- Bom.');
+      expect(changelogNames('    ## 2.0.0\n\n## 1.0.0\n', '2.0.0'), isFalse);
+      expect(changelogNames('```sh\n## 2.0.0\n', '2.0.0'), isFalse);
+      expect(
+        changelogNames('````\n```\n~~~\n## 2.0.0\n````\n', '2.0.0'),
+        isFalse,
+      );
+      expect(
+        changelogNames('```sh\n```not-closed\n## 2.0.0\n```\n', '2.0.0'),
+        isFalse,
+      );
+      expect(changelogNames('## 1.2.0 ###\n', '1.2.0'), isTrue);
+      expect(changelogNames('## Version 1.2.0.\n', '1.2.0'), isTrue);
+      expect(changelogNames('## 1.2.0_beta\n', '1.2.0'), isFalse);
+      expect(changelogNames('## 1.2.0###\n', '1.2.0'), isFalse);
+    });
   });
 
   group('against a real git', () {
@@ -284,6 +335,98 @@ void main() {
       expect(await tagRelease(context(), 'packages/demo'), ExitCode.taskFailed);
       expect(here('demo-v1.2.0'), isNull);
     });
+
+    test(
+      'normalizes directory paths and rejects flag-like args or escapes',
+      () async {
+        final sha = commit('1.2.0');
+        expect(
+          await tagRelease(context(), 'packages/demo', commit: '--all'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(
+            context(),
+            'packages/demo',
+            remote: '--upload-pack=x',
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), '../escape'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), 'packages/demo', pattern: '-{{version}}'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), r'.\packages\demo\'),
+          ExitCode.success,
+        );
+        expect(there('demo-v1.2.0'), sha);
+      },
+    );
+
+    test(
+      'passes --prerelease for prerelease versions, skips it for build '
+      'metadata, and supports --latest=false',
+      () async {
+        commit('1.2.0-dev.1');
+        expect(
+          await tagRelease(context(), 'packages/demo', latest: false),
+          ExitCode.success,
+        );
+        expect(gh.last, containsAllInOrder(['--prerelease', '--latest=false']));
+
+        commit('1.2.0+hotfix-1');
+        expect(
+          await tagRelease(context(), 'packages/demo'),
+          ExitCode.success,
+        );
+        expect(gh.last, isNot(contains('--prerelease')));
+      },
+    );
+
+    test(
+      'returns continuationFailed (4) when `gh release create` fails after '
+      'push',
+      () async {
+        final sha = commit('1.2.0');
+        final failingGhContext = VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: root.path,
+          log: said.add,
+          locate: (name, {workingDirectory}) =>
+              name == 'gh' ? '/usr/bin/gh' : null,
+          start: (argv, {workingDirectory}) async => 0,
+          collect: (argv, {workingDirectory, timeout}) async {
+            if (argv.first == 'gh') {
+              return argv[2] == 'view'
+                  ? (exitCode: 1, stdout: '', stderr: '')
+                  : (exitCode: 1, stdout: '', stderr: 'HTTP 500');
+            }
+            final result = await Process.run(
+              argv.first,
+              argv.skip(1).toList(),
+              workingDirectory: p.join(root.path, workingDirectory ?? '.'),
+            );
+            return (
+              exitCode: result.exitCode,
+              stdout: result.stdout as String,
+              stderr: result.stderr as String,
+            );
+          },
+        );
+        expect(
+          await tagRelease(failingGhContext, 'packages/demo'),
+          ExitCode.continuationFailed,
+        );
+        expect(there('demo-v1.2.0'), sha);
+      },
+    );
 
     group('a publish naming a tag', () {
       const package = PubPackage(

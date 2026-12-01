@@ -101,4 +101,12 @@ void main() {
       expect(Directory(into()).existsSync(), isFalse);
     },
   );
+
+  test('notOurDirectory returns a message when ownerMark is unreadable', () {
+    final dir = Directory(into())..createSync(recursive: true);
+    final mark = File(p.join(dir.path, ownerMark))..writeAsStringSync('test');
+    Process.runSync('chmod', ['000', mark.path]);
+    addTearDown(() => Process.runSync('chmod', ['644', mark.path]));
+    expect(notOurDirectory(dir.path, owner: 'test'), contains('cannot read'));
+  });
 }

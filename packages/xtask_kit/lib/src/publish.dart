@@ -10,6 +10,8 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'env.dart';
+import 'markdown.dart';
 import 'pubspec.dart';
 import 'release_tag.dart';
 
@@ -301,7 +303,11 @@ Future<int> publishToPub(
   // one uploaded to would answer about a different package.
   final registry =
       publishTo ??
-      switch (context.env['PUB_HOSTED_URL']?.trim()) {
+      switch (envValue(
+        context.env,
+        'PUB_HOSTED_URL',
+        windows: Platform.isWindows,
+      )?.trim()) {
         final String hosted when hosted.isNotEmpty => hosted,
         _ => 'https://pub.dev',
       };
@@ -742,18 +748,9 @@ List<String>? publishedFiles(String dryRun) {
 ///
 /// In a heading only, and only as a whole: a line mentioning the version in
 /// passing is not the entry for it, and `1.2.0-dev.1` is another version.
-bool changelogNames(String text, String version) {
-  for (final line in const LineSplitter().convert(text)) {
-    if (!line.startsWith('#')) {
-      continue;
-    }
-    final words = line.split(RegExp(r'[^0-9A-Za-z.+\-]+'));
-    if (words.contains(version) || words.contains('v$version')) {
-      return true;
-    }
-  }
-  return false;
-}
+bool changelogNames(String text, String version) => markdownHeadings(
+  text,
+).any((heading) => headingNamesVersion(heading.line, version));
 
 /// The value of the top-level [key] in [text], a `pubspec.yaml`, or null
 /// where it has none.

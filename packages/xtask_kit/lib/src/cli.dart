@@ -282,6 +282,12 @@ Future<int> installCliOn(
     context.log(why);
     return ExitCode.taskFailed;
   }
+  if (windows) {
+    if (_sharedLibraryConflict(cli, places, bundles) case final why?) {
+      context.log(why);
+      return ExitCode.taskFailed;
+    }
+  }
 
   final aside = '.old-${DateTime.now().millisecondsSinceEpoch}';
   final fresh = '${places.share}.new';
@@ -339,6 +345,7 @@ Future<int> installCliOn(
           places.bindirLib,
           aside,
           windows: windows,
+          skipIdentical: true,
         );
       }
     }
@@ -483,8 +490,21 @@ Future<({int code, Uninstalled outcome})> _uninstallCli(
     if (windows && Directory(places.lib).existsSync()) {
       for (final library in Directory(
         places.lib,
-      ).listSync().whereType<File>()) {
-        retire(p.join(places.bindirLib, p.basename(library.path)));
+      ).listSync(followLinks: false).whereType<File>()) {
+        final name = p.basename(library.path);
+        if (_otherInstalledCarries(places, cli.name, name) != null) {
+          continue;
+        }
+        final sharedPath = p.join(places.bindirLib, name);
+        final sharedType = FileSystemEntity.typeSync(
+          sharedPath,
+          followLinks: false,
+        );
+        if (sharedType != FileSystemEntityType.file ||
+            !_same(library, File(sharedPath))) {
+          continue;
+        }
+        retire(sharedPath);
       }
     }
     // With what a failed install left beside it, which is this install's
@@ -671,8 +691,97 @@ bool _same(File a, File b) {
   }
 }
 
+/// Who another `cli <name>` install under the shared parent directory is if
+/// it carries [libraryName] in its `lib/`, or null when none does.
+String? _otherInstalledCarries(
+  CliPlaces places,
+  String cliName,
+  String libraryName,
+) {
+  final parent = Directory(p.dirname(places.share));
+  if (!parent.existsSync()) {
+    return null;
+  }
+  final stageOrOld = RegExp(r'\.(new|old-[0-9]+)$');
+  for (final sibling in parent.listSync(followLinks: false)) {
+    if (sibling is! Directory) {
+      continue;
+    }
+    final siblingName = p.basename(sibling.path);
+    final sameCli = places.windows
+        ? siblingName.toLowerCase() == cliName.toLowerCase()
+        : siblingName == cliName;
+    if (sameCli || stageOrOld.hasMatch(siblingName)) {
+      continue;
+    }
+    final mark = File(p.join(sibling.path, ownerMark));
+    if (!mark.existsSync()) {
+      continue;
+    }
+    final String owner;
+    try {
+      owner = mark.readAsStringSync().trim();
+    } on FileSystemException {
+      continue;
+    }
+    if (!owner.startsWith('cli ')) {
+      continue;
+    }
+    if (File(p.join(sibling.path, 'lib', libraryName)).existsSync()) {
+      return owner.substring('cli '.length);
+    }
+  }
+  return null;
+}
+
+/// Why installing [bundles] on Windows would overwrite a differing native
+/// library in [CliPlaces.bindirLib] that is shared with another tool or was
+/// placed there by something else, or null when safe.
+String? _sharedLibraryConflict(
+  DartCli cli,
+  CliPlaces places,
+  List<String> bundles,
+) {
+  for (final bundle in bundles) {
+    final directory = Directory(p.join(bundle, 'lib'));
+    if (!directory.existsSync()) {
+      continue;
+    }
+    for (final file in directory.listSync().whereType<File>()) {
+      final name = p.basename(file.path);
+      final destPath = p.join(places.bindirLib, name);
+      final destType = FileSystemEntity.typeSync(destPath, followLinks: false);
+      if (destType == FileSystemEntityType.notFound) {
+        continue;
+      }
+      final dest = File(destPath);
+      if (destType == FileSystemEntityType.file && _same(file, dest)) {
+        continue;
+      }
+      final other = _otherInstalledCarries(places, cli.name, name);
+      final previous = File(p.join(places.lib, name));
+      final exclusiveOld =
+          other == null &&
+          destType == FileSystemEntityType.file &&
+          previous.existsSync() &&
+          _same(previous, dest);
+      if (exclusiveOld) {
+        continue;
+      }
+      if (other != null) {
+        return '$name in ${places.bindirLib} differs from $bundle and is '
+            'shared with $other — uninstall $other first or align their '
+            'dependencies';
+      }
+      return '$name in ${places.bindirLib} differs from $bundle and does not '
+          'belong to ${cli.name}; move it away first';
+    }
+  }
+  return null;
+}
+
 /// Removes [directory], and on Windows moves aside what is held in it and
-/// removes the rest.
+/// removes the rest, leaving [ownerMark] until nothing else remains.
 void _clear(Directory directory, String aside, {required bool windows}) {
   if (!directory.existsSync()) {
     return;
@@ -686,17 +795,41 @@ void _clear(Directory directory, String aside, {required bool windows}) {
     }
     // Something inside is held; take it file by file.
   }
-  for (final entry in directory.listSync()) {
+  for (final entry in directory.listSync(followLinks: false)) {
+    if (p.basename(entry.path) == ownerMark) {
+      continue;
+    }
     if (entry is Directory) {
       _clear(entry, aside, windows: windows);
     } else {
       _retire(entry.path, aside, windows);
     }
   }
-  try {
-    directory.deleteSync();
-  } on FileSystemException {
-    // Still holding what was moved aside; the next install's sweep.
+  final remaining = directory.listSync(followLinks: false);
+  if (remaining.length == 1 && p.basename(remaining.single.path) == ownerMark) {
+    final markFile = File(remaining.single.path);
+    final savedMark = markFile.readAsStringSync();
+    markFile.deleteSync();
+    try {
+      directory.deleteSync();
+    } on FileSystemException {
+      if (directory.existsSync()) {
+        try {
+          markFile.writeAsStringSync(savedMark);
+        } on FileSystemException {
+          // Best-effort restore of ownerMark when directory deletion fails.
+        }
+      }
+      rethrow;
+    }
+    return;
+  }
+  if (directory.listSync(followLinks: false).isEmpty) {
+    try {
+      directory.deleteSync();
+    } on FileSystemException {
+      // Still holding what was moved aside; the next install's sweep.
+    }
   }
 }
 
@@ -734,7 +867,7 @@ void _sweep(String path) {
     return;
   }
   final aside = RegExp('^${RegExp.escape(p.basename(path))}\\.old-[0-9]+\$');
-  for (final old in directory.listSync()) {
+  for (final old in directory.listSync(followLinks: false)) {
     if (aside.hasMatch(p.basename(old.path))) {
       try {
         old.deleteSync(recursive: true);
@@ -753,6 +886,7 @@ void _copyInto(
   String to,
   String aside, {
   required bool windows,
+  bool skipIdentical = false,
 }) {
   final source = Directory(from);
   if (!source.existsSync()) {
@@ -760,6 +894,12 @@ void _copyInto(
   }
   for (final file in source.listSync().whereType<File>()) {
     final target = p.join(to, p.basename(file.path));
+    if (skipIdentical &&
+        FileSystemEntity.typeSync(target, followLinks: false) ==
+            FileSystemEntityType.file &&
+        _same(file, File(target))) {
+      continue;
+    }
     _retire(target, aside, windows);
     file.copySync(target);
   }
