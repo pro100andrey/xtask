@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -202,6 +203,8 @@ See #issue-12 for details.
               argv.first,
               argv.skip(1).toList(),
               workingDirectory: p.join(root.path, workingDirectory ?? '.'),
+              stdoutEncoding: utf8,
+              stderrEncoding: utf8,
             );
             return (
               exitCode: result.exitCode,
@@ -438,6 +441,8 @@ See #issue-12 for details.
                   argv.first,
                   argv.skip(1).toList(),
                   workingDirectory: p.join(root.path, workingDirectory ?? '.'),
+                  stdoutEncoding: utf8,
+                  stderrEncoding: utf8,
                 );
                 return (
                   exitCode: result.exitCode,
@@ -557,6 +562,8 @@ See #issue-12 for details.
                         workingDirectory: workingDirectory == null
                             ? root.path
                             : p.join(root.path, workingDirectory),
+                        stdoutEncoding: utf8,
+                        stderrEncoding: utf8,
                       );
                       return (
                         exitCode: r.exitCode,
