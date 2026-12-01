@@ -1,0 +1,36 @@
+/// Internal UTF-8 BOM and repository-relative POSIX path helpers.
+library;
+
+import 'package:path/path.dart' as p;
+
+/// Strips a leading UTF-8 byte order mark from [text], if present.
+String stripBom(String text) =>
+    text.startsWith('\uFEFF') ? text.substring(1) : text;
+
+/// Validates and normalizes [raw] as a relative POSIX path inside a root.
+///
+/// Rejects empty strings, backslashes, drive prefixes (`C:...`), POSIX/Windows
+/// absolute paths, and any `..` segment **before** normalization so `lib/..`
+/// does not collapse into `.`. Returns `null` if invalid or if [allowDot] is
+/// false and the normalized path is `.`.
+String? normalizeRelativePosixPath(String raw, {bool allowDot = true}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty ||
+      trimmed.contains(r'\') ||
+      p.isAbsolute(trimmed) ||
+      p.windows.isAbsolute(trimmed) ||
+      RegExp('^[A-Za-z]:').hasMatch(trimmed)) {
+    return null;
+  }
+  final rawSegments = trimmed.split('/').where((segment) => segment.isNotEmpty);
+  if (rawSegments.contains('..')) {
+    return null;
+  }
+  final normalized = p.posix.normalize(trimmed);
+  if (normalized == '..' ||
+      normalized.startsWith('../') ||
+      (!allowDot && normalized == '.')) {
+    return null;
+  }
+  return normalized;
+}

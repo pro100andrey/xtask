@@ -103,25 +103,25 @@ String _fill(String template, Map<String, String> values) =>
 String _bash() {
   String arm(String option) {
     final value = _after(option);
-    final words = switch (value) {
-      _Value.shells => completionShells.join(' '),
-      _Value.jobs => 'auto',
-      _Value.files => '',
-      _ =>
-        r'$(_xtask_names '
-            "'${_kinds(value)}')",
-    };
-    final reply = switch (value) {
-      _Value.files => r'$(compgen -f -- "$cur")',
-      _Value.sets => '\$(compgen -S = -W "$words" -- "\$cur")',
-      _ => '\$(compgen -W "$words" -- "\$cur")',
+    if (value == _Value.sets) {
+      return [
+        '    ${_pattern(option)})',
+        // `compopt` is bash 4's, and macOS ships 3.2: there the `=` is
+        // followed by a space, which is all that is lost.
+        '      compopt -o nospace 2>/dev/null',
+        '      _xtask_complete_names set = ;;',
+      ].join('\n');
+    }
+    final shells = completionShells.join(' ');
+    final action = switch (value) {
+      _Value.shells => '_xtask_reply < <(compgen -W "$shells" -- "\$cur")',
+      _Value.jobs => r'_xtask_reply < <(compgen -W "auto" -- "$cur")',
+      _Value.files => r'_xtask_reply < <(compgen -f -- "$cur")',
+      _ => "_xtask_complete_names '${_kinds(value)}'",
     };
     return [
       '    ${_pattern(option)})',
-      // `compopt` is bash 4's, and macOS ships 3.2: there the `=` is
-      // followed by a space, which is all that is lost.
-      if (value == _Value.sets) '      compopt -o nospace 2>/dev/null',
-      '      COMPREPLY=($reply) ;;',
+      '      $action ;;',
     ].join('\n');
   }
 
@@ -138,6 +138,20 @@ _xtask_names() {
   xtask --names 2>/dev/null | awk -F '\t' -v kinds="$1" \
     'index(" " kinds " ", " " $1 " ") { print $2 }'
 }
+_xtask_reply() {
+  local item
+  COMPREPLY=()
+  while IFS= read -r item; do
+    COMPREPLY+=("$item")
+  done
+}
+_xtask_complete_names() {
+  local kinds=$1 suffix=${2-} item
+  COMPREPLY=()
+  while IFS= read -r item; do
+    [[ $item == "$cur"* ]] && COMPREPLY+=("$item$suffix")
+  done < <(_xtask_names "$kinds")
+}
 _xtask() {
   # The words as the line has them. COMP_WORDS splits at `:` and `=` as well,
   # so a task called `web:build` would be three of them.
@@ -153,7 +167,7 @@ _xtask() {
   for word in "${words[@]:1}"; do
     # After `--` the words are the task's own arguments.
     if [[ $word == -- ]]; then
-      COMPREPLY=($(compgen -f -- "$cur"))
+      _xtask_reply < <(compgen -f -- "$cur")
       return
     fi
   done
@@ -171,9 +185,9 @@ _xtask() {
 @ARMS@
     *)
       if [[ $cur == -* ]]; then
-        COMPREPLY=($(compgen -W "@OPTIONS@" -- "$cur"))
+        _xtask_reply < <(compgen -W "@OPTIONS@" -- "$cur")
       else
-        COMPREPLY=($(compgen -W "$(_xtask_names 'gate task')" -- "$cur"))
+        _xtask_complete_names 'gate task'
       fi
       ;;
   esac
@@ -185,7 +199,10 @@ _xtask() {
     COMPREPLY=("${COMPREPLY[@]#"$colon"}")
   fi
   if [[ -n $kept ]]; then
-    COMPREPLY=("${COMPREPLY[@]/#/$kept}")
+    local i
+    for ((i = 0; i < ${#COMPREPLY[@]}; i++)); do
+      COMPREPLY[i]="$kept${COMPREPLY[i]}"
+    done
   fi
 }
 complete -F _xtask xtask
@@ -252,23 +269,27 @@ compdef _xtask xtask
 ''';
 
 String _fish() {
+  const beforeSeparator = "-n 'not __xtask_after_separator'";
   String line(String option) {
     final name = option == '--jobs'
         ? '-s j -l jobs'
         : '-l ${option.substring(2)}';
     if (!_takingAValue.contains(option)) {
-      return 'complete -c xtask $name';
+      return 'complete -c xtask $beforeSeparator $name';
     }
     final value = _after(option);
     return switch (value) {
       _Value.shells =>
-        "complete -c xtask $name -x -a '${completionShells.join(' ')}'",
-      _Value.jobs => 'complete -c xtask $name -x -a auto',
-      _Value.files => 'complete -c xtask $name -r -F',
+        'complete -c xtask $beforeSeparator $name -x -a '
+            "'${completionShells.join(' ')}'",
+      _Value.jobs => 'complete -c xtask $beforeSeparator $name -x -a auto',
+      _Value.files => 'complete -c xtask $beforeSeparator $name -r -F',
       _Value.sets =>
-        'complete -c xtask $name -x -a '
+        'complete -c xtask $beforeSeparator $name -x -a '
             r"""'(__xtask_names set | string replace -r -- "\t" "=\t")'""",
-      _ => "complete -c xtask $name -x -a '(__xtask_names ${_kinds(value)})'",
+      _ =>
+        'complete -c xtask $beforeSeparator $name -x -a '
+            "'(__xtask_names ${_kinds(value)})'",
     };
   }
 

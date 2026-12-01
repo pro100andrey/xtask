@@ -160,15 +160,33 @@ final class Interruption {
   final _completer = Completer<void>.sync();
 
   ({int number, String name})? _signal;
+  var _interactiveDepth = 0;
 
   /// The signal received, or null while there has been none.
   ({int number, String name})? get signal => _signal;
+
+  /// Whether an `interactive: true` task currently owns the terminal.
+  bool get isInteractive => _interactiveDepth > 0;
+
+  /// Marks an interactive child process as active so `SIGINT` is left for the
+  /// child rather than stopping the engine.
+  void enterInteractive() => _interactiveDepth++;
+
+  /// Balances a prior [enterInteractive] call once the child exits.
+  void leaveInteractive() {
+    if (_interactiveDepth > 0) {
+      _interactiveDepth--;
+    }
+  }
 
   /// Completes when a signal is received.
   Future<void> get reached => _completer.future;
 
   /// Records signal [number], called [name] — `SIGINT`. Only the first counts.
   void receive(int number, String name) {
+    if (_interactiveDepth > 0 && name == 'SIGINT') {
+      return;
+    }
     if (_signal != null) {
       return;
     }

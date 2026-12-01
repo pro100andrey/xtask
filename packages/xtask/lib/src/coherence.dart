@@ -46,6 +46,7 @@ List<String> _argv(Task task) => switch (task.body) {
 List<XtaskFormatException> incoherences(
   Task task, {
   SourceSpan? Function(String key)? keySpan,
+  Iterable<String> fileEnvKeys = const [],
 }) => [
   ..._allMarker(task),
   ..._eachMarker(task),
@@ -54,8 +55,46 @@ List<XtaskFormatException> incoherences(
   ..._setTwice(task, keySpan),
   ..._requiredAndUnset(task, keySpan),
   ..._spelledTwice(task, keySpan),
+  ..._caseVsFileEnv(task, keySpan, fileEnvKeys),
   ..._bodyCannotHonourIt(task, keySpan),
 ];
+
+/// A variable a task's `env:`, `env-paths:`, `env-required:`, or `env-unset:`
+/// spells in a different case from top-level `env:`.
+///
+/// On POSIX two differently-cased spellings remain distinct variables, whereas
+/// Windows reads both as one — so letting both pass validation produces a file
+/// that behaves differently per OS.
+Iterable<XtaskFormatException> _caseVsFileEnv(
+  Task task,
+  SourceSpan? Function(String key)? keySpan,
+  Iterable<String> fileEnvKeys,
+) sync* {
+  if (fileEnvKeys.isEmpty) {
+    return;
+  }
+  final topByUpper = {for (final name in fileEnvKeys) name.toUpperCase(): name};
+  for (final (key, names) in [
+    ('env', task.env.keys),
+    ('env-paths', task.envPaths.keys),
+    ('env-required', task.envRequired),
+    ('env-unset', task.envUnset),
+  ]) {
+    for (final name in names) {
+      final topKey = topByUpper[name.toUpperCase()];
+      if (topKey != null && topKey != name) {
+        yield XtaskFormatException(
+          'task `${task.name}` names `$name` in `$key:`, which differs only '
+          'in case from `$topKey` in top-level `env:`. Windows reads both as '
+          'one variable — spell them the same way (names are compared without '
+          'case, because Windows reads them that way)',
+          keySpan?.call(key) ?? task.span,
+        );
+        break;
+      }
+    }
+  }
+}
 
 /// A variable a task's `env:` sets and its `env-unset:` removes.
 ///
@@ -142,8 +181,9 @@ Iterable<XtaskFormatException> _requiredAndUnset(
   }
 }
 
-/// One variable spelled twice within one of `env:`, `env-paths:` or
-/// `env-unset:`, in two cases — or, in `env-unset:`, the same spelling twice.
+/// One variable spelled twice within one of `env:`, `env-paths:`,
+/// `env-required:` or `env-unset:`, in two cases — or, in `env-required:` or
+/// `env-unset:`, the same spelling twice.
 ///
 /// **Two keys to YAML, one variable to Windows.** The document has `Path`
 /// and `PATH` as two entries, so nothing before this refuses them; the body
@@ -158,6 +198,7 @@ Iterable<XtaskFormatException> _spelledTwice(
   for (final (key, names) in [
     ('env', task.env.keys),
     ('env-paths', task.envPaths.keys),
+    ('env-required', task.envRequired),
     ('env-unset', task.envUnset),
   ]) {
     final seen = <String, String>{};
@@ -178,11 +219,15 @@ Iterable<XtaskFormatException> _spelledTwice(
         yield XtaskFormatException(
           'task `${task.name}` names one variable twice in `$key:` — '
           '`$first` and `$name`, which Windows reads as one, '
-          '${key == 'env-unset' ? 'so one of them removes nothing the other '
-                    'does not, or was meant to be another variable' : 'so '
-                    'the body there would be handed both and read whichever '
-                    'the platform picks'}. Keep one (names are compared '
-          'without case, because Windows reads them that way)',
+          '${switch (key) {
+            'env-unset' => 'so one of them removes nothing the other '
+                'does not, or was meant to be another variable',
+            'env-required' => 'so one of them checks nothing the other '
+                'does not, or was meant to be another variable',
+            _ => 'so the body there would be handed both and read whichever '
+                'the platform picks',
+          }}. Keep one (names are compared without case, because Windows '
+          'reads them that way)',
           keySpan?.call(key) ?? task.span,
         );
         break;
@@ -218,6 +263,23 @@ Iterable<XtaskFormatException> _bodyCannotHonourIt(
         'task `$name` has a `timeout:` and no body to spend it, so there is '
         'nothing for the limit to be a limit on',
         at('timeout') ?? task.span,
+      );
+    }
+  }
+  if (task.interactive) {
+    if (task.body is DoBody) {
+      yield XtaskFormatException(
+        'task `$name` is `interactive:` and its body is a verb. Attaching '
+        'terminal stdio and letting a child handle Ctrl-C applies only to '
+        'external processes under `run:`',
+        at('interactive') ?? task.span,
+      );
+    }
+    if (task.body == null) {
+      yield XtaskFormatException(
+        'task `$name` is `interactive:` and has no body to hand the terminal '
+        'to',
+        at('interactive') ?? task.span,
       );
     }
   }

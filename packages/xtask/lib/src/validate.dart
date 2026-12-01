@@ -62,20 +62,32 @@ ValidationReport validateFile(
   // is not asked, which is what the parameter has always meant.
   final root = sets?.root;
 
-  // Whether `entry:` names a file there is, in a package: what the hand-over
-  // needs to start it, asked here so that a misspelled path is a finding
-  // rather than an installed `xtask` that quietly runs without the verbs.
+  // Whether `entry:` names a file there is, inside the repository, in a
+  // package: what the hand-over needs to start it, asked here so that a
+  // misspelled path or symlink escape is a finding rather than an installed
+  // `xtask` that refuses or runs without the verbs.
   if ((file.entry, root) case (final entry?, final root?)) {
     final path = p.joinAll([root, ...p.posix.split(entry)]);
     final problem = !File(path).existsSync()
         ? '`entry: $entry` names no file. The installed `xtask` hands a run '
               'to it, and without it runs without the verbs it registers'
+        : !staysUnder(root, path)
+        ? entryLeavesRoot(entry)
         : packageOf(path, root: root) == null
         ? '`entry: $entry` is in no package: there is no `pubspec.yaml` at or '
               'above it inside the root, so nothing resolves what it imports'
         : null;
     if (problem != null) {
       problems.add(XtaskFormatException(problem, file.entrySpan));
+    }
+  } else if (root != null) {
+    final defaultPath = p.join(root, 'bin', 'xtask.dart');
+    if (File(defaultPath).existsSync() && !staysUnder(root, defaultPath)) {
+      problems.add(
+        XtaskFormatException(
+          entryLeavesRoot('bin/xtask.dart', explicit: false),
+        ),
+      );
     }
   }
 
@@ -490,17 +502,21 @@ void _checkProducers(XtaskFile file, List<XtaskFormatException> problems) {
       continue;
     }
     for (final task in file.tasks.values) {
-      if (task.each != name && task.all != name) {
+      final readsMembers = task.each == name || task.all == name;
+      final checksUnchanged = task.unchanged == name;
+      if (!readsMembers && !checksUnchanged) {
         continue;
       }
       if (task.name == producer) {
-        problems.add(
-          XtaskFormatException(
-            'task `${task.name}` reads set `$name` and is the task that '
-            'produces it. A task cannot be given what it has not made yet',
-            task.span,
-          ),
-        );
+        if (readsMembers) {
+          problems.add(
+            XtaskFormatException(
+              'task `${task.name}` reads set `$name` and is the task that '
+              'produces it. A task cannot be given what it has not made yet',
+              task.span,
+            ),
+          );
+        }
         continue;
       }
       final List<String> plan;
@@ -510,16 +526,21 @@ void _checkProducers(XtaskFile file, List<XtaskFormatException> problems) {
         // A cycle or a dangling name, which `_checkGraph` has reported.
         continue;
       }
-      if (plan.indexOf(producer) < plan.indexOf(task.name) &&
-          plan.contains(producer)) {
+      final producerAt = plan.indexOf(producer);
+      if (producerAt >= 0 && producerAt < plan.indexOf(task.name)) {
         continue;
       }
       problems.add(
         XtaskFormatException(
-          'task `${task.name}` reads set `$name`, which task `$producer` '
-          'produces, and nothing makes `$producer` run first. Name it in '
-          '`needs:`, so that the order holds under `-j` as it does in the '
-          'file',
+          readsMembers
+              ? 'task `${task.name}` reads set `$name`, which task `$producer` '
+                    'produces, and nothing makes `$producer` run first. Name '
+                    'it in `needs:`, so that the order holds under `-j` as it '
+                    'does in the file'
+              : 'task `${task.name}` checks set `$name` with `unchanged:`, '
+                    'which task `$producer` produces, and nothing makes '
+                    '`$producer` run first. Name it in `needs:`, so that the '
+                    'order holds under `-j` as it does in the file',
           task.span,
         ),
       );
@@ -615,11 +636,22 @@ void _checkExclusive(XtaskFile file, List<XtaskFormatException> problems) {
 /// delete `alone:` would believe the one left behind still made it. A task
 /// with no body has nothing of its own to run alone.
 void _checkAlone(Task task, List<XtaskFormatException> problems) {
-  if (!task.alone) {
+  if (!task.runsAlone) {
     return;
   }
+  if (task.interactive && task.alone) {
+    problems.add(
+      XtaskFormatException(
+        'task `${task.name}` sets both `interactive:` and `alone:` — '
+        '`interactive:` already runs alone, so `alone:` is redundant. Drop '
+        '`alone:`',
+        task.span,
+      ),
+    );
+  }
+  final label = task.interactive ? 'interactive:' : 'alone:';
   final idle = <String>[];
-  if (task.body == null) {
+  if (task.body == null && !task.interactive) {
     idle.add(
       'has no body, so there is nothing of its own to run with nothing beside '
       'it. Drop `alone:`',
@@ -646,7 +678,7 @@ void _checkAlone(Task task, List<XtaskFormatException> problems) {
   for (final reason in idle) {
     problems.add(
       XtaskFormatException(
-        'task `${task.name}` is `alone:` and $reason',
+        'task `${task.name}` is `$label` and $reason',
         task.span,
       ),
     );
@@ -662,6 +694,19 @@ void _checkSetsExpand(
   SetExpander sets,
   List<XtaskFormatException> problems,
 ) {
+  final cached =
+      <String, ({List<String>? members, XtaskFormatException? error})>{};
+  ({List<String>? members, XtaskFormatException? error}) expandCached(
+    String name,
+    NamedSet set,
+  ) => cached.putIfAbsent(name, () {
+    try {
+      return (members: sets.expand(name, set), error: null);
+    } on XtaskFormatException catch (problem) {
+      return (members: null, error: problem);
+    }
+  });
+
   // **The members are here, so the question a run asks about them is here.**
   // A file holding `-n.dart` with `include: ['*.dart']` and `args: [\$all]`
   // was called clean and then refused at exit 2 by `--dry-run` and by the run
@@ -674,44 +719,34 @@ void _checkSetsExpand(
     if (body is! RunBody || from is! GlobSet) {
       continue;
     }
-    final List<String> members;
-    try {
-      members = sets.expand(named!, from);
-    } on XtaskFormatException {
-      // Its own refusal is reported below; asking this of a set that would
-      // not expand would answer about nothing.
-      continue;
-    }
-    final refusal = foundMemberReadAsOption(
-      task: task,
-      program: body.argv.first,
-      written: [...body.argv.skip(1), ...task.args],
-      members: members,
-      from: from,
-    );
-    if (refusal != null) {
-      problems.add(XtaskFormatException(refusal, task.span));
+    final expanded = expandCached(named!, from);
+    if (expanded.members case final members?) {
+      final refusal = foundMemberReadAsOption(
+        task: task,
+        program: body.argv.first,
+        written: [...body.argv.skip(1), ...task.args],
+        members: members,
+        from: from,
+      );
+      if (refusal != null) {
+        problems.add(XtaskFormatException(refusal, task.span));
+      }
     }
   }
 
   file.sets.forEach((name, set) {
-    try {
-      sets.expand(name, set);
-    } on EmptySetException catch (problem) {
+    final problem = expandCached(name, set).error;
+    if (problem == null) {
+      return;
+    }
+    if (problem is EmptySetException && problem.onlyYet) {
       // **Only the emptiness is passed over, and only where the set said its
       // members are made by the run.** Skipping the whole expansion took the
       // repository boundary and the pattern syntax with it: `include:
       // ['/etc/host*']` validated clean, and the fence it dropped is the one
       // whose reason is that a set is fed to verbs that delete.
-      //
-      // Read off the refusal rather than worked out from the set again: the
-      // rule is `sets.dart`'s, and a copy here is a copy that can disagree.
-      if (problem.onlyYet) {
-        return;
-      }
-      problems.add(problem);
-    } on XtaskFormatException catch (problem) {
-      problems.add(problem);
+      return;
     }
+    problems.add(problem);
   });
 }

@@ -17,6 +17,7 @@ Every key the file may hold. A name is a link to its section.
 | [`gates`](#gates) | top level | the gate sets the file has |
 | [`sets`](#sets) | top level | named lists of paths or values |
 | [`secret-env`](#secret-env) | top level | variables whose values are printed as `***` |
+| [`env` (top level)](#top-level-env) | top level | environment variables inherited by every task |
 | [`tasks`](#tasks) | top level | the tasks, in the order a gate set runs them |
 | [a list](#a-list-of-paths) | a set | members written out |
 | [`include`, `exclude`](#include-and-exclude) | a glob set | patterns the members are found by |
@@ -40,6 +41,7 @@ Every key the file may hold. A name is a link to its section.
 | [`serial`](#serial) | a task | its `each:` members must not overlap |
 | [`exclusive`](#exclusive) | a task | tokens it holds alone while it runs |
 | [`alone`](#alone) | a task | nothing else runs while it does |
+| [`interactive`](#interactive) | a task | live terminal stdio, runs alone, leaves Ctrl-C to the child |
 | [`interruptible`](#interruptible) | a task | a failure elsewhere may stop it where it stands |
 | [`platforms`](#platforms) | a task | the operating systems it is for |
 | [`timeout`](#timeout) | a task | seconds a `run:` body may take |
@@ -116,8 +118,9 @@ tasks:
 
 Refused when the file is read: an empty value, a path that leaves the root, a
 path written with `\`, and a file that does not end in `.dart`. Refused by
-`--validate`: a file that is not there, and one with no `pubspec.yaml` at or
-above it inside the root.
+`--validate`: a file that is not there, a symlink target leaving the root
+(on explicit `entry:` or default `bin/xtask.dart`), and a file with no
+`pubspec.yaml` at or above it inside the root.
 
 ### `gates`
 
@@ -203,6 +206,30 @@ a name with `=` in it. A secret's `env:` or `env-paths:` value made from
 GitHub Actions each value is also handed to `::add-mask::`. What a body prints
 itself is not filtered, and a value under four characters is not masked;
 [Secrets](internals-and-platforms.md#secrets) says why.
+
+### Top-level `env`
+
+Default environment variables inherited by every task in the file, applied
+over the ambient process environment and under each task's `env-unset:`,
+`env:`, and `env-paths:`.
+
+```yaml
+version: 1
+env:
+  CI_TIMEOUT: '120'
+
+tasks:
+  test:
+    desc: run tests with the shared default environment
+    run: [dart, test]
+```
+
+Variables declared here are visible to every task, satisfy `env-required:`,
+and are masked by [`secret-env:`](#secret-env) like any task's `env:`. Refused
+when the file is read: a non-string value, a name containing `=`, an empty or
+multiline name, two spellings differing only in case (`Path` and `PATH`, here
+or against a task's `env:`, `env-paths:`, `env-required:`, or `env-unset:`), or
+a `$all` / `$each` marker in a key name or value.
 
 ### `tasks`
 
@@ -346,9 +373,10 @@ resolved yet` with the reason under it. Everything else about the set is still
 checked, and a run still refuses it if it is empty when it is read.
 
 Refused when the file is read: an empty name. Refused by `--validate`: a
-producer that is not a task, a task that reads the set and is its producer, and
-a reader that does not reach the producer through `needs:`. A name rather than
-a flag, so that the edge can be checked: under `-j` nothing but the edge makes
+producer that is not a task, a task that reads (`each:`/`all:`) the set and is
+its producer, and a reader or `unchanged:` check (other than the producer
+itself) that does not reach the producer through `needs:`. A name rather than a
+flag, so that the edge can be checked: under `-j` nothing but the edge makes
 the producer run first.
 
 ### `values`
@@ -457,10 +485,11 @@ follows a link, and it refuses a path outside the repository with `2`. A verb's
 exit code is the run's answer, so a verb can answer from the
 [exit code table](#exit-codes) itself.
 
-Refused when the file is read: an empty name, and `timeout:` or
-`interruptible:` beside it, since nothing outside a Dart function can stop
-one. Refused by `--validate` and by the run: a verb nobody registered. Refused
-by every command, with `2`: a project verb registered as `remove`.
+Refused when the file is read: an empty name, and `timeout:`, `interruptible:`,
+or `interactive: true` beside it, since nothing outside a Dart function can stop
+one or hand it terminal stdio. Refused by `--validate` and by the run: a verb
+nobody registered. Refused by every command, with `2`: a project verb registered
+as `remove`.
 
 ### `args`
 
@@ -574,7 +603,7 @@ link, including one composed from a `values:` member.
 ### `env`
 
 Environment variables for this task's body only, on top of what the machine
-has.
+has and top-level [`env:`](#top-level-env).
 
 ```yaml
 version: 1
@@ -617,9 +646,11 @@ token is a sentence rather than a broken upload: ``task `web-e2e` requires the
 environment variable `CHROMEDRIVER`, which is not set``. The task answers `1`.
 The engine installs nothing; whatever provides the variable has to run first.
 
-Refused when the file is read: `$each` or `$all` in a name, and a name the same
-task's `env-unset:` removes, since the check would pass and the body would get
-nothing.
+Refused when the file is read: a value that is not a list, an empty or multiline
+name, a name with `=`, a duplicate name (or two spellings differing only in
+case), `$each` or `$all` in a name, and a name the same task's `env-unset:`
+removes, since the check would pass and the body would get nothing. A variable
+from top-level [`env:`](#top-level-env) satisfies this requirement.
 
 ### `env-unset`
 
@@ -772,8 +803,8 @@ For members that share one thing: six packages and one `~/.pub-cache`, or one
 git index, where `git add` fails outright rather than waiting.
 
 Refused when the file is read: anything but `true` or `false`. Refused by
-`--validate`: `serial:` without `each:`, and beside `alone:`. A run does not
-stop for either. Why `-j` and this are apart:
+`--validate`: `serial:` without `each:`, and beside `alone:` or `interactive:`.
+A run does not stop for either. Why `-j` and this are apart:
 [Reading a run](running.md#reading-a-run).
 
 ### `exclusive`
@@ -802,8 +833,8 @@ guarantee said and not kept.
 
 Refused when the file is read: an empty name, and a marker in a name. Refused
 by `--validate`: a token one task holds, with no `each:` and no other task
-asking for it, which keeps nothing apart; and a token beside `alone:`. A run
-does not stop for either.
+asking for it, which keeps nothing apart; and a token beside `alone:` or
+`interactive:`. A run does not stop for either.
 
 ### `alone`
 
@@ -825,8 +856,32 @@ members run one at a time.
 
 Refused when the file is read: anything but `true` or `false`. Refused by
 `--validate`: `alone:` on a task with no body, and beside `exclusive:`,
-`serial:` or `interruptible:`, each of which says something running alone
-already says. A run does not stop for these.
+`serial:`, `interruptible:`, or `interactive:`, each of which says something
+running alone already says. A run does not stop for these.
+
+### `interactive`
+
+Runs a `run:` task with live unbuffered terminal stdio (`stdin`, `stdout`, and
+`stderr` inherited), runs it alone like [`alone:`](#alone), and leaves Ctrl-C
+(`SIGINT`) to the child process while still stopping on `SIGTERM`.
+
+```yaml
+version: 1
+
+tasks:
+  serve:
+    desc: start an interactive dev session
+    interactive: true
+    run: [dart, run, bin/dev.dart]
+```
+
+Intended for prompts, REPLs, debuggers, and interactive watch loops. Under
+`-j` the run waits for running tasks, starts this task with live output, and
+starts nothing else until it ends; its own `each:` members run one at a time.
+
+Refused when the file is read: anything but `true` or `false`, or the key on
+a `do:` task or a composite with no body. Refused by `--validate`: beside
+`alone:`, `exclusive:`, `serial:`, or `interruptible:`.
 
 ### `interruptible`
 
@@ -856,7 +911,8 @@ failure at 0.4s under `-j` still waits for the tests to finish. The engine
 cannot tell a check from a build; the person who wrote the task can.
 
 Refused when the file is read: anything but `true` or `false`, and the key on a
-`do:` or on a task with no body. Refused by `--validate`: beside `alone:`.
+`do:` or on a task with no body. Refused by `--validate`: beside `alone:` or
+`interactive:`.
 
 ### `platforms`
 
@@ -1088,7 +1144,8 @@ Also written `-j4`, `--jobs 4` and `--jobs=4`. Each task's output is collected
 and printed whole when it ends, which is the cost. Refused with `2`: no number,
 a number under 1, anything that is not a number or `auto`, and `-j` beside a
 mode. What it costs and what the file can say back, with
-[`serial:`](#serial), [`exclusive:`](#exclusive), [`alone:`](#alone) and
+[`serial:`](#serial), [`exclusive:`](#exclusive), [`alone:`](#alone),
+[`interactive:`](#interactive) and
 [`interruptible:`](#interruptible), is in
 [Reading a run](running.md#reading-a-run).
 

@@ -23,6 +23,7 @@ import 'errors.dart';
 import 'gates.dart';
 import 'graph.dart';
 import 'model.dart';
+import 'readable.dart' show withoutByteOrderMark;
 import 'request.dart';
 
 /// Where a workflow lives, relative to the repository root.
@@ -722,10 +723,58 @@ _Reading _readStep(String command, {String? entry, String? from}) {
   }
   final words = command.split(RegExp(r'\s+'));
   final arguments = _argumentsToXtask(words, entry: entry, from: from);
-  if (arguments == null || words.any(_endsACommand)) {
+  if (arguments == null ||
+      words.any(_endsACommand) ||
+      _hasShellOperator(command)) {
     return const _Command();
   }
   return _readWords([for (final word in arguments) _unquoted(word)]);
+}
+
+/// Whether [command] contains unquoted shell chaining, pipeline, backgrounding,
+/// process substitution, or unescaped command substitution operators even when
+/// written without separating whitespace (e.g. `run.json||true`).
+bool _hasShellOperator(String command) {
+  var inSingle = false;
+  var inDouble = false;
+  for (var i = 0; i < command.length; i++) {
+    final c = command[i];
+    if (inSingle) {
+      if (c == "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (c == r'\' && i + 1 < command.length) {
+      i++;
+      continue;
+    }
+    if (c == '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inDouble && c == "'") {
+      inSingle = true;
+      continue;
+    }
+    if (c == '`') {
+      return true;
+    }
+    if (c == r'$' && i + 1 < command.length && command[i + 1] == '(') {
+      return true;
+    }
+    if (!inDouble) {
+      if (c == ';' || c == '|' || c == '&') {
+        return true;
+      }
+      if ((c == '<' || c == '>') &&
+          i + 1 < command.length &&
+          command[i + 1] == '(') {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /// Whether [word] is one a shell reads as "and then another command".
@@ -899,7 +948,7 @@ _Reading _readWords(List<String> arguments) {
 // ── reading the workflow ────────────────────────────────────────────────────
 
 Iterable<CiStep> _steps(File workflow, String name, String root) sync* {
-  final source = _source(workflow, name);
+  final source = withoutByteOrderMark(_source(workflow, name));
   final document = _document(source, name);
   if (document is! YamlMap || document['jobs'] is! YamlMap) {
     return;
@@ -974,7 +1023,7 @@ String? _anotherFile(String root, YamlNode? where) {
   if (where == null) {
     return null;
   }
-  final written = '${where.value}'.trim();
+  final written = '${where.value}'.trim().replaceAll(r'\', '/');
   if (written.isEmpty || written == '.' || written == './') {
     return null;
   }
@@ -984,8 +1033,14 @@ String? _anotherFile(String root, YamlNode? where) {
   if (leavesRoot(written)) {
     return null;
   }
-  final own = p.join(underRoot(root, written), xtaskFileName);
-  return File(own).existsSync() ? written : null;
+  var directory = underRoot(root, written);
+  while (p.isWithin(root, directory)) {
+    if (File(p.join(directory, xtaskFileName)).existsSync()) {
+      return written;
+    }
+    directory = p.dirname(directory);
+  }
+  return null;
 }
 
 /// [where] as a path from the root with `/`, where it is one written out
@@ -1049,7 +1104,7 @@ String _source(File workflow, String name) {
 
 YamlNode _document(String source, String name) {
   try {
-    return loadYamlNode(source);
+    return loadYamlNode(withoutByteOrderMark(source));
   } on YamlException catch (e) {
     throw XtaskFormatException('$name: ${e.message}');
   }

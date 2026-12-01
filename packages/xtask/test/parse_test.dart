@@ -1594,6 +1594,38 @@ tasks: {}
       expect(message, contains('env-required:'));
       expect(message, contains('no member for a marker to stand for'));
     });
+
+    test('invalid or duplicate `env-required:` names are refused', () {
+      for (final bad in ["''", "'  '", "'A=B'", r'"A\nB"', r'"A\rB"']) {
+        expect(
+          refusalOf(
+            () => parseXtaskFile(
+              'version: 1\ntasks:\n'
+              '  u: {desc: u, env-required: [$bad], run: [echo]}\n',
+            ),
+          ),
+          isNotEmpty,
+          reason: bad,
+        );
+      }
+      expect(
+        refusalOf(
+          () => parseXtaskFile(
+            'version: 1\ntasks:\n'
+            '  u: {desc: u, env-required: [PATH, PATH], run: [echo]}\n',
+          ),
+        ),
+        contains('lists `PATH` twice in `env-required:`'),
+      );
+      final caseDuplicate = refusalOf(
+        () => parseXtaskFile(
+          'version: 1\ntasks:\n'
+          '  u: {desc: u, env-required: [Path, PATH], run: [echo]}\n',
+        ),
+      );
+      expect(caseDuplicate, contains('names one variable twice'));
+      expect(caseDuplicate, contains('checks nothing the other does not'));
+    });
   });
 
   group('a boolean key is a boolean', () {
@@ -1766,6 +1798,137 @@ tasks: {}
         ),
       );
       expect(message, contains('`platforms:` of task `a` must be a list'));
+    });
+  });
+
+  group('top-level env:', () {
+    test('parses string environment defaults onto XtaskFile.env', () {
+      final file = parseXtaskFile(
+        'version: 1\n'
+        'env:\n'
+        '  TIMEOUT: "120"\n'
+        '  MODE: ci\n'
+        'tasks:\n'
+        '  a: {desc: x, run: [dart]}\n',
+      );
+      expect(file.env, {'TIMEOUT': '120', 'MODE': 'ci'});
+      expect(file.envSpan, isNotNull);
+    });
+
+    test(
+      'refuses non-string values, = in key, duplicate case, and markers',
+      () {
+        expect(
+          refusalOf(
+            () => parseXtaskFile(
+              'version: 1\nenv:\n  NUM: 1.10\n'
+              'tasks:\n  a: {desc: x, run: [dart]}\n',
+            ),
+          ),
+          contains('not a string'),
+        );
+        expect(
+          refusalOf(
+            () => parseXtaskFile(
+              'version: 1\nenv:\n  "A=B": x\n'
+              'tasks:\n  a: {desc: x, run: [dart]}\n',
+            ),
+          ),
+          contains('has an `=` in it'),
+        );
+        expect(
+          refusalOf(
+            () => parseXtaskFile(
+              'version: 1\nenv:\n  Path: a\n  PATH: b\n'
+              'tasks:\n  a: {desc: x, run: [dart]}\n',
+            ),
+          ),
+          contains('names one variable twice'),
+        );
+        for (final value in [r'$all', r'packages/$each']) {
+          expect(
+            refusalOf(
+              () => parseXtaskFile(
+                'version: 1\nenv:\n  BAD: "$value"\n'
+                'tasks:\n  a: {desc: x, run: [dart]}\n',
+              ),
+            ),
+            contains('no set or member at the top level'),
+          );
+        }
+        for (final key in [r'$all', r'$each', r'FOO_$all']) {
+          expect(
+            refusalOf(
+              () => parseXtaskFile(
+                'version: 1\nenv:\n  $key: x\n'
+                'tasks:\n  a: {desc: x, run: [dart]}\n',
+              ),
+            ),
+            contains('looked for as written'),
+          );
+        }
+        for (final taskEnv in [
+          'env: {Path: b}',
+          'env-paths: {Path: ./bin}',
+          'env-required: [Path]',
+          'env-unset: [Path]',
+        ]) {
+          expect(
+            refusalOf(
+              () => parseXtaskFile(
+                'version: 1\nenv:\n  PATH: /usr/bin\n'
+                'tasks:\n  a: {desc: x, $taskEnv, run: [dart]}\n',
+              ),
+            ),
+            contains('which differs only in case from'),
+            reason: taskEnv,
+          );
+        }
+      },
+    );
+  });
+
+  group('interactive:', () {
+    test('parses boolean flag on a run: task and derives runsAlone', () {
+      final file = parseXtaskFile(
+        'version: 1\ntasks:\n'
+        '  a: {desc: x, interactive: true, run: [dart]}\n'
+        '  b: {desc: y, run: [dart]}\n',
+      );
+      expect(file.tasks['a']!.interactive, isTrue);
+      expect(file.tasks['a']!.runsAlone, isTrue);
+      expect(file.tasks['b']!.interactive, isFalse);
+      expect(file.tasks['b']!.runsAlone, isFalse);
+    });
+
+    test('refuses non-boolean, do: body, and composite tasks', () {
+      expect(
+        refusalOf(
+          () => parseXtaskFile(
+            'version: 1\ntasks:\n'
+            '  a: {desc: x, interactive: "yes", run: [dart]}\n',
+          ),
+        ),
+        contains('write `true` or `false`'),
+      );
+      expect(
+        refusalOf(
+          () => parseXtaskFile(
+            'version: 1\ntasks:\n'
+            '  a: {desc: x, interactive: true, do: remove}\n',
+          ),
+        ),
+        contains('applies only to external processes under `run:`'),
+      );
+      expect(
+        refusalOf(
+          () => parseXtaskFile(
+            'version: 1\ntasks:\n'
+            '  a: {desc: x, interactive: true}\n',
+          ),
+        ),
+        contains('no body to hand the terminal to'),
+      );
     });
   });
 }

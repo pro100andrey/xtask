@@ -50,6 +50,15 @@ final class ExecutableResolver {
     isRunnable: Platform.isWindows ? _existsOnWindows : _executableOnPosix,
   );
 
+  /// A copy of this resolver reading `PATH` and `PATHEXT` from [environment].
+  ExecutableResolver withEnvironment(Map<String, String> environment) =>
+      ExecutableResolver(
+        environment: environment,
+        windows: windows,
+        os: os,
+        isRunnable: isRunnable,
+      );
+
   /// Where `PATH` and `PATHEXT` are read from.
   final Map<String, String> environment;
 
@@ -327,8 +336,43 @@ bool _existsOnWindows(String path) =>
 ///
 /// `%` among them: `%PATH%` in an argument reaches a batch file as whatever
 /// this machine's `PATH` is, expanded on the command line before the file
-/// sees it.
-const _cmdMetacharacters = {'&', '|', '<', '>', '^', '(', ')', '"', '%'};
+/// sees it. `\r` and `\n` end the command line in `cmd.exe`, letting a second
+/// line run as another command; `!` triggers delayed variable expansion in
+/// batch wrappers that enable `ENABLEDELAYEDEXPANSION`.
+const _cmdMetacharacters = {
+  '&',
+  '|',
+  '<',
+  '>',
+  '^',
+  '(',
+  ')',
+  '"',
+  '%',
+  '!',
+  '\r',
+  '\n',
+};
+
+/// Human-readable label for a rejected [character] in a batch-shim diagnostic,
+/// keeping control characters on a single line.
+String shellCharacterLabel(String character) => switch (character) {
+  '\r' => r'\r',
+  '\n' => r'\n',
+  _ => character,
+};
+
+/// Why `cmd.exe` would act on [character].
+String shellCharacterReason(String character) => switch (character) {
+  '%' => 'read as the start of a `%NAME%` the shell replaces with a variable',
+  '!' => 'read as delayed `!NAME!` variable expansion',
+  '\r' || '\n' => 'read as a command separator',
+  _ => 'read as a shell operator',
+};
+
+/// [argument] escaped for single-line diagnostics when it holds CR or LF.
+String sanitizeShellArgument(String argument) =>
+    argument.replaceAll('\r', r'\r').replaceAll('\n', r'\n');
 
 /// Refuses an argument the shell would reinterpret, when the shell is
 /// unavoidable — the batch-shim rule.
@@ -347,20 +391,32 @@ void refuseShellMetacharacters(
   String executable,
   List<String> arguments,
 ) {
+  if (shellMetacharacterIn([executable]) case (
+    :final argument,
+    :final character,
+  )) {
+    throw RunFailure(
+      ExitCode.invalidFile,
+      'task `$task` starts batch file `${sanitizeShellArgument(argument)}`, '
+      'whose path holds `${shellCharacterLabel(character)}` — Windows starts '
+      'one through `cmd.exe` whatever the caller asks for, and it would be '
+      '${shellCharacterReason(character)}. Put the real executable or a clean '
+      'path ahead of it on PATH, or make this task a verb',
+    );
+  }
   if (shellMetacharacterIn(arguments) case (
     :final argument,
     :final character,
   )) {
     throw RunFailure(
       ExitCode.invalidFile,
-      'task `$task` passes `$argument` to `$executable`, which is '
-      'a batch file. Windows starts one through the shell whatever the '
-      'caller asks for, so `$character` in that argument would be '
-      '${character == '%' ? 'read as the start of a `%NAME%` the shell '
-                'replaces with a variable' : 'read as a shell operator'} '
-      'rather than as text. Point the task at a real '
-      'executable, or make it a verb — a Dart function is where logic '
-      'belongs anyway',
+      'task `$task` passes `${sanitizeShellArgument(argument)}` to '
+      '`$executable`, which is a batch file. Windows starts one through the '
+      'shell whatever the caller asks for, so '
+      '`${shellCharacterLabel(character)}` in that argument would be '
+      '${shellCharacterReason(character)} rather than as text. Point the '
+      'task at a real executable, or make it a verb — a Dart function is '
+      'where logic belongs anyway',
     );
   }
 }

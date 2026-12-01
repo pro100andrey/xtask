@@ -239,10 +239,12 @@ no capturing one command's output to feed another. A task that needs a condition
 becomes a verb. The moment the file can ask "did that work?", it is a
 programming language with no debugger and no types.
 
-**R2 — no inheritance.** A task is read completely from its own keys. This costs
-repetition and buys the property that what is written is what happens — and it
-keeps the engine from growing precedence order and "where did this value come
-from" tooling.
+**R2 — minimal inheritance.** A task is read from its own keys rather than
+extending templates or inheriting flags, so what is written beside the task is
+what happens. The one deliberate exception is top-level
+[`env:`](doc/reference.md#top-level-env) for repository-wide environment
+defaults, which avoids repeating common tool variables across every task
+without introducing template hierarchies or per-task precedence chains.
 
 **R3 — a built-in primitive is total and argument-driven.** It takes paths or
 values and performs an effect; it never branches on the result of anything.

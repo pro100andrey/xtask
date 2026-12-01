@@ -43,27 +43,38 @@ Future<int> regen(VerbContext context) async {
   // context.run(...)  a program, started the way a `run:` body is —
   //                   PATH, PATHEXT, the batch rule, the exit codes.
   //                   `workingDirectory:` is a path from the repository
-  //                   root, and stays inside it; left out, it is the task's
+  //                   root (or an active `withScratchDir`), and stays inside
+  //                   it; left out, it is the task's.
+  //                   Optional `env:`, `unsetEnv:`, `includeParentEnvironment:`,
+  //                   `timeout:` (124 on overrun), and `stdin:`.
   // context.capture(...)
   //                   the same start, run to the end with its output kept:
   //                   `(exitCode:, stdout:, stderr:)`, each stream whole.
   //                   For a verb that has to read what a program said —
   //                   not `Process.run`, which loses everything above.
-  //                   `timeout:` stops one that outlives it, with 124
+  //                   Supports the same `env:`, `unsetEnv:`,
+  //                   `includeParentEnvironment:`, `timeout:`, and `stdin:`.
   // context.tee(...)
   //                   `capture`, with the output shown as it arrives,
   //                   the way `run` shows it — for a program the verb
   //                   waits minutes on and then reads
+  // context.withScratchDir((dir) async { ... })
+  //                   a temporary directory outside the root, cleaned up on
+  //                   exit and accepted as `workingDirectory:` while active
+  // context.isInterrupted / context.interrupted
+  //                   whether a Ctrl-C / SIGTERM was received (and a Future
+  //                   completing when it arrives) so long wait loops stop
   // context.which('code')
   //                   the file a start would find, or null — to decide
-  //                   before starting anything. Takes the same
-  //                   `workingDirectory:` `run` would be given
+  //                   before starting anything. Takes `workingDirectory:` and
+  //                   the same per-call env options `run` does
   // context.out      `log` as a StringSink, for a library that writes to
   //                  one; a last line without a newline is flushed for you
   // context.args     `args:` with `$all` expanded, then anything
   //                  the command line passed after `--`
-  // context.env      this machine's environment, without `env-unset:`,
-  //                  with `env:` and `env-paths:` winning a clash
+  // context.env      this machine's environment, with top-level `env:`,
+  //                  without `env-unset:`, with task `env:` and `env-paths:`
+  //                  winning a clash
   // context.root     the repository root, absolute — what a set's members
   //                  and `in:` are relative to
   // context.file('packages/a/x.dart'), context.directory(...)
@@ -164,10 +175,12 @@ What is not handed over, and what is refused:
   `SIGKILL` after a grace), and the run is refused with `130` or `143`, as it
   is for one between the `pub get`'s end and the run's start. The `pub get` gets a stdin that ends at once,
   so one that asks a question is answered with nothing rather than waited on.
-- Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), a
-  command line carrying a character `cmd.exe` would read (`&`, `|`, `%`, …) is
-  refused with `2` before anything runs. The SDK's `dart.exe` ahead of it on
-  `PATH` has no such limit.
+- An `entry:` (or default `bin/xtask.dart`) whose resolved symlink target leaves
+  the repository root is refused with `2`.
+- Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), either a
+  batch file path or a command line carrying a character `cmd.exe` would read
+  (`&`, `|`, `%`, …) is refused with `2` before anything runs. The SDK's
+  `dart.exe` ahead of it on `PATH` has no such limit.
 
 Each of those refusals writes the `--report` the command line asked for, as
 the engine's own refusals do, because the run that would have written it never
@@ -197,22 +210,29 @@ copy here; `xtask --dry-run aot` prints it.
 
 An entry point that has to ask the file something before it hands the run
 over, such as which tasks a gate set holds, need not start a second engine and
-pay that half second again. Two functions read it in-process, with the code
+pay that half second again. Four helpers read it in-process, with the code
 the command line answers from:
 
 ```dart
 final root = findRoot(Directory.current.path);   // the directory holding
                                                  // xtask.yaml, or null
 final members = gateMembers('check');            // what --gate-members prints
+final order = planMembers('check');              // resolved execution order
+final info = readTaskFile();                     // full read-only model view
 ```
 
 `gateMembers` looks for the file from `workingDirectory:` upwards (left out,
-from where the process runs) and answers the gate set's tasks in run order. It
-runs the same code as `--gate-members`, so where that command refuses, the
-function throws `XtaskFormatException` with the same message: no
-`xtask.yaml` here or above, one that cannot be read or does not parse, or a
-gate set the file does not declare. A declared gate set with no members is
-`[]`. Neither function runs a task or reads anything but the file.
+from where the process runs) and answers the gate set's tasks in run order.
+`planMembers` answers the resolved execution order for a task or declared gate
+set (including transitive `needs:` and `then:` continuations), and
+`readTaskFile` returns a read-only `TaskFileInfo` (holding gates, top-level
+`env`, set names, and per-task `TaskInfo` metadata). They run the same code as
+the CLI, so where the command refuses, the function throws
+`XtaskFormatException` with the same message: no `xtask.yaml` here or above,
+one that cannot be read or does not parse, an unknown gate/task name, or (for
+`planMembers`) a declared gate set with no tasks. For `gateMembers`, a
+declared gate set with no members answers `[]`. None of these functions run a
+task or read anything outside `xtask.yaml`.
 
 ## Testing a verb
 
@@ -233,6 +253,14 @@ final code = await regen(
 );
 expect(code, ExitCode.success);
 ```
+
+When a verb calls `run`, `which`, `capture`, or `tee` with `env`, `unsetEnv`,
+`includeParentEnvironment`, `timeout`, or `stdin`, or awaits `isInterrupted` /
+`interrupted`, pass `startWith`, `locateWith`, `collectWith`, `relayWith`,
+`isInterrupted`, and `interrupted` to `VerbContext` (`start` is optional when
+`startWith` is provided; an interrupted verb should return a non-zero exit code).
+Per-call `env` values passed from inside a verb are not added to startup-only
+`secret-env:` masking.
 
 `start` is how `context.run` starts a program, so a fake one records what the
 verb asked for. `locate` and `collect` stand behind `which` and `capture` the

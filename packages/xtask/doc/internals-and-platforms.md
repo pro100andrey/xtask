@@ -24,19 +24,27 @@ writes its summary and its last `--report` on the way out.
 A `do:` verb is the exception, as it is for `timeout:`: it is Dart, and
 nothing outside it can stop it. It is waited for. A program it started is
 stopped under it, and one it asks for after the signal is not started at all
-— `run` answers `130` without starting it, and so do `capture` and `tee` — so
-a verb that hands those codes back ends promptly. One that ignores them and
-goes on working delays the run's end by as long as it works.
+— `run` answers `130` without starting it, and so do `capture` and `tee` — and
+`context.isInterrupted` and `context.interrupted` tell it immediately, so a verb
+that honours them or hands those codes back ends promptly. One that ignores them
+and goes on working delays the run's end by as long as it works.
 
 What none of this reaches is a process's own children, for `timeout:`'s
 reason: the engine stops what it started, and a body that starts a server is
 the body's to stop. On Windows there is no `SIGTERM` to catch; Ctrl-C is
 handled the same way, and a process is ended at once rather than asked.
 
+For an `interactive: true` task (a REPL, debugger, or dev server watch loop),
+the engine leaves `SIGINT` (Ctrl-C) to the interactive child while it owns
+the terminal, while `SIGTERM` still stops both the child and the run.
+
 ### When the installed `xtask` handed the run over
 
 On Linux and macOS an interrupt the installed `xtask` receives is passed on
-to the run as a `SIGTERM`, and a `SIGTERM` as it is. On Windows nothing is
+to the run as a `SIGTERM`, and a `SIGTERM` as it is (when the handed-over plan
+contains an `interactive: true` task, the installed `xtask` leaves `SIGINT` to
+the foreground terminal group instead of converting it to `SIGTERM`, while
+still forwarding `SIGTERM`). On Windows nothing is
 passed on: `Process.kill` there does not deliver a signal, it ends the
 process, as the Dart SDK documents it — which would end the project's engine
 before it had stopped its run, printed its summary or written its report. A
@@ -96,8 +104,9 @@ secret-env: [SIGNING_KEY, PUB_TOKEN]
 
 Their values are printed as `***` in everything the engine itself writes.
 The values are the ones this run has: what the machine holds under the name,
-and what any task's `env:` or `env-paths:` sets it to — the latter as the
-absolute path the body is given. The key is at the top level and not on
+and what top-level `env:` or any task's `env:` or `env-paths:` sets it to — the
+latter as the absolute path the body is given (per-call `env:` overrides added
+inside a Dart verb are not tracked). The key is at the top level and not on
 a task, because the output is one stream: a token one task declared and
 another printed is printed all the same, and a list per task would hide it in
 the lines of the task that remembered to say so. A task's `env-unset:` keeps

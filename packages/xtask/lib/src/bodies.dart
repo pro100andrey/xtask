@@ -66,9 +66,10 @@ sealed class Resolved {
   /// nothing else. A variable removed here is one the body does not have.
   final Map<String, String> environment;
 
-  /// Only what the task's own `env:` and `env-paths:` add, with markers
-  /// already standing for what they name and each path already the absolute
-  /// one the body is given.
+  /// What top-level `env:`, the task's `env:`, and its `env-paths:` declare
+  /// (after applying any `env-unset:` from the task), with markers already
+  /// standing for what they name and each path already the absolute one the
+  /// body is given.
   ///
   /// **Computed once, because two things print it.** A report shows what the
   /// file declared rather than the hundred variables that are part of the
@@ -181,7 +182,25 @@ typedef _Shared = ({
   Map<String, String> environment,
 });
 
-/// [ambient] without [unset], with [declared] over it.
+/// Returns [name]'s value from [env], matching case-insensitively on Windows.
+String? _envValue(
+  Map<String, String> env,
+  String name, {
+  required bool windows,
+}) {
+  if (!windows) {
+    return env[name];
+  }
+  final target = name.toUpperCase();
+  for (final entry in env.entries) {
+    if (entry.key.toUpperCase() == target) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
+/// [base] without [unset], with [set] over it.
 ///
 /// **Names compared the way the host compares them.** Windows reads `Path`
 /// and `PATH` as one variable, so `env-unset: [PATH]` has to take away the
@@ -190,26 +209,49 @@ typedef _Shared = ({
 /// and two spellings of one variable would reach it as two, with which one it
 /// reads left to the platform. Off Windows they are two variables, and each
 /// is matched as written.
+Map<String, String> mergeEnvironment(
+  Map<String, String> base, {
+  required bool windows,
+  Iterable<String> unset = const [],
+  Map<String, String> set = const {},
+}) {
+  if (!windows) {
+    final gone = unset is Set<String> ? unset : unset.toSet();
+    return Map.unmodifiable({
+      for (final MapEntry(:key, :value) in base.entries)
+        if (!gone.contains(key)) key: value,
+      ...set,
+    });
+  }
+  final gone = {for (final name in unset) name.toUpperCase()};
+  final merged = <String, String>{};
+  final keyByUpper = <String, String>{};
+  void put(String key, String value) {
+    final upper = key.toUpperCase();
+    if (keyByUpper.remove(upper) case final previous?) {
+      merged.remove(previous);
+    }
+    keyByUpper[upper] = key;
+    merged[key] = value;
+  }
+
+  for (final MapEntry(:key, :value) in base.entries) {
+    if (!gone.contains(key.toUpperCase())) {
+      put(key, value);
+    }
+  }
+  for (final MapEntry(:key, :value) in set.entries) {
+    put(key, value);
+  }
+  return Map.unmodifiable(merged);
+}
+
 Map<String, String> _bodyEnvironment(
   Map<String, String> ambient, {
   required List<String> unset,
   required Map<String, String> declared,
   required bool windows,
-}) {
-  String folded(String name) => windows ? name.toUpperCase() : name;
-  final gone = {
-    for (final name in unset) folded(name),
-    // Only matters on Windows: elsewhere a declared key replaces the ambient
-    // one by being the same key.
-    if (windows)
-      for (final name in declared.keys) folded(name),
-  };
-  return Map.unmodifiable({
-    for (final MapEntry(:key, :value) in ambient.entries)
-      if (!gone.contains(folded(key))) key: value,
-    ...declared,
-  });
-}
+}) => mergeEnvironment(ambient, unset: unset, set: declared, windows: windows);
 
 /// What a task comes to on this machine.
 final class BodyResolver {
@@ -219,6 +261,7 @@ final class BodyResolver {
     this.sets = const {},
     this.verbs = const {},
     this.environment = const {},
+    this.fileEnvironment = const {},
     this.passedThrough,
     this.cacheSets = false,
     this.only = const {},
@@ -239,9 +282,14 @@ final class BodyResolver {
   /// What the project registered, plus the built-in verbs.
   final Map<String, Verb> verbs;
 
-  /// The ambient environment a task's `env:` is added to, and the one
-  /// `env-required` is checked against.
+  /// The ambient environment, before [fileEnvironment] and each task's
+  /// `env-unset:` / `env:` / `env-paths:` are applied. `env-required` is checked
+  /// against [environment] layered with [fileEnvironment].
   final Map<String, String> environment;
+
+  /// Top-level `env:` declared on the file, applied over [environment] and
+  /// under each task's `env-unset:` / `env:` / `env-paths:`.
+  final Map<String, String> fileEnvironment;
 
   /// What followed `--` on the command line, and the one task it is for.
   ///
@@ -307,8 +355,19 @@ final class BodyResolver {
     // browser test failed somewhere inside" into "task `web-e2e` requires
     // CHROMEDRIVER, which is not set" (one invocation per job). The engine
     // installs nothing.
+    final available = fileEnvironment.isEmpty
+        ? environment
+        : mergeEnvironment(
+            environment,
+            set: fileEnvironment,
+            windows: resolver.windows,
+          );
     for (final name in task.envRequired) {
-      final value = environment[name];
+      final value = _envValue(
+        available,
+        name,
+        windows: resolver.windows,
+      );
       if (value == null || value.isEmpty) {
         throw RunFailure(
           ExitCode.taskFailed,
@@ -364,7 +423,7 @@ final class BodyResolver {
     final passed = passedThrough;
     // A value goes where a value goes, and an environment value is one:
     // `env: {FLAVOR: $each}` would otherwise reach the child as literal text.
-    final declared = Map<String, String>.unmodifiable({
+    final taskDeclared = {
       for (final entry in task.env.entries)
         entry.key: member == null
             ? entry.value
@@ -378,7 +437,13 @@ final class BodyResolver {
           key,
           member == null ? value : withMember(value, member),
         ),
-    });
+    };
+    final declared = mergeEnvironment(
+      fileEnvironment,
+      unset: task.envUnset,
+      set: taskDeclared,
+      windows: resolver.windows,
+    );
     return (
       member: member,
       where: where,

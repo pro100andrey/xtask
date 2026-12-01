@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'env.dart';
+
 /// The line an install ends with about [installed], an absolute path, as the
 /// command [command] on [environment]'s `PATH`.
 ///
@@ -16,34 +18,50 @@ import 'package:path/path.dart' as p;
 /// On Windows a command is found by every extension `PATHEXT` names, in its
 /// order, in each directory: `demo.bat` in an earlier directory is what cmd
 /// and PowerShell start for `demo`, ahead of the `demo.exe` just installed.
-/// Without `PATHEXT` it is Windows' own default list.
+/// Without `PATHEXT` — or when it holds no extensions — it is Windows' own
+/// default list.
 String onPathLine(
   Map<String, String> environment, {
   required String command,
   required String installed,
   required bool windows,
 }) {
-  final names = windows
+  final parsedExts = windows
       ? [
-          for (final extension
-              in (_variable(environment, 'PATHEXT', windows: windows) ??
-                      '.COM;.EXE;.BAT;.CMD')
-                  .split(';'))
-            if (extension.isNotEmpty)
+          for (final raw
+              in (envValue(environment, 'PATHEXT', windows: true) ?? '').split(
+                ';',
+              ))
+            if (raw.trim() case final extension when extension.isNotEmpty)
               // Lower case because Windows does not tell them apart and this
               // is checked on other systems too, which do.
               '$command${extension.toLowerCase()}',
         ]
+      : const <String>[];
+  final names = windows
+      ? (parsedExts.isEmpty
+            ? [
+                for (final extension in const ['.com', '.exe', '.bat', '.cmd'])
+                  '$command$extension',
+              ]
+            : parsedExts)
       : [command];
-  final path = _variable(environment, 'PATH', windows: windows) ?? '';
+  final path = envValue(environment, 'PATH', windows: windows) ?? '';
   final directory = p.dirname(installed);
-  for (final entry in path.split(windows ? ';' : ':')) {
+  for (final rawEntry in path.split(windows ? ';' : ':')) {
+    var entry = rawEntry;
+    if (windows &&
+        entry.length >= 2 &&
+        entry.startsWith('"') &&
+        entry.endsWith('"')) {
+      entry = entry.substring(1, entry.length - 1);
+    }
     if (entry.isEmpty) {
       continue;
     }
     for (final name in names) {
       final found = p.join(entry, name);
-      if (FileSystemEntity.typeSync(found) != FileSystemEntityType.notFound) {
+      if (_isRunnable(found, windows: windows)) {
         return p.equals(found, installed)
             ? '✓ $found'
             : '⚠ `$command` on PATH is $found — not the build just '
@@ -55,23 +73,10 @@ String onPathLine(
       '$directory';
 }
 
-/// [name] in [environment], which on Windows is any spelling of it: the
-/// variables there are not case sensitive, and `Path` is the usual one.
-String? _variable(
-  Map<String, String> environment,
-  String name, {
-  required bool windows,
-}) {
-  if (environment[name] case final value?) {
-    return value;
+bool _isRunnable(String path, {required bool windows}) {
+  final stat = FileStat.statSync(path);
+  if (stat.type != FileSystemEntityType.file) {
+    return false;
   }
-  if (!windows) {
-    return null;
-  }
-  for (final MapEntry(:key, :value) in environment.entries) {
-    if (key.toUpperCase() == name) {
-      return value;
-    }
-  }
-  return null;
+  return windows || (stat.mode & 0x49) != 0;
 }

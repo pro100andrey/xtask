@@ -19,7 +19,15 @@ import 'src/style.dart';
 // Re-exported rather than restated. A second declaration of `Verb` or of what
 // a verb is handed would be two lists of the same thing, which is the defect
 // this package exists to remove.
-export 'src/context.dart' show Captured, LogSink, Verb, VerbContext;
+export 'src/context.dart'
+    show
+        CaptureProcess,
+        Captured,
+        LocateExecutable,
+        LogSink,
+        StartProcess,
+        Verb,
+        VerbContext;
 
 // **Reading the model, never running it.** A project's own entry point
 // sometimes has to ask the file a question before it hands the run over —
@@ -45,7 +53,14 @@ export 'src/errors.dart' show XtaskFormatException;
 export 'src/exit_codes.dart' show ExitCode, continuationNotice;
 
 // The read itself; see `XtaskFormatException` above for why.
-export 'src/reading.dart' show findRoot, gateMembers;
+export 'src/reading.dart'
+    show
+        TaskFileInfo,
+        TaskInfo,
+        findRoot,
+        gateMembers,
+        planMembers,
+        readTaskFile;
 
 /// Runs `xtask` with the verbs this project supplies, and answers with the
 /// process exit code — the exit code table in doc/reference.md says what each
@@ -53,8 +68,9 @@ export 'src/reading.dart' show findRoot, gateMembers;
 ///
 /// This is the whole of what RUNS. A project depends on `xtask`, writes
 /// `bin/xtask.dart` calling this, and `dart run :xtask <task>` reaches it by
-/// file name; beside it are only the types a verb needs and `findRoot` and
-/// `gateMembers`, which read the file and run nothing. **The answer is the
+/// file name; beside it are only the types a verb needs and `findRoot`,
+/// `gateMembers`, `planMembers`, and `readTaskFile`, which read the file and
+/// run nothing. **The answer is the
 /// process's exit code and has to be used as one** — a caller that discards
 /// it reports success whatever happened.
 ///
@@ -207,7 +223,8 @@ final class _Writer {
 
   final IOSink _sink;
   var _closed = false;
-  var _flushing = false;
+  var _dirty = false;
+  Future<void>? _pendingFlush;
 
   /// Lines written while a flush was in flight, in the order they were
   /// written.
@@ -232,16 +249,25 @@ final class _Writer {
   /// a deadline would only put the crash back. Where that future never
   /// settles there is no reader left, `done` latches [gone], and a held line
   /// had nowhere to go.
-  Future<void> flush() {
-    if (_closed || _flushing) {
-      return Future<void>.value();
+  Future<void> flush() async {
+    var flushedOnce = false;
+    while (!_closed) {
+      if (_pendingFlush case final pending?) {
+        await pending;
+        flushedOnce = true;
+        continue;
+      }
+      if (flushedOnce && !_dirty && _held.isEmpty) {
+        break;
+      }
+      _dirty = false;
+      flushedOnce = true;
+      await (_pendingFlush = _sink.flush().whenComplete(_letHeldOut));
     }
-    _flushing = true;
-    return _sink.flush().whenComplete(_letHeldOut);
   }
 
   void _letHeldOut() {
-    _flushing = false;
+    _pendingFlush = null;
     if (_held.isEmpty) {
       return;
     }
@@ -254,11 +280,12 @@ final class _Writer {
     if (_closed) {
       return;
     }
-    if (_flushing) {
+    if (_pendingFlush != null) {
       _held.add(line);
       return;
     }
     try {
+      _dirty = true;
       _sink.writeln(line);
     } on FileSystemException catch (error) {
       if (!isAClosedPipe(error)) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -866,5 +867,259 @@ void main() {
         throwsFormatException,
       );
     });
+  });
+
+  test('manifestField strips UTF-8 BOM and changelogNames skips fences', () {
+    expect(
+      manifestField('\uFEFFname: demo\nversion: 1.0.0\n', 'version'),
+      '1.0.0',
+    );
+    expect(
+      changelogNames('```yaml\n## 2.0.0\n```\n## 1.0.0\n', '2.0.0'),
+      isFalse,
+    );
+    expect(
+      changelogNames('```yaml\n## 2.0.0\n```\n## 1.0.0\n', '1.0.0'),
+      isTrue,
+    );
+  });
+
+  group('cooperative cancellation', () {
+    test('aborts wait loop immediately when interrupted', () async {
+      final stop = Completer<void>();
+      var isStopped = false;
+      var probes = 0;
+      final enteredPause = Completer<void>();
+
+      final interruptedContext = VerbContext(
+        args: const [],
+        env: env,
+        root: root.path,
+        workingDirectory: root.path,
+        log: said.add,
+        start: (argv, {workingDirectory}) async => ExitCode.success,
+        collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
+          ['git', 'status', ...] => (
+            exitCode: 0,
+            stdout: porcelain,
+            stderr: '',
+          ),
+          ['git', 'ls-files', ...] => (
+            exitCode: 0,
+            stdout: tracked.map((path) => '$path\u0000').join(),
+            stderr: '',
+          ),
+          ['dart', 'pub', 'publish', '--dry-run'] => (
+            exitCode: 0,
+            stdout: listing,
+            stderr: '',
+          ),
+          _ => throw StateError('unexpected capture $argv'),
+        },
+        isInterrupted: () => isStopped,
+        interrupted: stop.future,
+      );
+
+      final future = publishToPub(
+        interruptedContext,
+        const PubPackage(
+          'packages/demo',
+          waits: [Duration(seconds: 60), Duration(seconds: 60)],
+        ),
+        probe: (_, _) async {
+          probes++;
+          return const {};
+        },
+        pause: (delay) async {
+          if (delay > Duration.zero) {
+            if (!enteredPause.isCompleted) {
+              enteredPause.complete();
+            }
+            await Completer<void>().future;
+          }
+        },
+      );
+
+      await enteredPause.future;
+      isStopped = true;
+      stop.complete();
+
+      expect(await future, ExitCode.taskFailed);
+      expect(probes, 1, reason: 'only the pre-publish check runs before wait');
+      expect(said.join('\n'), isNot(contains('not undone')));
+    });
+
+    test('skips post-failure registry probe once interrupted', () async {
+      var probes = 0;
+      var startCalled = false;
+      var isStopped = false;
+      final stop = Completer<void>();
+      final interruptedContext = VerbContext(
+        args: const [],
+        env: env,
+        root: root.path,
+        workingDirectory: root.path,
+        log: said.add,
+        start: (argv, {workingDirectory}) async {
+          startCalled = true;
+          isStopped = true;
+          stop.complete();
+          return 130;
+        },
+        collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
+          ['git', 'status', ...] => (
+            exitCode: 0,
+            stdout: porcelain,
+            stderr: '',
+          ),
+          ['git', 'ls-files', ...] => (
+            exitCode: 0,
+            stdout: tracked.map((path) => '$path\u0000').join(),
+            stderr: '',
+          ),
+          ['dart', 'pub', 'publish', '--dry-run'] => (
+            exitCode: 0,
+            stdout: listing,
+            stderr: '',
+          ),
+          _ => throw StateError('unexpected capture $argv'),
+        },
+        isInterrupted: () => isStopped,
+        interrupted: stop.future,
+      );
+
+      final code = await publishToPub(
+        interruptedContext,
+        _package,
+        probe: (_, _) async {
+          probes++;
+          return const {};
+        },
+      );
+      expect(startCalled, isTrue);
+      expect(code, ExitCode.taskFailed);
+      expect(probes, 1, reason: 'post-failure HTTP probe is skipped');
+    });
+
+    test('default wait Timer cancels cleanly on interruption', () async {
+      final stop = Completer<void>();
+      final enteredWait = Completer<void>();
+      var isStopped = false;
+      var probes = 0;
+
+      final interruptedContext = VerbContext(
+        args: const [],
+        env: env,
+        root: root.path,
+        workingDirectory: root.path,
+        log: (line) {
+          said.add(line);
+          if (line.contains('waiting until') && !enteredWait.isCompleted) {
+            enteredWait.complete();
+          }
+        },
+        start: (argv, {workingDirectory}) async => ExitCode.success,
+        collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
+          ['git', 'status', ...] => (
+            exitCode: 0,
+            stdout: porcelain,
+            stderr: '',
+          ),
+          ['git', 'ls-files', ...] => (
+            exitCode: 0,
+            stdout: tracked.map((path) => '$path\u0000').join(),
+            stderr: '',
+          ),
+          ['dart', 'pub', 'publish', '--dry-run'] => (
+            exitCode: 0,
+            stdout: listing,
+            stderr: '',
+          ),
+          _ => throw StateError('unexpected capture $argv'),
+        },
+        isInterrupted: () => isStopped,
+        interrupted: stop.future,
+      );
+
+      final stopwatch = Stopwatch()..start();
+      final future = publishToPub(
+        interruptedContext,
+        const PubPackage(
+          'packages/demo',
+          waits: [Duration(seconds: 60)],
+        ),
+        probe: (_, _) async {
+          probes++;
+          return const {};
+        },
+      );
+
+      await enteredWait.future;
+      isStopped = true;
+      stop.complete();
+
+      expect(await future, ExitCode.taskFailed);
+      stopwatch.stop();
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(probes, 1);
+      expect(said.join('\n'), contains('waiting until'));
+    });
+
+    test(
+      'aborts after dart pub publish returns 0 if interrupted during upload',
+      () async {
+        final stop = Completer<void>();
+        var isStopped = false;
+        var probes = 0;
+
+        final interruptedContext = VerbContext(
+          args: const [],
+          env: env,
+          root: root.path,
+          workingDirectory: root.path,
+          log: said.add,
+          start: (argv, {workingDirectory}) async {
+            isStopped = true;
+            stop.complete();
+            return ExitCode.success;
+          },
+          collect: (argv, {workingDirectory, timeout}) async => switch (argv) {
+            ['git', 'status', ...] => (
+              exitCode: 0,
+              stdout: porcelain,
+              stderr: '',
+            ),
+            ['git', 'ls-files', ...] => (
+              exitCode: 0,
+              stdout: tracked.map((path) => '$path\u0000').join(),
+              stderr: '',
+            ),
+            ['dart', 'pub', 'publish', '--dry-run'] => (
+              exitCode: 0,
+              stdout: listing,
+              stderr: '',
+            ),
+            _ => throw StateError('unexpected capture $argv'),
+          },
+          isInterrupted: () => isStopped,
+          interrupted: stop.future,
+        );
+
+        final code = await publishToPub(
+          interruptedContext,
+          const PubPackage(
+            'packages/demo',
+            waits: [Duration.zero],
+          ),
+          probe: (_, _) async {
+            probes++;
+            return const {};
+          },
+          pause: (_) async {},
+        );
+        expect(code, ExitCode.taskFailed);
+        expect(probes, 1, reason: 'does not wait or re-probe once interrupted');
+      },
+    );
   });
 }

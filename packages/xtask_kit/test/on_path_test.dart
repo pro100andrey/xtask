@@ -18,13 +18,21 @@ void main() {
     theirs.deleteSync(recursive: true);
   });
 
+  void makeCommand(Directory dir, String name) {
+    final file = File(p.join(dir.path, name))..createSync();
+    if (!Platform.isWindows) {
+      Process.runSync('chmod', ['+x', file.path]);
+    }
+  }
+
   String line(List<Directory> path) {
     final windows = Platform.isWindows;
-    File(p.join(mine.path, windows ? 'demo.exe' : 'demo')).createSync();
+    final name = windows ? 'demo.exe' : 'demo';
+    makeCommand(mine, name);
     return onPathLine(
       {'PATH': path.map((d) => d.path).join(windows ? ';' : ':')},
       command: 'demo',
-      installed: p.join(mine.path, windows ? 'demo.exe' : 'demo'),
+      installed: p.join(mine.path, name),
       windows: windows,
     );
   }
@@ -34,12 +42,50 @@ void main() {
   });
 
   test('another command of the name, found before it', () {
-    File(
-      p.join(theirs.path, Platform.isWindows ? 'demo.exe' : 'demo'),
-    ).createSync();
+    makeCommand(theirs, Platform.isWindows ? 'demo.exe' : 'demo');
     final said = line([theirs, mine]);
     expect(said, startsWith('⚠ `demo` on PATH is '));
     expect(said, endsWith(mine.path));
+  });
+
+  test('on POSIX, directories and non-executable files are skipped', () {
+    Directory(p.join(theirs.path, 'demo')).createSync();
+    File(p.join(theirs.path, 'demo-noexec')).createSync();
+    makeCommand(mine, 'demo');
+    expect(
+      onPathLine(
+        {'PATH': '${theirs.path}:${mine.path}'},
+        command: 'demo',
+        installed: p.join(mine.path, 'demo'),
+        windows: false,
+      ),
+      startsWith('✓ '),
+    );
+    expect(
+      onPathLine(
+        {'PATH': '${theirs.path}:${mine.path}'},
+        command: 'demo-noexec',
+        installed: p.join(mine.path, 'demo'),
+        windows: false,
+      ),
+      startsWith('⚠ installed, but `demo-noexec` is not on PATH'),
+    );
+  }, testOn: '!windows');
+
+  test('on Windows, empty PATHEXT falls back to default extensions', () {
+    makeCommand(mine, 'demo.exe');
+    for (final pathext in ['', '; ;']) {
+      expect(
+        onPathLine(
+          {'PATH': mine.path, 'PATHEXT': pathext},
+          command: 'demo',
+          installed: p.join(mine.path, 'demo.exe'),
+          windows: true,
+        ),
+        startsWith('✓ '),
+        reason: 'PATHEXT=$pathext',
+      );
+    }
   });
 
   test('nothing of the name at all', () {

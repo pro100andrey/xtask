@@ -998,5 +998,102 @@ void _judgeTable() {
       expect(it.problems.single, isA<RunsATaskNotAGate>());
       expect(it.gate, isNull);
     });
+
+    test('shell command substitutions are flagged as commands', () {
+      for (final cmd in [
+        r'xtask check --report $(evil)',
+        'xtask check --report `evil`',
+      ]) {
+        expect(
+          judge(step(cmd), declared, const {}).problems.single,
+          isA<RunsACommand>(),
+          reason: cmd,
+        );
+      }
+    });
+
+    test(
+      'unspaced shell operators are flagged, while quoted ones stay literal',
+      () {
+        for (final cmd in [
+          'xtask check||true',
+          'xtask check;true',
+          'xtask check|cat',
+          'xtask check&',
+          'xtask check&&echo hi',
+          'xtask check <(echo hi)',
+        ]) {
+          expect(
+            judge(step(cmd), declared, const {}).problems.single,
+            isA<RunsACommand>(),
+            reason: cmd,
+          );
+        }
+        expect(
+          judge(
+            step('xtask check --only "p=a||b;c"'),
+            declared,
+            const {},
+          ).problems,
+          [isA<RunsPartOfAGate>()],
+        );
+      },
+    );
+
+    test('BOM on line 0 does not break exemption or gate detection', () {
+      final repo = Directory.systemTemp.createTempSync('xtask_ci_bom_');
+      addTearDown(() => repo.deleteSync(recursive: true));
+      File(p.join(repo.path, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\ngates: [check]\ntasks:\n'
+        '  a: {desc: x, gate: [check], run: [dart]}\n',
+      );
+      File(p.join(repo.path, '.github', 'workflows', 'ci.yml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '\uFEFFjobs:\n'
+          '  build:\n'
+          '    steps:\n'
+          '      - run: xtask check\n',
+        );
+      final report = checkCi(
+        parseXtaskFile(
+          File(p.join(repo.path, 'xtask.yaml')).readAsStringSync(),
+        ),
+        root: repo.path,
+      );
+      expect(refusals(report), isEmpty);
+      expect(report.invocations.single.gate, 'check');
+    });
+
+    test('working-directory inside a nested xtask subtree counts as another '
+        'file', () {
+      final root = Directory.systemTemp.createTempSync('xtask_ci_nested_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      File(p.join(root.path, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\ngates: [check]\ntasks:\n'
+        '  a: {desc: x, gate: [check], run: [dart]}\n',
+      );
+      File(p.join(root.path, 'packages', 'nested', 'xtask.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('version: 1\ngates: [check]\n');
+      File(p.join(root.path, '.github', 'workflows', 'ci.yml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '\uFEFFjobs:\n'
+          '  nested:\n'
+          '    steps:\n'
+          '      - working-directory: packages/nested/sub\n'
+          '        run: xtask check\n',
+        );
+
+      final report = checkCi(
+        parseXtaskFile(
+          File(p.join(root.path, 'xtask.yaml')).readAsStringSync(),
+        ),
+        root: root.path,
+      );
+      expect(report.invocations, isEmpty);
+      expect(report.unrun, ['check']);
+    });
   });
 }

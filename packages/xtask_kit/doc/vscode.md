@@ -47,9 +47,9 @@ profile that does not exist rather than refusing — a mistyped name installs
 into a new, empty one and reports success. So the profile, `-- --profile
 <name>` or else `PROFILE` from the environment, is checked against the
 profiles VS Code keeps, and a name not among them is refused, with the list.
-Where that list cannot be read the name is used anyway, with a warning: not
-being able to look is no evidence of a typo. Without a name the install goes
-to the Default profile and says so.
+Where that list cannot be read (or `storage.json` is corrupt JSON) the name is
+used anyway, with a warning: not being able to look is no evidence of a typo.
+Without a name the install goes to the Default profile and says so.
 
 ## What each verb does
 
@@ -62,8 +62,8 @@ the version of the extension it holds, or `—`.
 
 Without `code` on `PATH` every verb answers `3` before anything else. An
 unknown profile, an argument other than `--profile <name>`, a `package.json`
-without `publisher`, `name` or `version`, and a VSIX not built yet are refused
-with `1`.
+without `publisher`, `name` or `version`, a VSIX not built yet, and any
+non-zero exit code from `code` during install or uninstall are refused with `1`.
 
 ## On Windows
 

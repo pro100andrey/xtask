@@ -39,6 +39,8 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
+    bool interactive = false,
   }) async {
     started.add(Started(executable, arguments, workingDirectory));
     return codes[p.basename(executable)] ?? ExitCode.success;
@@ -54,6 +56,7 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async {
     started.add(Started(executable, arguments, workingDirectory));
     return (
@@ -470,6 +473,8 @@ void main() {
         expect(asked(32), autoJobsCap);
         expect(asked(2), 2);
         expect(asked(autoJobsCap), autoJobsCap);
+        expect(asked(0), 1);
+        expect(asked(-1), 1);
       });
 
       test('and reading the host is the default, not the mechanism', () {
@@ -1443,7 +1448,8 @@ printf '%s\\n' "\${COMPREPLY[@]}"
             environment: {'LINE': line, 'BREAKS': breaks},
           );
           expect(result.exitCode, 0, reason: '${result.stderr}');
-          return '${result.stdout}'.trim().split('\n');
+          final trimmed = '${result.stdout}'.trim();
+          return trimmed.isEmpty ? const [] : trimmed.split('\n');
         }
 
         expect(await complete('xtask f'), ['format', 'fix']);
@@ -1471,13 +1477,35 @@ printf '%s\\n' "\${COMPREPLY[@]}"
           await complete('xtask --gate=ch', breaks: ' '),
           ['--gate=check'],
         );
-        // After `--`, the task's own arguments: files.
+        // After `--`, the task's own arguments: files, including spaces and
+        // clean empty answers on zero matches.
         File(p.join(root.path, 'fixture.txt')).writeAsStringSync('');
+        File(p.join(root.path, 'fixture with space.txt')).writeAsStringSync('');
         expect(
           await complete('xtask format -- ${p.join(root.path, 'fixt')}'),
-          [p.join(root.path, 'fixture.txt')],
+          unorderedEquals([
+            p.join(root.path, 'fixture.txt'),
+            p.join(root.path, 'fixture with space.txt'),
+          ]),
+        );
+        expect(
+          await complete('xtask format -- ${p.join(root.path, 'no_such_')}'),
+          isEmpty,
         );
       }, testOn: '!windows');
+
+      test('fish gates option completion behind not after `--`', () {
+        final fish = completionScript('fish');
+        final optionLines = fish
+            .split('\n')
+            .where(
+              (l) => l.startsWith('complete -c xtask') && l.contains('-l '),
+            );
+        expect(optionLines, isNotEmpty);
+        for (final line in optionLines) {
+          expect(line, contains('not __xtask_after_separator'), reason: line);
+        }
+      });
 
       test('the zsh and fish scripts are scripts their shells read', () async {
         for (final (shell, check) in [
@@ -1891,6 +1919,46 @@ tasks:
           expect(printed(), contains(mode), reason: '$mode is missing');
         }
       });
+    });
+
+    group('completion script', () {
+      test(
+        'bash completion does not evaluate command substitution in names',
+        testOn: '!windows',
+        () async {
+          final whichBash = await Process.run('which', ['bash']);
+          if (whichBash.exitCode != 0) {
+            markTestSkipped('bash not available');
+            return;
+          }
+          final binDir = Directory(p.join(root.path, 'bin'))..createSync();
+          final pwned = File(p.join(root.path, 'pwned'));
+          final fakeXtask = File(p.join(binDir.path, 'xtask'))
+            ..writeAsStringSync('''
+#!/bin/sh
+if [ "\$1" = "--names" ]; then
+  printf 'task\\t\$(touch %s)\\n' '${pwned.path}'
+  printf 'task\\tsafe\\n'
+fi
+''');
+          await Process.run('chmod', ['+x', fakeXtask.path]);
+          final script = completionScript('bash');
+          final bashCmd =
+              '$script\n'
+              'COMP_LINE="xtask s"\n'
+              'COMP_POINT=\${#COMP_LINE}\n'
+              '_xtask\n'
+              'printf "%s\\n" "\${COMPREPLY[@]}"\n';
+          final result = await Process.run(
+            'bash',
+            ['-c', bashCmd],
+            environment: {'PATH': '${binDir.path}:/usr/bin:/bin'},
+          );
+          expect(result.exitCode, 0, reason: '${result.stderr}');
+          expect(pwned.existsSync(), isFalse);
+          expect((result.stdout as String).trim(), 'safe');
+        },
+      );
     });
   });
 }

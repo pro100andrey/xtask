@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -58,6 +60,57 @@ void main() {
       expect(changelogEntry(changelog, '1.0.0'), isNull);
       expect(changelogEntry('- 1.2.0 in passing\n', '1.2.0'), isNull);
     });
+
+    test('ignores `#` lines inside fenced code blocks and `#tag` words', () {
+      const fenced = '''
+## 1.2.0
+
+```sh
+# a shell comment
+echo "# 1.1.0"
+```
+
+~~~yaml
+# another comment
+key: 1
+~~~
+
+See #issue-12 for details.
+
+## 1.1.0
+
+- Old.
+''';
+      expect(
+        changelogEntry(fenced, '1.2.0'),
+        contains('See #issue-12 for details.'),
+      );
+      expect(
+        changelogNames('```md\n## 2.0.0\n```\n\n## 1.2.0\n', '2.0.0'),
+        isFalse,
+      );
+      expect(changelogNames('###9.9.9\n', '9.9.9'), isFalse);
+
+      // CommonMark edge cases: BOM on line 0, 4-space indented code, unclosed
+      // fence at EOF, shorter/mismatched fence, closing hash sequence, and
+      // version boundaries (`_` vs `.`).
+      expect(changelogNames('\uFEFF# 1.2.0\n', '1.2.0'), isTrue);
+      expect(changelogEntry('\uFEFF## 1.2.0\n\n- Bom.\n', '1.2.0'), '- Bom.');
+      expect(changelogNames('    ## 2.0.0\n\n## 1.0.0\n', '2.0.0'), isFalse);
+      expect(changelogNames('```sh\n## 2.0.0\n', '2.0.0'), isFalse);
+      expect(
+        changelogNames('````\n```\n~~~\n## 2.0.0\n````\n', '2.0.0'),
+        isFalse,
+      );
+      expect(
+        changelogNames('```sh\n```not-closed\n## 2.0.0\n```\n', '2.0.0'),
+        isFalse,
+      );
+      expect(changelogNames('## 1.2.0 ###\n', '1.2.0'), isTrue);
+      expect(changelogNames('## Version 1.2.0.\n', '1.2.0'), isTrue);
+      expect(changelogNames('## 1.2.0_beta\n', '1.2.0'), isFalse);
+      expect(changelogNames('## 1.2.0###\n', '1.2.0'), isFalse);
+    });
   });
 
   group('against a real git', () {
@@ -68,6 +121,7 @@ void main() {
     late Directory remote;
     late List<String> said;
     late List<List<String>> gh;
+    late List<String?> ghNotes;
     late bool ghInstalled;
     late bool releaseThere;
 
@@ -109,22 +163,34 @@ void main() {
       return git(['rev-parse', 'HEAD']);
     }
 
-    VerbContext context({List<String> args = const [], int published = 0}) =>
-        VerbContext(
-          args: args,
-          env: const {},
-          root: root.path,
-          workingDirectory: root.path,
-          log: said.add,
-          locate: (name, {workingDirectory}) =>
-              name == 'gh' && ghInstalled ? '/usr/bin/gh' : null,
-          start: (argv, {workingDirectory}) async => published,
-          collect: (argv, {workingDirectory, timeout}) async {
+    VerbContext context({
+      List<String> args = const [],
+      int published = 0,
+    }) => VerbContext(
+      args: args,
+      env: const {},
+      root: root.path,
+      workingDirectory: root.path,
+      log: said.add,
+      locate: (name, {workingDirectory}) =>
+          name == 'gh' && ghInstalled ? '/usr/bin/gh' : null,
+      start: (argv, {workingDirectory}) async => published,
+      collectWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) async {
             if (argv case ['dart', 'pub', 'publish', '--dry-run']) {
               return (exitCode: 0, stdout: _listing, stderr: '');
             }
             if (argv.first == 'gh') {
               gh.add(argv);
+              ghNotes.add(stdin);
               final view =
                   argv.length > 1 && argv[1] == 'release' && argv[2] == 'view';
               if (view) {
@@ -137,6 +203,8 @@ void main() {
               argv.first,
               argv.skip(1).toList(),
               workingDirectory: p.join(root.path, workingDirectory ?? '.'),
+              stdoutEncoding: utf8,
+              stderrEncoding: utf8,
             );
             return (
               exitCode: result.exitCode,
@@ -144,7 +212,7 @@ void main() {
               stderr: result.stderr as String,
             );
           },
-        );
+    );
 
     /// The commit [tag] is at here, or null where there is none.
     String? here(String tag) {
@@ -173,6 +241,7 @@ void main() {
       remote = Directory.systemTemp.createTempSync('xtask_kit_remote_');
       said = [];
       gh = [];
+      ghNotes = [];
       ghInstalled = true;
       releaseThere = false;
       git(['init', '-q', '--bare'], directory: remote.path);
@@ -210,9 +279,10 @@ void main() {
         '--verify-tag',
         '--title',
         'demo 1.2.0',
-        '--notes',
-        '- In 1.2.0.',
+        '--notes-file',
+        '-',
       ]);
+      expect(ghNotes.last, '- In 1.2.0.');
     });
 
     test('run again, makes nothing that is there already', () async {
@@ -243,7 +313,8 @@ void main() {
         );
         expect(here('demo-v1.1.0'), first);
         expect(there('demo-v1.1.0'), first);
-        expect(gh.last.last, '- In 1.1.0.');
+        expect(gh.last.sublist(gh.last.length - 2), ['--notes-file', '-']);
+        expect(ghNotes.last, '- In 1.1.0.');
       },
     );
 
@@ -284,6 +355,109 @@ void main() {
       expect(await tagRelease(context(), 'packages/demo'), ExitCode.taskFailed);
       expect(here('demo-v1.2.0'), isNull);
     });
+
+    test(
+      'normalizes directory paths and rejects flag-like args or escapes',
+      () async {
+        final sha = commit('1.2.0');
+        expect(
+          await tagRelease(context(), 'packages/demo', commit: '--all'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(
+            context(),
+            'packages/demo',
+            remote: '--upload-pack=x',
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), '../escape'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), 'packages/demo', pattern: '-{{version}}'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await tagRelease(context(), r'.\packages\demo\'),
+          ExitCode.success,
+        );
+        expect(there('demo-v1.2.0'), sha);
+      },
+    );
+
+    test(
+      'passes --prerelease for prerelease versions, skips it for build '
+      'metadata, and supports --latest=false',
+      () async {
+        commit('1.2.0-dev.1');
+        expect(
+          await tagRelease(context(), 'packages/demo', latest: false),
+          ExitCode.success,
+        );
+        expect(gh.last, containsAllInOrder(['--prerelease', '--latest=false']));
+
+        commit('1.2.0+hotfix-1');
+        expect(
+          await tagRelease(context(), 'packages/demo'),
+          ExitCode.success,
+        );
+        expect(gh.last, isNot(contains('--prerelease')));
+      },
+    );
+
+    test(
+      'returns continuationFailed (4) when `gh release create` fails after '
+      'push',
+      () async {
+        final sha = commit('1.2.0');
+        final failingGhContext = VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: root.path,
+          log: said.add,
+          locate: (name, {workingDirectory}) =>
+              name == 'gh' ? '/usr/bin/gh' : null,
+          start: (argv, {workingDirectory}) async => 0,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv.first == 'gh') {
+                  return argv[2] == 'view'
+                      ? (exitCode: 1, stdout: '', stderr: '')
+                      : (exitCode: 1, stdout: '', stderr: 'HTTP 500');
+                }
+                final result = await Process.run(
+                  argv.first,
+                  argv.skip(1).toList(),
+                  workingDirectory: p.join(root.path, workingDirectory ?? '.'),
+                  stdoutEncoding: utf8,
+                  stderrEncoding: utf8,
+                );
+                return (
+                  exitCode: result.exitCode,
+                  stdout: result.stdout as String,
+                  stderr: result.stderr as String,
+                );
+              },
+        );
+        expect(
+          await tagRelease(failingGhContext, 'packages/demo'),
+          ExitCode.continuationFailed,
+        );
+        expect(there('demo-v1.2.0'), sha);
+      },
+    );
 
     group('a publish naming a tag', () {
       const package = PubPackage(
@@ -349,6 +523,176 @@ void main() {
         expect(code, ExitCode.continuationFailed, reason: said.join('\n'));
         expect(said.last, contains('make it with pubTagRelease'));
       });
+
+      test(
+        'skips tagging when interrupted mid-probe (served or throwing)',
+        () async {
+          commit('1.2.0');
+          for (final throwsOnProbe in [false, true]) {
+            said.clear();
+            gh.clear();
+            var isStopped = false;
+            final stop = Completer<void>();
+            final ctx = VerbContext(
+              args: const [],
+              env: const {},
+              root: root.path,
+              workingDirectory: root.path,
+              log: said.add,
+              locate: (name, {workingDirectory}) =>
+                  name == 'gh' ? '/usr/bin/gh' : null,
+              start: (argv, {workingDirectory}) async => ExitCode.success,
+              collectWith:
+                  (
+                    argv, {
+                    workingDirectory,
+                    env,
+                    unsetEnv,
+                    includeParentEnvironment = true,
+                    timeout,
+                    stdin,
+                  }) async {
+                    if (argv[0] == 'git' && argv[1] == 'status') {
+                      return (exitCode: 0, stdout: '', stderr: '');
+                    }
+                    if (argv[0] == 'git' && argv[1] == 'ls-files') {
+                      final r = Process.runSync(
+                        'git',
+                        argv.skip(1).toList(),
+                        workingDirectory: workingDirectory == null
+                            ? root.path
+                            : p.join(root.path, workingDirectory),
+                        stdoutEncoding: utf8,
+                        stderrEncoding: utf8,
+                      );
+                      return (
+                        exitCode: r.exitCode,
+                        stdout: r.stdout as String,
+                        stderr: r.stderr as String,
+                      );
+                    }
+                    if (argv.take(3).join(' ') == 'dart pub publish') {
+                      return (
+                        exitCode: 0,
+                        stdout: _listing,
+                        stderr: '',
+                      );
+                    }
+                    return (exitCode: 0, stdout: '', stderr: '');
+                  },
+              isInterrupted: () => isStopped,
+              interrupted: stop.future,
+            );
+            var callCount = 0;
+            final code = await publishToPub(
+              ctx,
+              package,
+              probe: (_, _) async {
+                callCount++;
+                if (callCount < 3) {
+                  return const {};
+                }
+                isStopped = true;
+                stop.complete();
+                if (throwsOnProbe) {
+                  throw const RegistryUnavailable('timed out');
+                }
+                return const {'1.2.0'};
+              },
+              pause: (_) async {},
+            );
+            expect(callCount, 3, reason: 'post-upload probe triggered stop');
+            expect(code, ExitCode.taskFailed, reason: 'throws=$throwsOnProbe');
+            expect(here('demo-v1.2.0'), isNull);
+            expect(gh, isEmpty);
+          }
+        },
+      );
+
+      test(
+        'falls back to release name on empty changelog section and preserves '
+        'unicode + shell metacharacters over stdin',
+        () async {
+          commit('1.2.0');
+          write(
+            'packages/demo/CHANGELOG.md',
+            '# Changelog\n\n## 1.2.0\n\n## 1.1.0\n',
+          );
+          git(['add', 'packages/demo/CHANGELOG.md']);
+          git(['commit', '-q', '-m', 'empty changelog body']);
+          await tagRelease(context(), 'packages/demo');
+          expect(ghNotes.last, 'demo 1.2.0');
+
+          const tricky =
+              '- Unicode: кириллица & 🚀\n'
+              r'- Shell chars: %PATH% | "quoted" $HOME `whoami`';
+          write(
+            'packages/demo/pubspec.yaml',
+            'name: demo\nversion: 1.2.1\n\nenvironment:\n  sdk: ^3.12.0\n',
+          );
+          write(
+            'packages/demo/CHANGELOG.md',
+            '# Changelog\n\n## 1.2.1\n\n$tricky\n',
+          );
+          git(['add', '-A']);
+          git(['commit', '-q', '-m', '1.2.1']);
+          releaseThere = false;
+          await tagRelease(context(), 'packages/demo');
+          expect(ghNotes.last, tricky);
+        },
+      );
+
+      test(
+        'refuses prerelease+latest, invalid changelog traversal, empty version '
+        'heading check, and interruption',
+        () async {
+          expect(changelogEntry('## \n\nbody\n', ''), isNull);
+          expect(changelogNames('## \n', ''), isFalse);
+          commit('1.2.0-rc.1');
+          expect(
+            await tagRelease(
+              context(),
+              'packages/demo',
+              prerelease: true,
+              latest: true,
+            ),
+            ExitCode.invalidFile,
+          );
+          expect(
+            await tagRelease(
+              context(),
+              'packages/demo',
+              changelog: '../CHANGELOG.md',
+            ),
+            ExitCode.invalidFile,
+          );
+          expect(here('demo-v1.2.0-rc.1'), isNull);
+
+          final stopCtx = VerbContext(
+            args: const [],
+            env: const {},
+            root: root.path,
+            workingDirectory: root.path,
+            log: said.add,
+            start: (_, {workingDirectory}) async => 0,
+            collectWith:
+                (
+                  _, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async => (exitCode: 0, stdout: '', stderr: ''),
+            isInterrupted: () => true,
+          );
+          expect(
+            await tagRelease(stopCtx, 'packages/demo'),
+            ExitCode.taskFailed,
+          );
+        },
+      );
     });
   });
 }

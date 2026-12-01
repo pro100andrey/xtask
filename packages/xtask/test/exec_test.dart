@@ -43,8 +43,10 @@ final class Started {
     this.workingDirectory,
     this.environment,
     this.runInShell,
-    this.timeout,
-  );
+    this.timeout, [
+    this.stdin,
+    this.interactive = false,
+  ]);
 
   final String executable;
   final List<String> arguments;
@@ -52,6 +54,8 @@ final class Started {
   final Map<String, String> environment;
   final bool runInShell;
   final Duration? timeout;
+  final String? stdin;
+  final bool interactive;
 }
 
 /// A starter that records instead of spawning.
@@ -102,6 +106,8 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
+    bool interactive = false,
   }) async {
     final name = p.basename(executable);
     if (output == null) {
@@ -128,6 +134,8 @@ final class FakeStarter implements ProcessStarter {
         environment,
         runInShell,
         timeout,
+        stdin,
+        interactive,
       ),
     );
     // Two lines with a pause between them: enough to tell output that was
@@ -168,6 +176,7 @@ final class FakeStarter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async {
     final name = p.basename(executable);
     if (echo != null) {
@@ -180,7 +189,8 @@ final class FakeStarter implements ProcessStarter {
         workingDirectory,
         environment,
         runInShell,
-        null,
+        timeout,
+        stdin,
       ),
     );
     final (out, err) = prints[name] ?? ('', '');
@@ -252,6 +262,7 @@ void main() {
         sets: file.sets,
         verbs: verbs,
         environment: environment,
+        fileEnvironment: file.env,
         passedThrough: (task: task, arguments: passed),
       ),
       starter: starter,
@@ -2608,6 +2619,126 @@ void main() {
     });
   });
 
+  group('`interactive:` runs alone, streams live, and leaves SIGINT alone', () {
+    List<String> names() =>
+        starter.started.map((s) => p.basename(s.executable)).toList();
+
+    test(
+      'waits for running tasks, runs uncollected with interactive: true, '
+      'ignores SIGINT during execution, and resumes SIGINT afterwards',
+      () async {
+        final interruption = Interruption();
+        starter = FakeStarter()
+          ..holds['ruff'] = Completer<void>()
+          ..holds['repl'] = Completer<void>()
+          ..holds['mypy'] = Completer<void>();
+
+        final running = runFile(
+          'version: 1\ntasks:\n'
+              '  a: {desc: x, run: [ruff]}\n'
+              '  b: {desc: y, interactive: true, run: [repl]}\n'
+              '  c: {desc: z, run: [mypy]}\n'
+              '  all: {desc: w, needs: [a, b, c]}\n',
+          'all',
+          concurrency: 3,
+          interruption: interruption,
+        );
+        await pumpEventQueue();
+        expect(names(), ['ruff']);
+        starter.holds['ruff']!.complete();
+        await pumpEventQueue();
+        expect(names(), ['ruff', 'repl']);
+        expect(starter.started[1].interactive, isTrue);
+        expect(starter.streamed, contains('repl'));
+
+        // SIGINT while interactive child runs is ignored.
+        interruption.receive(2, 'SIGINT');
+        expect(interruption.signal, isNull);
+        await pumpEventQueue();
+
+        starter.holds['repl']!.complete();
+        await pumpEventQueue();
+        expect(names(), ['ruff', 'repl', 'mypy']);
+        expect(starter.started[2].interactive, isFalse);
+
+        // SIGINT after interactive task finishes stops the next task cleanly.
+        interruption.receive(2, 'SIGINT');
+        expect(interruption.signal?.name, 'SIGINT');
+        expect(await running, 130);
+      },
+    );
+
+    test('still stops on SIGTERM and does not fan out each:', () async {
+      given(['pkg/a/x', 'pkg/b/x']);
+      final interruption = Interruption();
+      starter = FakeStarter()..holds['repl'] = Completer<void>();
+
+      final running = runFile(
+        'version: 1\n'
+            'sets:\n  pkgs:\n    include: [pkg/*]\n'
+            'tasks:\n'
+            r'  b: {desc: y, each: pkgs, in: $each, interactive: true, '
+            'run: [repl]}\n',
+        'b',
+        concurrency: 4,
+        interruption: interruption,
+      );
+      await pumpEventQueue();
+      expect(names(), [
+        'repl',
+      ], reason: 'each: does not fan out when interactive');
+      expect(starter.started.single.interactive, isTrue);
+      expect(starter.streamed, ['repl']);
+
+      interruption.receive(15, 'SIGTERM');
+      expect(await running, 143);
+    });
+  });
+
+  test('top-level env: reaches both VerbContext.env and external processes '
+      'across task overrides and env-unset:', () async {
+    late Map<String, String> seenByVerb;
+    final code = await runFile(
+      '''
+version: 1
+env:
+  TOP: from_top
+  OVERRIDE: from_top
+  DROPPED: from_top
+tasks:
+  v:
+    desc: verb task
+    env-unset: [DROPPED]
+    env: {OVERRIDE: from_task}
+    do: inspect
+  p:
+    desc: process task
+    needs: [v]
+    env-unset: [DROPPED]
+    run: [ruff]
+''',
+      'p',
+      environment: const {'HOST': 'yes'},
+      verbs: {
+        'inspect': (context) async {
+          seenByVerb = Map<String, String>.from(context.env);
+          return ExitCode.success;
+        },
+      },
+    );
+    expect(code, ExitCode.success);
+    expect(seenByVerb, {
+      'HOST': 'yes',
+      'TOP': 'from_top',
+      'OVERRIDE': 'from_task',
+    });
+    expect(starter.started.single.environment, {
+      'HOST': 'yes',
+      'TOP': 'from_top',
+      'OVERRIDE': 'from_top',
+    });
+  });
+
   group('a failing member does not silence the rest', () {
     Future<int> overThree({required bool keepGoing}) {
       given(['pkg/one/x', 'pkg/two/x', 'pkg/three/x']);
@@ -3246,6 +3377,250 @@ void main() {
       );
       expect(code, ExitCode.missingTool);
     });
+
+    test('supports per-call env, unsetEnv, includeParentEnvironment, timeout, '
+        'and stdin across run, capture, tee, and which', () async {
+      const customBin = '/custom_bin';
+      const customTool = '$customBin/mytool';
+      late String? resolvedTool;
+      await runFile(
+        'version: 1\n'
+            'tasks:\n'
+            '  a:\n'
+            '    desc: x\n'
+            '    do: v\n'
+            '    env: {KEEP: task, DROP: gone}\n',
+        'a',
+        verbs: {
+          'v': (context) async {
+            resolvedTool = context.which(
+              'mytool',
+              env: const {'PATH': customBin},
+              includeParentEnvironment: false,
+            );
+            await context.run(
+              const ['mytool', '--flag'],
+              env: const {'PATH': customBin, 'EXTRA': '1'},
+              unsetEnv: const ['DROP'],
+              includeParentEnvironment: false,
+              timeout: const Duration(seconds: 7),
+              stdin: 'run-input',
+            );
+            await context.capture(
+              const ['ruff'],
+              unsetEnv: const ['DROP'],
+              env: const {'ADD': '2'},
+              timeout: const Duration(seconds: 9),
+              stdin: 'cap-input',
+            );
+            expect(
+              context.which('ruff', includeParentEnvironment: false),
+              isNull,
+            );
+            await context.tee(
+              const [customTool],
+              includeParentEnvironment: false,
+              env: const {'ONLY': 'yes'},
+              timeout: const Duration(seconds: 11),
+              stdin: 'tee-input',
+            );
+            return ExitCode.success;
+          },
+        },
+      );
+      expect(resolvedTool, customTool);
+      expect(starter.started.single.executable, customTool);
+      expect(starter.started.single.environment, const {
+        'PATH': customBin,
+        'EXTRA': '1',
+      });
+      expect(starter.started.single.timeout, const Duration(seconds: 7));
+      expect(starter.started.single.stdin, 'run-input');
+
+      expect(starter.captured[0].environment['KEEP'], 'task');
+      expect(starter.captured[0].environment.containsKey('DROP'), isFalse);
+      expect(starter.captured[0].environment['ADD'], '2');
+      expect(starter.captured[0].timeout, const Duration(seconds: 9));
+      expect(starter.captured[0].stdin, 'cap-input');
+
+      expect(starter.captured[1].environment, {'ONLY': 'yes'});
+      expect(starter.captured[1].timeout, const Duration(seconds: 11));
+      expect(starter.captured[1].stdin, 'tee-input');
+    });
+
+    test('withScratchDir authorizes scratch paths while active and revokes '
+        'them afterwards', () async {
+      late String scratchPath;
+      late String nestedPath;
+      final code = await runFile(
+        'version: 1\ntasks:\n  a: {desc: x, do: v}\n',
+        'a',
+        verbs: {
+          'v': (context) async {
+            await context.withScratchDir((dir) async {
+              scratchPath = dir.path;
+              nestedPath = (Directory(
+                p.join(dir.path, 'nested'),
+              )..createSync()).path;
+              final ran = await context.run([
+                'ruff',
+              ], workingDirectory: dir.path);
+              expect(ran, ExitCode.success);
+              final cap = await context.capture([
+                'black',
+              ], workingDirectory: nestedPath);
+              expect(cap.exitCode, ExitCode.success);
+              if (!Platform.isWindows) {
+                Link(p.join(dir.path, 'escape')).createSync(root.parent.path);
+                await expectLater(
+                  context.run([
+                    'ruff',
+                  ], workingDirectory: p.join(dir.path, 'escape')),
+                  throwsA(isA<RunFailure>()),
+                );
+              }
+            });
+            expect(Directory(scratchPath).existsSync(), isFalse);
+            await expectLater(
+              context.run(['ruff'], workingDirectory: scratchPath),
+              throwsA(isA<RunFailure>()),
+            );
+            return ExitCode.success;
+          },
+        },
+      );
+      expect(code, ExitCode.success);
+      expect(starter.started.single.workingDirectory, scratchPath);
+      expect(starter.captured.single.workingDirectory, nestedPath);
+    });
+
+    test('wires interruption state into VerbContext', () async {
+      final interruption = Interruption();
+      late bool sawInterrupted;
+      final startedVerb = Completer<void>();
+
+      final running = runFile(
+        'version: 1\ntasks:\n  a: {desc: x, do: v}\n',
+        'a',
+        interruption: interruption,
+        verbs: {
+          'v': (context) async {
+            expect(context.isInterrupted, isFalse);
+            startedVerb.complete();
+            await context.interrupted;
+            sawInterrupted = context.isInterrupted;
+            return ExitCode.taskFailed;
+          },
+        },
+      );
+      await startedVerb.future;
+      interruption.receive(2, 'SIGINT');
+      final code = await running;
+      expect(code, 130);
+      expect(sawInterrupted, isTrue);
+    });
+
+    test('hand-built VerbContext rejects extended overrides cleanly and allows '
+        'timeout via collect/relay', () async {
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logged.add,
+        start: (argv, {workingDirectory}) async => 0,
+        locate: (name, {workingDirectory}) => '/bin/$name',
+        collect: (argv, {workingDirectory, timeout}) async =>
+            (exitCode: 0, stdout: '${timeout?.inSeconds}', stderr: ''),
+        relay: (argv, {workingDirectory, timeout}) async =>
+            (exitCode: 0, stdout: '${timeout?.inSeconds}', stderr: ''),
+      );
+
+      await expectLater(
+        ctx.run(['echo'], env: const {'A': '1'}),
+        throwsStateError,
+      );
+      await expectLater(
+        ctx.run(['echo'], timeout: const Duration(seconds: 2)),
+        throwsStateError,
+      );
+      expect(
+        () => ctx.which('dart', unsetEnv: const ['A']),
+        throwsStateError,
+      );
+      await expectLater(
+        ctx.capture(['echo'], stdin: 'hi'),
+        throwsStateError,
+      );
+      await expectLater(
+        ctx.tee(['echo'], includeParentEnvironment: false),
+        throwsStateError,
+      );
+
+      expect(
+        (await ctx.capture(
+          ['echo'],
+          timeout: const Duration(seconds: 5),
+        )).stdout,
+        '5',
+      );
+      expect(
+        (await ctx.tee(
+          ['echo'],
+          timeout: const Duration(seconds: 7),
+        )).stdout,
+        '7',
+      );
+      expect(
+        () => activeScratchDirectories(ctx).add('/tmp/evil'),
+        throwsUnsupportedError,
+      );
+    });
+
+    test('withScratchDir validates prefix, handles nesting, and cleans up on '
+        'exception', () async {
+      late String outerPath;
+      late String innerPath;
+      final code = await runFile(
+        'version: 1\ntasks:\n  a: {desc: x, do: v}\n',
+        'a',
+        verbs: {
+          'v': (context) async {
+            await expectLater(
+              context.withScratchDir((_) async {}, prefix: '../bad'),
+              throwsArgumentError,
+            );
+            await expectLater(
+              context.withScratchDir((_) async {}, prefix: 'a/b'),
+              throwsArgumentError,
+            );
+            await expectLater(
+              context.withScratchDir((dir) async {
+                outerPath = dir.path;
+                await context.withScratchDir((inner) async {
+                  innerPath = inner.path;
+                  expect(
+                    await context.run(['ruff'], workingDirectory: inner.path),
+                    ExitCode.success,
+                  );
+                });
+                expect(Directory(innerPath).existsSync(), isFalse);
+                expect(Directory(outerPath).existsSync(), isTrue);
+                throw StateError('boom inside scratch');
+              }),
+              throwsStateError,
+            );
+            expect(Directory(outerPath).existsSync(), isFalse);
+            await expectLater(
+              context.run(['ruff'], workingDirectory: outerPath),
+              throwsA(isA<RunFailure>()),
+            );
+            return ExitCode.success;
+          },
+        },
+      );
+      expect(code, ExitCode.success);
+    });
   });
 
   group('a body that raises rather than answering', () {
@@ -3827,6 +4202,82 @@ void main() {
       );
       expect(code, isNot(0));
     });
+
+    test('delivers stdin cleanly and handles early child exit without '
+        'unhandled pipe errors', () async {
+      final temp = tempRepo('stdin');
+      final reader = File(p.join(temp.path, 'read_stdin.dart'))
+        ..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+Future<void> main() async {
+  final text = await stdin.transform(utf8.decoder).join();
+  stdout.write(text.toUpperCase());
+}
+''');
+      final earlyExit = File(p.join(temp.path, 'early_exit.dart'))
+        ..writeAsStringSync('void main() {}\n');
+
+      final starter = SystemProcessStarter();
+      final read = await starter.capture(
+        Platform.resolvedExecutable,
+        ['run', reader.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        stdin: 'hello\nworld\n',
+      );
+      expect(read.exitCode, 0);
+      expect(read.stdout, 'HELLO\nWORLD\n');
+
+      // Large payload into a process that exits right away (EPIPE guard).
+      final huge = List.filled(256 * 1024, 'x').join();
+      final earlyCapture = await starter.capture(
+        Platform.resolvedExecutable,
+        ['run', earlyExit.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        stdin: huge,
+      );
+      expect(earlyCapture.exitCode, 0);
+
+      final streamed = <String>[];
+      final started = await starter.start(
+        Platform.resolvedExecutable,
+        ['run', reader.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        stdin: 'hello\nworld\n',
+        output: streamed.add,
+      );
+      expect(started, 0);
+      expect(streamed, ['HELLO', 'WORLD']);
+
+      final earlyStart = await starter.start(
+        Platform.resolvedExecutable,
+        ['run', earlyExit.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        stdin: huge,
+      );
+      expect(earlyStart, 0);
+
+      // Even when readerGone() returns true, interactive: true keeps
+      // inheritStdio.
+      final interactiveStarter = SystemProcessStarter(readerGone: () => true);
+      final interactiveCode = await interactiveStarter.start(
+        Platform.resolvedExecutable,
+        ['run', earlyExit.path],
+        workingDirectory: temp.path,
+        environment: Platform.environment,
+        runInShell: false,
+        interactive: true,
+      );
+      expect(interactiveCode, 0);
+    }, timeout: const Timeout(Duration(seconds: 60)));
   }, testOn: 'vm');
 
   group('a fan-out shares the budget it is counted against', () {
@@ -3982,5 +4433,68 @@ void _admissionTable() {
       );
       expect((verdict as SkipIt).why, isA<NeedsStopped>());
     });
+  });
+
+  group('regression checks', () {
+    test('VerbContext accepts startWith alone and allows empty env/unsetEnv on '
+        'hand-built context', () async {
+      final started = <List<String>>[];
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: Directory.current.path,
+        workingDirectory: Directory.current.path,
+        log: (_) {},
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              started.add(argv);
+              return ExitCode.success;
+            },
+      );
+      expect(await ctx.start(['tool']), ExitCode.success);
+      expect(
+        await ctx.run(['tool'], env: const {}, unsetEnv: const []),
+        ExitCode.success,
+      );
+      expect(started, [
+        ['tool'],
+        ['tool'],
+      ]);
+      expect(
+        () => VerbContext(
+          args: const [],
+          env: const {},
+          root: Directory.current.path,
+          workingDirectory: Directory.current.path,
+          log: (_) {},
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test(
+      'SystemProcessStarter.start with stdin and output: null completes '
+      'cleanly',
+      testOn: '!windows',
+      () async {
+        final code = await SystemProcessStarter().start(
+          '/bin/sh',
+          ['-c', 'cat >/dev/null'],
+          workingDirectory: Directory.current.path,
+          environment: Platform.environment,
+          runInShell: false,
+          stdin: 'hello stdin\n',
+        );
+        expect(code, ExitCode.success);
+      },
+    );
   });
 }

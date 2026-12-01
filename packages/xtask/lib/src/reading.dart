@@ -81,6 +81,210 @@ String? findRoot(String from) {
   );
 }
 
+/// Immutable summary of one declared task, returned by [readTaskFile].
+final class TaskInfo {
+  const TaskInfo({
+    required this.name,
+    required this.desc,
+    required this.gate,
+    required this.needs,
+    required this.then,
+    required this.args,
+    required this.env,
+    required this.envRequired,
+    required this.envUnset,
+    required this.envPaths,
+    required this.exclusive,
+    required this.platforms,
+    required this.alone,
+    required this.interactive,
+    required this.serial,
+    required this.interruptible,
+    this.each,
+    this.all,
+    this.workingDirectory,
+    this.unchanged,
+    this.timeout,
+    this.verb,
+    this.run,
+  });
+
+  /// The task's name in `xtask.yaml`.
+  final String name;
+
+  /// One-line description (`desc:`).
+  final String desc;
+
+  /// Declared gate sets this task belongs to.
+  final List<String> gate;
+
+  /// Direct `needs:` dependencies.
+  final List<String> needs;
+
+  /// Declared `then:` continuations.
+  final List<String> then;
+
+  /// Extra arguments (`args:`) appended to the body.
+  final List<String> args;
+
+  /// Task-level `env:` declarations as written.
+  final Map<String, String> env;
+
+  /// Environment variables required by `env-required:`.
+  final List<String> envRequired;
+
+  /// Environment variables removed by `env-unset:`.
+  final List<String> envUnset;
+
+  /// Repository-relative `env-paths:` declarations as written.
+  final Map<String, String> envPaths;
+
+  /// Concurrency exclusion tokens (`exclusive:`).
+  final List<String> exclusive;
+
+  /// Target operating system names (`platforms:`), or empty for every OS.
+  final List<String> platforms;
+
+  /// Whether `alone: true` is declared.
+  final bool alone;
+
+  /// Whether `interactive: true` is declared.
+  final bool interactive;
+
+  /// Whether `serial: true` is declared.
+  final bool serial;
+
+  /// Whether `interruptible: true` is declared.
+  final bool interruptible;
+
+  /// Set named by `each:`, if any.
+  final String? each;
+
+  /// Set named by `all:`, if any.
+  final String? all;
+
+  /// Working directory (`in:`), if any.
+  final String? workingDirectory;
+
+  /// Set named by `unchanged:`, if any.
+  final String? unchanged;
+
+  /// Timeout in seconds (`timeout:`), if any.
+  final int? timeout;
+
+  /// Whether this task has a `do:` or `run:` body (false for composites).
+  bool get hasBody => verb != null || run != null;
+
+  /// Verb named by `do:`, or null.
+  final String? verb;
+
+  /// Argv of `run:`, or null.
+  final List<String>? run;
+}
+
+/// Read-only view of an `xtask.yaml` file returned by [readTaskFile].
+final class TaskFileInfo {
+  const TaskFileInfo({
+    required this.root,
+    required this.path,
+    required this.gates,
+    required this.env,
+    required this.sets,
+    required this.tasks,
+    this.entry,
+  });
+
+  /// Directory containing `xtask.yaml`.
+  final String root;
+
+  /// Full path to `xtask.yaml`.
+  final String path;
+
+  /// Optional custom Dart entry point (`entry:`).
+  final String? entry;
+
+  /// Declared gate sets in declaration order.
+  final List<String> gates;
+
+  /// Top-level `env:` variables declared on the file.
+  final Map<String, String> env;
+
+  /// Declared set names in declaration order.
+  final List<String> sets;
+
+  /// Declared tasks keyed by name in declaration order.
+  final Map<String, TaskInfo> tasks;
+}
+
+TaskInfo _taskInfoOf(Task task) {
+  final (:verb, :run) = switch (task.body) {
+    DoBody(:final verb) => (verb: verb, run: null),
+    RunBody(:final argv) => (verb: null, run: List<String>.unmodifiable(argv)),
+    null => (verb: null, run: null),
+  };
+  return TaskInfo(
+    name: task.name,
+    desc: task.desc,
+    gate: List.unmodifiable(task.gate),
+    needs: List.unmodifiable(task.needs),
+    then: List.unmodifiable(task.then),
+    args: List.unmodifiable(task.args),
+    env: Map.unmodifiable(task.env),
+    envRequired: List.unmodifiable(task.envRequired),
+    envUnset: List.unmodifiable(task.envUnset),
+    envPaths: Map.unmodifiable(task.envPaths),
+    exclusive: List.unmodifiable(task.exclusive),
+    platforms: List.unmodifiable([for (final os in task.platforms) os.name]),
+    alone: task.alone,
+    interactive: task.interactive,
+    serial: task.serial,
+    interruptible: task.interruptible,
+    each: task.each,
+    all: task.all,
+    workingDirectory: task.workingDirectory,
+    unchanged: task.unchanged,
+    timeout: task.timeout,
+    verb: verb,
+    run: run,
+  );
+}
+
+/// Reads the repository's `xtask.yaml` in-process without running anything.
+///
+/// Uses the same lookup and parser as the CLI, throwing [XtaskFormatException]
+/// if the file is missing, unreadable, or invalid.
+TaskFileInfo readTaskFile({String? workingDirectory}) {
+  final (:root, :path, :file) = readFrom(
+    workingDirectory ?? Directory.current.path,
+  );
+  return TaskFileInfo(
+    root: root,
+    path: path,
+    entry: file.entry,
+    gates: List.unmodifiable(file.gates.keys),
+    env: Map.unmodifiable(file.env),
+    sets: List.unmodifiable(file.sets.keys),
+    tasks: Map.unmodifiable({
+      for (final entry in file.tasks.entries)
+        entry.key: _taskInfoOf(entry.value),
+    }),
+  );
+}
+
+/// The resolved execution order of [name] (a task name or declared gate set),
+/// including transitive `needs:` and `then:` continuations, without running
+/// anything.
+///
+/// Throws [XtaskFormatException] under the same conditions as [gateMembers],
+/// as well as when [name] is unknown, is an empty gate set, or reaches a cycle
+/// or dangling dependency.
+List<String> planMembers(String name, {String? workingDirectory}) {
+  final (root: _, path: _, :file) = readFrom(
+    workingDirectory ?? Directory.current.path,
+  );
+  return List.unmodifiable(planFor(file, name).names);
+}
+
 /// The tasks in gate set [gate], in the order a run of it starts them — the
 /// lines `xtask --gate-members <gate>` prints, without starting a process to
 /// print them.
@@ -104,9 +308,9 @@ List<String> gateMembers(String gate, {String? workingDirectory}) {
   final (root: _, path: _, :file) = readFrom(
     workingDirectory ?? Directory.current.path,
   );
-  return [
+  return List.unmodifiable([
     for (final task in tasksInGate(file, declaredGate(file, gate))) task.name,
-  ];
+  ]);
 }
 
 /// [gate], if the file declares it.

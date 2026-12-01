@@ -270,9 +270,34 @@ void main() {
     test('and on its own it is clean', () {
       final report = check(
         'version: 1\ntasks:\n'
-        '  a: {desc: x, alone: true, run: [dart]}\n',
+        '  a: {desc: x, alone: true, run: [dart]}\n'
+        '  b: {desc: y, interactive: true, run: [dart]}\n',
       );
       expect(report.ok, isTrue, reason: report.toString());
+    });
+
+    test('`interactive:` beside redundant or contradicted keys', () {
+      final report = check(
+        'version: 1\n'
+        'sets:\n  s: {values: [one]}\n'
+        'tasks:\n'
+        '  a: {desc: x, interactive: true, alone: true, exclusive: [lock], '
+        'run: [dart]}\n'
+        '  b: {desc: y, interactive: true, serial: true, interruptible: true, '
+        r'each: s, run: [dart, $each]}'
+        '\n',
+      );
+      final said = report.toString();
+      expect(said, contains('both `interactive:` and `alone:`'));
+      expect(
+        said,
+        contains('task `a` is `interactive:` and holds `exclusive:`'),
+      );
+      expect(said, contains('task `b` is `interactive:` and is `serial:`'));
+      expect(
+        said,
+        contains('task `b` is `interactive:` and is `interruptible:`'),
+      );
     });
   });
 
@@ -394,6 +419,35 @@ void main() {
         withFilesystem: true,
       );
       expect(report.problems, isNotEmpty, reason: report.toString());
+    });
+
+    test('`unchanged:` also enforces `produced-by:` ordering', () {
+      final missingNeeds = check(
+        'version: 1\n'
+        "sets:\n  made:\n    include: ['build/*']\n    produced-by: make\n"
+        'tasks:\n'
+        '  make: {desc: p, run: [touch]}\n'
+        '  a: {desc: x, unchanged: made, run: [echo, ok]}\n',
+      );
+      expect(missingNeeds.toString(), contains('checks set `made`'));
+      expect(missingNeeds.toString(), contains('`needs:`'));
+
+      final ordered = check(
+        'version: 1\n'
+        "sets:\n  made:\n    include: ['build/*']\n    produced-by: make\n"
+        'tasks:\n'
+        '  make: {desc: p, run: [touch]}\n'
+        '  a: {desc: x, needs: [make], unchanged: made, run: [echo, ok]}\n',
+      );
+      expect(ordered.ok, isTrue, reason: '$ordered');
+
+      final selfCheck = check(
+        'version: 1\n'
+        "sets:\n  made:\n    include: ['build/*']\n    produced-by: make\n"
+        'tasks:\n'
+        '  make: {desc: p, unchanged: made, run: [touch]}\n',
+      );
+      expect(selfCheck.ok, isTrue, reason: '$selfCheck');
     });
   });
 
@@ -847,5 +901,26 @@ void main() {
         ..writeAsStringSync('void main() {}\n');
       expect('${check()}', contains('is in no package'));
     });
+
+    test('escapes the repository via symlink: refused', () {
+      final outside = Directory.systemTemp.createTempSync('xtask_outside_');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      final outsideFile = File(p.join(outside.path, 'evil.dart'))
+        ..writeAsStringSync('void main() {}\n');
+      final link = Link(p.join(root.path, 'tools', 'bin', 'xtask.dart'));
+      link.parent.createSync(recursive: true);
+      link.createSync(outsideFile.path);
+      expect('${check()}', contains('escapes the repository'));
+
+      final defaultLink = Link(p.join(root.path, 'bin', 'xtask.dart'));
+      defaultLink.parent.createSync(recursive: true);
+      defaultLink.createSync(outsideFile.path);
+      final report = validateFile(
+        parseXtaskFile('version: 1\n'),
+        knownVerbs: const {},
+        sets: SetExpander(root: root.path),
+      );
+      expect('$report', contains('escapes the repository'));
+    }, testOn: 'posix');
   });
 }

@@ -121,7 +121,7 @@ Set<String> _readings(String pattern) {
 
   var readings = {''};
   var rest = pattern;
-  var depth = 0;
+  var state = (depth: 0, inClass: false);
 
   while (true) {
     // Find the first `**` that stands as a WHOLE segment, skipping past any
@@ -129,7 +129,7 @@ Set<String> _readings(String pattern) {
     // part of a larger token abandons the zero-directory reading of every
     // later, legitimate one: `a**/b/**/c` was left untouched entirely that way.
     var index = rest.indexOf('**/');
-    while (index > 0 && !_startsSegment(rest, index, depth)) {
+    while (index > 0 && !_startsSegment(rest, index, state)) {
       index = rest.indexOf('**/', index + 1);
     }
     if (index == -1) {
@@ -176,7 +176,7 @@ Set<String> _readings(String pattern) {
       );
     }
 
-    depth += _depthOf(rest, index + 3);
+    state = _scanState(rest, index + 3, initial: state);
     rest = tail;
   }
 }
@@ -271,29 +271,51 @@ String _short(String pattern) {
 /// Whether [unit] is the first half of a surrogate pair.
 bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
 
-/// How many brace groups the first [upTo] characters of [pattern] open.
-int _depthOf(String pattern, int upTo) {
-  var depth = 0;
+/// Tracks open brace groups and whether the scan is currently inside `[…]`
+/// across the first [upTo] characters of [pattern].
+({int depth, bool inClass}) _scanState(
+  String pattern,
+  int upTo, {
+  required ({int depth, bool inClass}) initial,
+}) {
+  var (:depth, :inClass) = initial;
   for (var at = 0; at < upTo; at++) {
-    if (pattern[at] == '{') {
+    final character = pattern[at];
+    if (character == r'\') {
+      at++;
+      continue;
+    }
+    if (inClass) {
+      inClass = character != ']';
+      continue;
+    }
+    if (character == '[') {
+      inClass = true;
+    } else if (character == '{') {
       depth++;
-    } else if (pattern[at] == '}') {
+    } else if (character == '}') {
       depth--;
     }
   }
-  return depth;
+  return (depth: depth, inClass: inClass);
 }
 
-/// Whether the `**/` at [index] begins a segment of [pattern], given [open]
-/// brace groups already open where the pattern begins.
+/// Whether the `**/` at [index] begins a segment of [pattern], given [initial]
+/// brace depth and character-class state where [pattern] begins.
 ///
-/// After a `/` always. After `{` or `,` only **inside** a brace group, where
-/// each alternative is a pattern in its own right — outside one a comma is an
-/// ordinary character, and treating it as a segment start invented the variant
-/// `data/a,b` for `data/a,**/b`. That variant is OR'd into the match and feeds
-/// `do: remove`, so the cost of being generous here is deleting a path the
-/// pattern did not name.
-bool _startsSegment(String pattern, int index, int open) {
+/// Inside a `[…]` character class never. After a `/` always. After `{` or `,`
+/// only **inside** a brace group, where each alternative is a pattern in its
+/// own right — outside one a comma is an ordinary character, and treating it
+/// as a segment start invented the variant `data/a,b` for `data/a,**/b`.
+bool _startsSegment(
+  String pattern,
+  int index,
+  ({int depth, bool inClass}) initial,
+) {
+  final state = _scanState(pattern, index, initial: initial);
+  if (state.inClass) {
+    return false;
+  }
   final before = pattern[index - 1];
   if (before == '/') {
     return true;
@@ -301,7 +323,7 @@ bool _startsSegment(String pattern, int index, int open) {
   if (before != '{' && before != ',') {
     return false;
   }
-  return open + _depthOf(pattern, index) > 0;
+  return state.depth > 0;
 }
 
 /// What a set of include patterns can still reach, compiled once.

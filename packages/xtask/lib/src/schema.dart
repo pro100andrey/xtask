@@ -90,10 +90,19 @@ Map<String, Map<String, Object?>> get _topLevel => {
     'description':
         'Variables whose values the engine prints as `***` — in `--dry-run`, '
         'a failure, an annotation, a refusal and the `--report` file — with '
-        "the value this machine has and any a task's `env:` gives it. On "
-        'GitHub Actions each is also handed to `::add-mask::` before a run '
+        'the value this machine has and any top-level or task `env:` gives it. '
+        'On GitHub Actions each is also handed to `::add-mask::` before a run '
         'prints anything. A value shorter than 4 characters is not masked. '
         'What a body prints itself is not filtered.',
+  },
+  'env': {
+    'type': 'object',
+    'propertyNames': _envName,
+    'additionalProperties': {'type': 'string'},
+    'description':
+        'Environment variables inherited by every task in this file, unless '
+        'removed by a task `env-unset:` or overridden by a task `env:` / '
+        '`env-paths:`.',
   },
   'gates': {
     'type': 'array',
@@ -213,8 +222,9 @@ const _globSet = <String, Map<String, Object?>>{
         'naming it is about to run, so `--validate` and `--dry-run` see a '
         'different moment; naming the producer buys exactly one thing — the '
         'emptiness of this set is not judged before that task has run. Every '
-        'task reading the set has to reach the producer through `needs:`, '
-        'and a run still refuses the set empty.',
+        'task reading or checking `unchanged:` on the set has to reach the '
+        'producer through `needs:` (the producer itself may check '
+        '`unchanged:`), and a run still refuses the set empty.',
   },
   'exclude': {
     'type': 'array',
@@ -254,8 +264,9 @@ Map<String, Object?> get _task => {
           'them; a task is one or the other',
     },
     {
-      // Only a process can be stopped from outside or given a deadline: a
-      // verb is a Dart function, and no body leaves nothing to stop.
+      // Only a process can be stopped from outside, given a deadline, or run
+      // interactively with terminal stdio: a verb is a Dart function, and no
+      // body leaves nothing to act on.
       'if': {
         'not': {
           'required': ['run'],
@@ -273,11 +284,18 @@ Map<String, Object?> get _task => {
                 'interruptible': {'const': true},
               },
             },
+            {
+              'required': ['interactive'],
+              'properties': {
+                'interactive': {'const': true},
+              },
+            },
           ],
         },
       },
       r'$comment':
-          '`timeout:` and `interruptible: true` need a `run:` body to act on',
+          '`timeout:`, `interruptible: true`, and `interactive: true` need '
+          'a `run:` body to act on',
     },
   ],
   'properties': checkedProperties(taskKeys, _taskKeys, 'task key'),
@@ -359,7 +377,8 @@ const _taskKeys = <String, Map<String, Object?>>{
         '`FOO=bar cmd` is shell on POSIX and something else on Windows.',
   },
   'env-required': {
-    ..._strings,
+    'type': 'array',
+    'items': _envName,
     'description':
         'Variables that must already be set. Checked before the body runs; '
         'the engine installs nothing, it only says which one is missing.',
@@ -407,6 +426,13 @@ const _taskKeys = <String, Map<String, Object?>>{
         'Where the body runs, relative to the repository root. May end with '
         r'`$each`, which stands for the current member of `each:` — as the '
         r'whole value, or composed: `packages/$each`.',
+  },
+  'interactive': {
+    'type': 'boolean',
+    'description':
+        'Whether this task runs interactively with live terminal stdio. Runs '
+        'alone, never buffers output, and lets the child process handle Ctrl-C '
+        '(`SIGINT`) while still stopping on `SIGTERM`. Valid only on `run:`.',
   },
   'interruptible': {
     'type': 'boolean',

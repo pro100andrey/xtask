@@ -18,6 +18,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'env.dart';
+import 'paths.dart';
+
 /// A VS Code extension the project builds, and what [vsCodeInstall] needs to
 /// know to install it.
 ///
@@ -60,10 +63,11 @@ final class VsCodeManifest {
 ///
 /// Two outcomes that must not be confused, hence two fields rather than an
 /// empty list: "this is the whole list" (including no state file at all,
-/// which means no named profiles) and "could not look". A verb checking a
-/// name has to tell those apart, or it reports a real profile as a typo. A
-/// half-written or wrong-shaped state file lands on the first side: a broken
-/// editor file must not be able to break a build.
+/// which means no named profiles, or valid JSON whose shape lists none) and
+/// "could not look". A verb checking a name has to tell those apart, or it
+/// reports a real profile as a typo. A corrupt or unreadable state file lands
+/// on the second side so `--profile` warns and proceeds rather than breaking
+/// a build.
 final class ProfileNames {
   const ProfileNames(this.names, {this.unreadable});
 
@@ -147,7 +151,8 @@ Future<int> installVsCodeExtension(
     '--force',
   ]);
   if (installed != ExitCode.success) {
-    return installed;
+    context.log('`code --install-extension` failed (exit $installed)');
+    return ExitCode.taskFailed;
   }
   context.log(
     '✓ ${read.id} ${read.version} installed into ${_where(profile)} — '
@@ -198,7 +203,8 @@ Future<int> uninstallVsCodeExtension(
     id,
   ]);
   if (removed != ExitCode.success) {
-    return removed;
+    context.log('`code --uninstall-extension` failed (exit $removed)');
+    return ExitCode.taskFailed;
   }
   context.log('✓ $id removed from ${_where(profile)}');
   return ExitCode.success;
@@ -253,8 +259,9 @@ List<String> profileArgs(String? profile) =>
 /// VS Code's user directory on this platform, read from [environment], or
 /// null where it names none or the platform's layout is not known here.
 String? vsCodeUserDir(Map<String, String> environment) {
+  final windows = Platform.isWindows;
   String? named(String variable) {
-    final value = environment[variable]?.trim();
+    final value = envValue(environment, variable, windows: windows)?.trim();
     return value == null || value.isEmpty ? null : value;
   }
 
@@ -264,14 +271,15 @@ String? vsCodeUserDir(Map<String, String> environment) {
         ? null
         : p.join(home, 'Library', 'Application Support', 'Code', 'User');
   }
-  if (Platform.isWindows) {
+  if (windows) {
     final appData = named('APPDATA');
     return appData == null ? null : p.join(appData, 'Code', 'User');
   }
   if (Platform.isLinux) {
-    final config =
-        named('XDG_CONFIG_HOME') ??
-        (home == null ? null : p.join(home, '.config'));
+    final xdg = named('XDG_CONFIG_HOME');
+    final config = xdg != null && p.isAbsolute(xdg)
+        ? xdg
+        : (home == null ? null : p.join(home, '.config'));
     return config == null ? null : p.join(config, 'Code', 'User');
   }
   return null;
@@ -292,11 +300,9 @@ ProfileNames readProfileNames(Map<String, String> environment) {
   if (!storage.existsSync()) {
     return defaultOnly;
   }
-  // Everything inside the try, not just the parse: the file can be valid JSON
-  // of the wrong shape, and reaching into that throws as readily as a syntax
-  // error does.
   try {
-    final document = jsonDecode(storage.readAsStringSync());
+    final raw = storage.readAsStringSync();
+    final document = jsonDecode(stripBom(raw));
     final profiles = document is Map ? document['userDataProfiles'] : null;
     return ProfileNames([
       'Default',
@@ -305,8 +311,8 @@ ProfileNames readProfileNames(Map<String, String> environment) {
           if (profile case {'name': final String name} when name.isNotEmpty)
             name,
     ]);
-  } on Object {
-    return defaultOnly;
+  } on Object catch (error) {
+    return ProfileNames(defaultOnly.names, unreadable: '$error');
   }
 }
 
@@ -333,7 +339,7 @@ int? _noCode(VerbContext context) {
 /// A name that cannot be checked is used, with a warning: failing to read
 /// VS Code's list is not evidence of a typo.
 ({String? profile, String? refusal}) _profile(VerbContext context) {
-  var profile = context.env['PROFILE'];
+  var profile = envValue(context.env, 'PROFILE', windows: Platform.isWindows);
   final args = context.args;
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--profile' && i + 1 < args.length) {
@@ -383,11 +389,19 @@ int? _noCode(VerbContext context) {
   }
   Object? document;
   try {
-    document = jsonDecode(file.readAsStringSync());
+    final raw = file.readAsStringSync();
+    document = jsonDecode(stripBom(raw));
   } on FormatException catch (error) {
     return (
       manifest: null,
       refusal: '${file.path} is not JSON: ${error.message}',
+    );
+  } on FileSystemException catch (error) {
+    return (
+      manifest: null,
+      refusal:
+          'cannot read ${file.path}: '
+          '${error.osError?.message ?? error.message}',
     );
   }
   String? field(String key) => switch (document is Map ? document[key] : null) {

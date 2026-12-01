@@ -31,6 +31,8 @@ final class _Starter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? output,
+    String? stdin,
+    bool interactive = false,
   }) async => code;
 
   @override
@@ -43,6 +45,7 @@ final class _Starter implements ProcessStarter {
     Duration? timeout,
     Future<void>? until,
     void Function(String line)? echo,
+    String? stdin,
   }) async => (exitCode: code, stdout: '', stderr: '');
 }
 
@@ -363,6 +366,37 @@ tasks:
       );
       expect(out, contains('the verb says $_token'));
     });
+
+    test('a secret in top-level env: is masked in dry-run, failure, '
+        'report, and ::add-mask::', () async {
+      writeFile('''
+version: 1
+secret-env: [TOP_TOKEN]
+env:
+  TOP_TOKEN: $_token
+tasks:
+  use:
+    desc: x
+    run: [echo]
+''');
+      await run(['--dry-run', 'use']);
+      expect(out.join('\n'), contains('TOP_TOKEN=***'));
+      expect(out.join('\n'), isNot(contains(_token)));
+
+      out.clear();
+      err.clear();
+      await run(
+        ['use', '--report', 'out/top_run.json'],
+        code: 1,
+        environment: const {'GITHUB_ACTIONS': 'true'},
+      );
+      expect(out, contains('::add-mask::$_token'));
+      final text = File(
+        p.join(root.path, 'out', 'top_run.json'),
+      ).readAsStringSync();
+      expect(text, isNot(contains(_token)));
+      expect(text, contains('***'));
+    });
   });
 
   test("the hand-over's own messages are masked", () async {
@@ -375,6 +409,7 @@ tasks:
       (
         root: root.path,
         entry: 'bin/xtask.dart',
+        explicitEntry: true,
         arguments: ['run', 'bin/xtask.dart', '--', _token],
         resolveIn: null,
         report: null,

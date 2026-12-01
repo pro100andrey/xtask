@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/executables.dart';
 import 'package:xtask/src/exit_codes.dart';
+import 'package:xtask/src/model.dart';
 import 'package:xtask/src/project_entry.dart';
 
 import 'helpers.dart';
@@ -414,13 +415,17 @@ void main() {
       });
     });
 
-    Future<void> wired({required bool windows}) async {
+    Future<void> wired({
+      required bool windows,
+      bool forwardInterrupt = true,
+    }) async {
       final watching = passSignalsOn(
         ([signal = ProcessSignal.sigterm]) {
           sent.add(signal);
           return true;
         },
         windows: windows,
+        forwardInterrupt: forwardInterrupt,
         heard: heard.add,
         interrupts: interrupts.stream,
         terminations: terminations.stream,
@@ -441,6 +446,74 @@ void main() {
       await wired(windows: false);
       expect(sent, [ProcessSignal.sigterm, ProcessSignal.sigterm]);
       expect(heard, [ProcessSignal.sigint, ProcessSignal.sigterm]);
+    });
+
+    test('off Windows with forwardInterrupt: false leaves SIGINT alone while '
+        'still forwarding SIGTERM', () async {
+      await wired(windows: false, forwardInterrupt: false);
+      expect(sent, [ProcessSignal.sigterm]);
+      expect(heard, [ProcessSignal.sigint, ProcessSignal.sigterm]);
+    });
+
+    test('runsInteractiveTask detects interactive plans on the active '
+        'platform only', () {
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync('''
+version: 1
+gates: [dev]
+tasks:
+  repl: {desc: repl, interactive: true, run: [dart]}
+  win_repl: {desc: win repl, interactive: true, platforms: [windows], run: [dart]}
+  dev_step: {desc: step, gate: [dev], needs: [repl], run: [dart]}
+  plain: {desc: plain, run: [dart]}
+''');
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'repl'],
+          os: OperatingSystem.linux,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'dev'],
+          os: OperatingSystem.linux,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', '--dry-run', 'repl'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'win_repl'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'win_repl'],
+          os: OperatingSystem.windows,
+        ),
+        isTrue,
+      );
+      expect(
+        runsInteractiveTask(
+          root,
+          const ['run', 'shop:xtask', 'plain'],
+          os: OperatingSystem.linux,
+        ),
+        isFalse,
+      );
     });
 
     test('on Windows, a Ctrl-C is only heard, and the run is not ended '
@@ -970,5 +1043,126 @@ void main() {
       );
       expect(said.single, contains('`tools/run.dart`'));
     });
+
+    test('a symlinked entry escaping the repository is refused', () async {
+      final outside = Directory.systemTemp.createTempSync('xtask_escape_');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      final evil = File(p.join(outside.path, 'evil.dart'))
+        ..writeAsStringSync('void main() {}\n');
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\nentry: tool/xtask.dart\n',
+      );
+      Link(p.join(root, 'tool', 'xtask.dart'))
+        ..parent.createSync(recursive: true)
+        ..createSync(evil.path);
+
+      final entry = entryFrom(root);
+      expect(entry, isNotNull);
+      final said = <String>[];
+      final code = await runProjectEntry(
+        entry!,
+        workingDirectory: root,
+        environment: const {},
+        err: said.add,
+      );
+      expect(code, ExitCode.invalidFile);
+      expect(said.single, contains('escapes the repository'));
+    }, testOn: 'posix');
+
+    test(
+      'default bin/xtask.dart symlink escaping root sets explicitEntry false',
+      () async {
+        final outside = Directory.systemTemp.createTempSync(
+          'xtask_def_escape_',
+        );
+        addTearDown(() => outside.deleteSync(recursive: true));
+        final evil = File(p.join(outside.path, 'evil.dart'))
+          ..writeAsStringSync('void main() {}\n');
+        File(p.join(root, 'xtask.yaml')).writeAsStringSync('version: 1\n');
+        Link(p.join(root, 'bin', 'xtask.dart'))
+          ..parent.createSync(recursive: true)
+          ..createSync(evil.path);
+
+        final entry = entryFrom(root)!;
+        expect(entry.explicitEntry, isFalse);
+        final said = <String>[];
+        final code = await runProjectEntry(
+          entry,
+          workingDirectory: root,
+          environment: const {},
+          err: said.add,
+        );
+        expect(code, ExitCode.invalidFile);
+        expect(said.single, contains('escapes the repository'));
+      },
+      testOn: 'posix',
+    );
+
+    test('UTF-8 BOM in xtask.yaml and pubspec.yaml is stripped', () {
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync(
+        '\uFEFFversion: 1\nentry: tool/xtask.dart\n',
+      );
+      File(p.join(root, 'tool', 'pubspec.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('\uFEFFname: tool_pkg\n');
+      File(p.join(root, 'tool', 'xtask.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('void main() {}\n');
+      resolution(p.join(root, 'tool'), {'tool_pkg': ''});
+
+      final entry = entryFrom(root);
+      expect(entry, isNotNull);
+      expect(entry!.entry, 'tool/xtask.dart');
+    });
+
+    test('batch-file `dart` rejects newline, CR, and `!` in args', () async {
+      repository();
+      resolution(root, {'shop': ''});
+      for (final bad in ['a\nb', 'a\rb', 'a!VAR!']) {
+        final said = <String>[];
+        final code = await runProjectEntry(
+          entryFrom(root, ['check', bad])!,
+          workingDirectory: root,
+          environment: const {},
+          err: said.add,
+          resolver: ExecutableResolver(
+            environment: const {'PATH': r'C:\dart', 'PATHEXT': '.BAT'},
+            windows: true,
+            isRunnable: (path) => path.toLowerCase().endsWith('dart.bat'),
+          ),
+        );
+        expect(code, ExitCode.invalidFile, reason: bad);
+        expect(said.single, contains('`cmd.exe`'), reason: bad);
+      }
+    });
+
+    test('runProjectEntry runs child process in `workingDirectory`', () async {
+      repository();
+      resolution(root, {'shop': ''});
+      final sub = Directory(p.join(root, 'packages', 'sub'))
+        ..createSync(recursive: true);
+      final bin = Directory(p.join(root, 'fake_bin'))..createSync();
+      final recorded = File(p.join(root, 'pwd.txt'));
+      final fakeDart = File(p.join(bin.path, 'dart'))
+        ..writeAsStringSync('#!/bin/sh\npwd > "${recorded.path}"\n');
+      Process.runSync('chmod', ['+x', fakeDart.path]);
+
+      final code = await runProjectEntry(
+        entryFrom(sub.path)!,
+        workingDirectory: sub.path,
+        environment: {'PATH': bin.path},
+        err: (_) {},
+        resolver: ExecutableResolver(
+          environment: {'PATH': bin.path},
+          windows: false,
+          isRunnable: (path) => p.equals(path, fakeDart.path),
+        ),
+      );
+      expect(code, ExitCode.success);
+      expect(
+        p.canonicalize(recorded.readAsStringSync().trim()),
+        p.canonicalize(sub.path),
+      );
+    }, testOn: 'posix');
   });
 }

@@ -126,6 +126,10 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsStringSync(file);
       }
+      Process.runSync('chmod', [
+        '+x',
+        p.join(root.path, 'build/bundle/demo'),
+      ]);
       File(p.join(root.path, _app.desktopEntry))
         ..createSync(recursive: true)
         ..writeAsStringSync('[Desktop Entry]\nExec=demo\n');
@@ -295,6 +299,38 @@ void main() {
         'tree png',
       );
     });
+
+    test(
+      'and skips symlinks inside an IconTree (followLinks: false)',
+      () async {
+        bundle();
+        final outside = Directory.systemTemp.createTempSync(
+          'xtask_icon_escape_',
+        );
+        addTearDown(() => outside.deleteSync(recursive: true));
+        final secret = File(p.join(outside.path, 'secret.png'))
+          ..writeAsStringSync('outside');
+        Link(p.join(root.path, 'icons/128x128/apps/evil.png'))
+          ..parent.createSync(recursive: true)
+          ..createSync(secret.path);
+        File(p.join(root.path, 'icons/128x128/apps/dev.example.demo.png'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('tree png');
+        const tree = LinuxApp(
+          binary: 'demo',
+          applicationId: 'dev.example.demo',
+          bundle: 'build/bundle',
+          desktopEntry: 'packaging/dev.example.demo.desktop',
+          icons: IconTree('icons'),
+        );
+        expect(await linuxAppInstall(tree)(context()), ExitCode.success);
+        final installed = LinuxAppPlaces.of(tree, home: home.path).icons;
+        expect(
+          File(p.join(installed, '128x128/apps/evil.png')).existsSync(),
+          isFalse,
+        );
+      },
+    );
 
     test('and uninstalling removes what it laid down, and only that', () async {
       bundle();

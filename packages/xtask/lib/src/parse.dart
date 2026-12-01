@@ -59,21 +59,27 @@ XtaskFile parseXtaskFile(String source, {Uri? sourceUrl}) {
   _refuseUnknownKeys(root, topLevelKeys, 'top-level key');
 
   final entry = root.nodes['entry'];
+  final fileEnv = root.nodes['env'];
   // Read for its shape and for the one rule that needs the tasks, and not
   // kept: which values are hidden is `secrets.dart`'s, read from the document
   // before this function has run — a run is masked from its first line, and
   // that can be a refusal of this very file.
   final secrets = _envNames(root, 'secret-env', null).toSet();
+  final fileEnvMap = Map<String, String>.unmodifiable(
+    _env(root, null, secrets),
+  );
   return XtaskFile(
     version: version,
     entry: entry == null ? null : _entry(entry),
     entrySpan: entry?.span,
+    env: fileEnvMap,
+    envSpan: fileEnv?.span,
     gates: Map.unmodifiable(_gates(root)),
     // Unmodifiable, and the order of `tasks` is why: its ORDER is load-bearing
     // — a gate set runs its tasks in the order they appear — and a map anybody
     // downstream can reorder is an order nobody can rely on.
     sets: Map.unmodifiable(_sets(root)),
-    tasks: Map.unmodifiable(_tasks(root, secrets)),
+    tasks: Map.unmodifiable(_tasks(root, secrets, fileEnvMap.keys)),
   );
 }
 
@@ -226,7 +232,11 @@ NamedSet _namedSet(YamlNode node, String name, SourceSpan keySpan) {
   );
 }
 
-Map<String, Task> _tasks(YamlMap root, Set<String> secrets) {
+Map<String, Task> _tasks(
+  YamlMap root,
+  Set<String> secrets,
+  Iterable<String> fileEnvKeys,
+) {
   final node = root.nodes['tasks'];
   if (node == null) {
     return const {};
@@ -242,7 +252,7 @@ Map<String, Task> _tasks(YamlMap root, Set<String> secrets) {
   final tasks = <String, Task>{};
   for (final key in _keyNodes(map)) {
     final name = _name(key, 'a task name');
-    tasks[name] = _task(map.nodes[name]!, name, key.span, secrets);
+    tasks[name] = _task(map.nodes[name]!, name, key.span, secrets, fileEnvKeys);
   }
   return tasks;
 }
@@ -254,6 +264,7 @@ Task _task(
   String name,
   SourceSpan keySpan,
   Set<String> secrets,
+  Iterable<String> fileEnvKeys,
 ) {
   final map = _asMap(node, 'task `$name`');
   _refuseUnknownKeys(map, taskKeys, 'key in task `$name`');
@@ -283,9 +294,7 @@ Task _task(
     workingDirectory: _optionalString(map, 'in', name),
     env: Map.unmodifiable(_env(map, name, secrets)),
     envPaths: Map.unmodifiable(_env(map, name, secrets, key: 'env-paths')),
-    envRequired: List.unmodifiable(
-      _optionalStringList(map, 'env-required', name),
-    ),
+    envRequired: _envNames(map, 'env-required', name),
     envUnset: _envNames(map, 'env-unset', name),
     needs: _names(map, 'needs', name),
     then: _names(map, 'then', name),
@@ -294,12 +303,17 @@ Task _task(
     interruptible: _flag(map, 'interruptible', 'task `$name`'),
     exclusive: _names(map, 'exclusive', name),
     alone: _flag(map, 'alone', 'task `$name`'),
+    interactive: _flag(map, 'interactive', 'task `$name`'),
     platforms: _platforms(map, name),
     unchanged: _optionalString(map, 'unchanged', name),
   );
   // The document is here and nowhere else, so this is where a rule whose
   // subject is a key can be told where that key is written.
-  _refuseIncoherent(task, (key) => map.nodes[key]?.span);
+  _refuseIncoherent(
+    task,
+    (key) => map.nodes[key]?.span,
+    fileEnvKeys: fileEnvKeys,
+  );
   return task;
 }
 
@@ -313,8 +327,16 @@ Task _task(
 /// This stays the only gate. A run does not validate first, and
 /// `BodyResolver._withMember` throws a `StateError` on a member that is not
 /// there, on the strength of the file having been refused here.
-void _refuseIncoherent(Task task, SourceSpan? Function(String key) keySpan) {
-  final wrong = incoherences(task, keySpan: keySpan);
+void _refuseIncoherent(
+  Task task,
+  SourceSpan? Function(String key) keySpan, {
+  Iterable<String> fileEnvKeys = const [],
+}) {
+  final wrong = incoherences(
+    task,
+    keySpan: keySpan,
+    fileEnvKeys: fileEnvKeys,
+  );
   if (wrong.isEmpty) {
     return;
   }
@@ -517,6 +539,8 @@ String _nonEmpty(String value, YamlNode node, String what) {
   throw XtaskFormatException('$what is empty', node.span);
 }
 
+final _topLevelMarker = RegExp(r'\$(?:all|each)(?![A-Za-z0-9_])');
+
 /// The map under [key] — `env:` or `env-paths:`, which hold the same names and
 /// the same text, read by one function so that the two cannot disagree about
 /// either.
@@ -527,7 +551,7 @@ String _nonEmpty(String value, YamlNode node, String what) {
 /// would have run everything before it first.
 Map<String, String> _env(
   YamlMap map,
-  String taskName,
+  String? taskName,
   Set<String> secrets, {
   String key = 'env',
 }) {
@@ -536,19 +560,40 @@ Map<String, String> _env(
     return const {};
   }
 
-  final envMap = _asMap(node, '`$key:` of task `$taskName`');
+  final of = taskName == null ? '' : ' of task `$taskName`';
+  final envMap = _asMap(node, '`$key:`$of');
   final env = <String, String>{};
+  final seen = <String, String>{};
   for (final keyNode in _keyNodes(envMap)) {
     final name = _name(keyNode, 'an environment variable name');
     if (name.contains('=')) {
       // `=` is what separates a name from its value in the environment the
       // child is handed, so a name holding one reaches it as `A=B=x`.
       throw XtaskFormatException(
-        '`$name` in `$key:` of task `$taskName` has an `=` in it, and an '
+        '`$name` in `$key:`$of has an `=` in it, and an '
         'environment variable name cannot: it is what separates the name '
         'from the value',
         keyNode.span,
       );
+    }
+    if (taskName == null) {
+      if (_topLevelMarker.firstMatch(name) case final match?) {
+        throw XtaskFormatException(
+          '`$name` in top-level `env:` writes `${match.group(0)}`, and '
+          'a variable name there is looked for as written',
+          keyNode.span,
+        );
+      }
+      final upper = name.toUpperCase();
+      if (seen[upper] case final first?) {
+        throw XtaskFormatException(
+          'top-level `env:` names one variable twice — `$first` and `$name`, '
+          'which Windows reads as one. Keep one (names are compared without '
+          'case, because Windows reads them that way)',
+          keyNode.span,
+        );
+      }
+      seen[upper] = name;
     }
     final valueNode = envMap.nodes[name]!;
     final value = valueNode.value;
@@ -559,13 +604,21 @@ Map<String, String> _env(
       // gone. Refusing costs a pair of quotes; coercing costs a wrong value
       // that looks right.
       throw XtaskFormatException(
-        '`$name` in `$key:` of task `$taskName` is not a string — quote it. '
+        '`$name` in `$key:`$of is not a string — quote it. '
         'An environment variable is text, and YAML reads an unquoted `1.10` '
         'as the number 1.1, which is not what was written',
         valueNode.span,
       );
     }
-    if (value.endsWith(eachMarker) &&
+    if (taskName == null) {
+      if (_topLevelMarker.firstMatch(value) case final match?) {
+        throw XtaskFormatException(
+          '`$name` in top-level `env:` writes `${match.group(0)}`, and '
+          'there is no set or member at the top level for it to stand for',
+          valueNode.span,
+        );
+      }
+    } else if (value.endsWith(eachMarker) &&
         secrets.any((s) => s.toUpperCase() == name.toUpperCase())) {
       // Compared without case, as `env-unset:` against `env:` is: a file
       // that passes here and means one variable on the Windows runner is
@@ -580,7 +633,7 @@ Map<String, String> _env(
     }
     if (key == 'env-paths' && leavesRoot(value)) {
       throw XtaskFormatException(
-        envPathLeavesRoot(task: taskName, name: name, written: value),
+        envPathLeavesRoot(task: taskName!, name: name, written: value),
         valueNode.span,
       );
     }

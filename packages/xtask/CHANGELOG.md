@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- `interactive: true` on `run:` tasks: inherits terminal stdio directly without
+  buffering, runs alone like `alone: true`, and leaves `SIGINT` (`Ctrl-C`) to
+  the child process while still stopping on `SIGTERM`.
+- Top-level `env:` on `xtask.yaml`: default environment variables inherited by
+  every task under ambient environment and under each task's `env-unset:`,
+  `env:`, and `env-paths:`; participates in `env-required:` and `secret-env:`.
+- Extended `VerbContext`:
+  - Per-call `env`, `unsetEnv`, `includeParentEnvironment`, `timeout`, and
+    `stdin` on `run`, `capture`, `tee`, and environment overrides on `which`,
+    backed by `startWith`, `locateWith`, `collectWith`, and `relayWith` (`start`
+    is optional when `startWith` is supplied).
+  - Cooperative interruption via `isInterrupted` / `interrupted`.
+  - `withScratchDir` authorizing temporary directories outside the repository
+    root while active.
+- Read-only in-process inspection APIs exported from `package:xtask/xtask.dart`:
+  `readTaskFile` (`TaskFileInfo`, `TaskInfo`) and `planMembers`.
+
+### Fixed
+
+- Bash completion no longer feeds untrusted `xtask --names` output to
+  `compgen -W`, preventing command execution on `<TAB>`.
+- Windows batch-shim guard now checks the resolved `executable` (and `dart` in
+  `projectEntry`) in addition to arguments.
+- `--check-ci` rejects unspaced shell operators (`||`, `&&`, `;`, `|`, `&`,
+  `<(`, `>(`) in command arguments and strips UTF-8 BOM consistently.
+- Hardened `env-required:`, symlink escape checks for default and explicit entry
+  points, `globs.dart` character-class `**/` scanning, and `_Writer.flush()`.
+
 ## 0.5.1
 
 ### Changed

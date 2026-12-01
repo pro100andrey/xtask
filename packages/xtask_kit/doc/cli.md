@@ -59,6 +59,13 @@ Each command goes to `~/.local/bin`: a link on Linux and macOS, a copy on
 Windows — no symlink without developer mode — with the libraries copied to
 `~/.local/lib`, which is `../lib` from the copy.
 
+On Windows, shared native libraries in `~/.local/lib` are tracked across all
+`xtask_kit`-installed CLI tools in `~/.local/share`: installing refuses to
+overwrite a differing library that belongs to another installed CLI tool or an
+unknown owner, upgrading retires libraries dropped by the new release when no
+other tool uses them, and uninstalling leaves shared libraries untouched while
+another installed tool still carries them.
+
 ## What is somebody else's
 
 That directory is not only this tool's, so the install replaces only what it
@@ -157,7 +164,8 @@ The install refuses with `1`, before anything is copied, without `HOME` (on
 Windows, `USERPROFILE`), where a bundle has not been built, where a command
 starts an executable no bundle has, where a bundle carries a library
 `forbiddenLibraries:` keeps out of it, where two bundles carry different files
-of one name, where a command's place on `PATH` is somebody else's, and where
+of one name, where a shared library in Windows `~/.local/lib` conflicts with
+another tool or foreign file, where a command's place on `PATH` is somebody else's, and where
 `~/.local/share/<name>` is. A file
 it cannot copy or remove answers `1` too, naming it; so does an uninstall
 without `HOME`. `0` is the tool installed, or removed.

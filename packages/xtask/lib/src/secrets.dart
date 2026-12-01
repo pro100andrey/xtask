@@ -157,6 +157,8 @@ Secrets readSecrets(
   );
 }
 
+final _marker = RegExp(r'\$(?:all|each)(?![A-Za-z0-9_])');
+
 /// The values the names in [document]'s `secret-env:` have in this run.
 ///
 /// **Every value the name has anywhere in the run**: what [environment] holds
@@ -198,6 +200,13 @@ Secrets secretsIn(
   return Secrets([
     for (final MapEntry(:key, :value) in environment.entries)
       if (names.contains(folded(key))) value,
+    if (document['env'] case final Map<Object?, Object?> fileEnv)
+      for (final MapEntry(:key, :value) in fileEnv.entries)
+        if (key is String &&
+            names.contains(folded(key)) &&
+            value is String &&
+            !_marker.hasMatch(value))
+          value,
     if (document['tasks'] case final Map<Object?, Object?> tasks)
       for (final task in tasks.values)
         if (task case {'env': final Map<Object?, Object?> env})

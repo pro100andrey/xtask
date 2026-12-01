@@ -49,19 +49,46 @@ Future<int> replaceDirectory(
       return ExitCode.taskFailed;
     }
   }
-  Directory(fresh).createSync(recursive: true);
-  final copied = await context.run(['cp', '-a', ...sources, fresh]);
+  try {
+    Directory(fresh).createSync(recursive: true);
+  } on FileSystemException catch (error) {
+    final reason = error.osError?.message ?? error.message;
+    context.log('${error.path ?? fresh}: $reason');
+    return ExitCode.taskFailed;
+  }
+  final copied = await context.run(['cp', '-a', '--', ...sources, fresh]);
   if (copied != ExitCode.success) {
     context.log('`cp -a` into $fresh exited with $copied');
     _removed(fresh);
     return ExitCode.taskFailed;
   }
-  markDirectory(fresh, owner: owner);
-  if (Directory(into).existsSync()) {
-    Directory(into).renameSync(old);
+  try {
+    markDirectory(fresh, owner: owner);
+    final hadInto = Directory(into).existsSync();
+    if (hadInto) {
+      Directory(into).renameSync(old);
+    }
+    try {
+      Directory(p.dirname(into)).createSync(recursive: true);
+      Directory(fresh).renameSync(into);
+    } on FileSystemException {
+      if (hadInto &&
+          Directory(old).existsSync() &&
+          !Directory(into).existsSync()) {
+        try {
+          Directory(old).renameSync(into);
+        } on FileSystemException {
+          // Best-effort rollback; report the primary swap failure.
+        }
+      }
+      rethrow;
+    }
+  } on FileSystemException catch (error) {
+    _removed(fresh);
+    final reason = error.osError?.message ?? error.message;
+    context.log('${error.path ?? into}: $reason');
+    return ExitCode.taskFailed;
   }
-  Directory(p.dirname(into)).createSync(recursive: true);
-  Directory(fresh).renameSync(into);
   // The swap is done and the install works; the earlier copy that will not
   // go is said, and cleared by the next run — not a reason to answer that
   // the install failed, which is the rule the CLI install keeps too.
@@ -71,15 +98,26 @@ Future<int> replaceDirectory(
   return ExitCode.success;
 }
 
-/// Removes the directory at [path] where there is one, and answers why it
-/// could not, or null where it is gone.
+/// Removes the filesystem entity at [path] where there is one, and answers
+/// why it could not, or null where it is gone.
 String? _removed(String path) {
-  final directory = Directory(path);
-  if (!directory.existsSync()) {
+  final type = FileSystemEntity.typeSync(path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) {
     return null;
   }
   try {
-    directory.deleteSync(recursive: true);
+    switch (type) {
+      case FileSystemEntityType.directory:
+        Directory(path).deleteSync(recursive: true);
+      case FileSystemEntityType.link:
+        Link(path).deleteSync();
+      case FileSystemEntityType.file:
+      case FileSystemEntityType.pipe:
+      case FileSystemEntityType.unixDomainSock:
+        File(path).deleteSync();
+      case FileSystemEntityType.notFound:
+        return null;
+    }
     return null;
   } on FileSystemException catch (failure) {
     return 'cannot be removed: ${failure.osError?.message ?? failure.message}'
@@ -108,12 +146,34 @@ void markDirectory(String directory, {required String owner}) =>
 /// install's. Deleted whole, the mark could go first, and what was left
 /// would read as somebody else's for good.
 void deleteMarkLast(Directory directory) {
+  final markFile = File(p.join(directory.path, ownerMark));
+  final savedMark =
+      FileSystemEntity.typeSync(markFile.path, followLinks: false) ==
+          FileSystemEntityType.file
+      ? markFile.readAsBytesSync()
+      : null;
   for (final entry in directory.listSync(followLinks: false)) {
     if (p.basename(entry.path) != ownerMark) {
       entry.deleteSync(recursive: true);
     }
   }
-  directory.deleteSync(recursive: true);
+  if (savedMark != null &&
+      FileSystemEntity.typeSync(markFile.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+    markFile.deleteSync();
+  }
+  try {
+    directory.deleteSync();
+  } on FileSystemException {
+    if (savedMark != null && directory.existsSync()) {
+      try {
+        markFile.writeAsBytesSync(savedMark);
+      } on FileSystemException {
+        // Best-effort restore of ownerMark when directory deletion fails.
+      }
+    }
+    rethrow;
+  }
 }
 
 /// What shows a directory without [ownerMark] to be one an earlier install
@@ -159,11 +219,19 @@ String? notOurDirectory(
   }
   final mark = File(p.join(path, ownerMark));
   if (type == FileSystemEntityType.directory) {
-    if (mark.existsSync()) {
-      if (mark.readAsStringSync().trim() == owner) {
-        return null;
+    final markType = FileSystemEntity.typeSync(mark.path, followLinks: false);
+    if (markType == FileSystemEntityType.file) {
+      try {
+        if (mark.readAsStringSync().trim() == owner) {
+          return null;
+        }
+      } on FileSystemException catch (error) {
+        return 'cannot read ${mark.path}: '
+            '${error.osError?.message ?? error.message}';
       }
-    } else if (adopt != null && _earlier(path, adopt, links)) {
+    } else if (markType == FileSystemEntityType.notFound &&
+        adopt != null &&
+        _earlier(path, adopt, links)) {
       return null;
     }
   }
