@@ -57,6 +57,7 @@ final class PubPackage {
   const PubPackage(
     this.directory, {
     this.changelog = 'CHANGELOG.md',
+    this.requireChangelog = true,
     this.waits = registryWaits,
     this.alreadyServed = AlreadyServed.refuse,
     this.waitUntilServed = true,
@@ -68,6 +69,11 @@ final class PubPackage {
 
   /// Its changelog, from [directory].
   final String changelog;
+
+  /// Whether [changelog] must exist and name the version in a heading before
+  /// publishing. Defaults to true for public packages; set false for private
+  /// registries or packages published without changelogs.
+  final bool requireChangelog;
 
   /// The pauses before each look at the registry after the upload; how long
   /// that wait may take is their sum.
@@ -206,17 +212,189 @@ Set<String> servedVersions(String body) {
   }
 }
 
+final _pubPackageName = RegExp(r'^[a-z_][a-z0-9_]*$');
+final _unsafeYamlValue = RegExp(r"[\r\n']");
+
+/// A [RegistryProbe] resolving `<package>` in a throwaway scratch `PUB_CACHE`
+/// via `dart pub get`.
+///
+/// Useful for private or authenticated pub registries where unauthenticated
+/// `GET /api/packages/<package>` returns 401/403, while `dart pub get` uses
+/// Dart's configured pub credential store.
+RegistryProbe pubGetProbe(
+  VerbContext context, {
+  String dartExecutable = 'dart',
+  String sdkConstraint = '>=3.0.0 <4.0.0',
+  Duration timeout = const Duration(seconds: 60),
+}) => (registry, package) {
+  if (!_pubPackageName.hasMatch(package)) {
+    return Future<Set<String>>.error(
+      RegistryUnavailable('invalid package name `$package`'),
+    );
+  }
+  final uri = Uri.tryParse(registry);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      _unsafeYamlValue.hasMatch(registry)) {
+    return Future<Set<String>>.error(
+      RegistryUnavailable('invalid registry URL `$registry`'),
+    );
+  }
+  if (_unsafeYamlValue.hasMatch(sdkConstraint)) {
+    return Future<Set<String>>.error(
+      const RegistryUnavailable('invalid SDK constraint'),
+    );
+  }
+
+  return context.withScratchDir((scratch) async {
+    final cacheDir = Directory(p.join(scratch.path, 'cache'))..createSync();
+    final probeDir = Directory(p.join(scratch.path, 'probe'))..createSync();
+    File(p.join(probeDir.path, 'pubspec.yaml')).writeAsStringSync(
+      'name: xtask_pub_probe\n'
+      'publish_to: none\n\n'
+      'environment:\n'
+      "  sdk: '$sdkConstraint'\n\n"
+      'dependencies:\n'
+      '  $package:\n'
+      "    hosted: '$registry'\n"
+      '    version: any\n',
+    );
+
+    final result = await context.capture(
+      [dartExecutable, 'pub', 'get', '--no-precompile'],
+      workingDirectory: probeDir.path,
+      env: {'PUB_CACHE': cacheDir.path},
+      timeout: timeout,
+    );
+    if (result.exitCode == ExitCode.success) {
+      final versions = _versionsFromPubGet(
+        cacheDir: cacheDir,
+        probeDir: probeDir,
+        registry: uri,
+        package: package,
+        allowLockFallback: true,
+      );
+      if (versions != null) {
+        return versions;
+      }
+      throw const RegistryUnavailable(
+        'pub get succeeded without recording served versions',
+      );
+    }
+
+    // `dart pub get` populates `.cache/<package>-versions.json` before
+    // running the solver; if the solver failed due to SDK/prerelease
+    // mismatches, the registry still served the version listing.
+    final cached = _versionsFromPubGet(
+      cacheDir: cacheDir,
+      probeDir: probeDir,
+      registry: uri,
+      package: package,
+      allowLockFallback: false,
+    );
+    if (cached != null) {
+      return cached;
+    }
+
+    final combined = '${result.stderr}\n${result.stdout}'.trim();
+    final lower = combined.toLowerCase();
+    if (lower.contains('could not find package $package') ||
+        lower.contains("package $package doesn't exist") ||
+        lower.contains("depends on $package any which doesn't exist") ||
+        lower.contains('no versions of $package match')) {
+      return const <String>{};
+    }
+    final firstLine = combined
+        .split(RegExp(r'\r?\n'))
+        .map((line) => line.trim())
+        .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+    throw RegistryUnavailable(
+      firstLine.isEmpty
+          ? 'dart pub get exited with ${result.exitCode}'
+          : firstLine,
+    );
+  }, prefix: 'xtask_pub_probe_');
+};
+
+Set<String>? _versionsFromPubGet({
+  required Directory cacheDir,
+  required Directory probeDir,
+  required Uri registry,
+  required String package,
+  required bool allowLockFallback,
+}) {
+  try {
+    final hostedDir = Directory(p.join(cacheDir.path, 'hosted'));
+    if (hostedDir.existsSync()) {
+      File? fallback;
+      for (final entity in hostedDir.listSync(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File &&
+            p.basename(entity.parent.path) == '.cache' &&
+            p.basename(entity.path) == '$package-versions.json') {
+          if (_matchesHostedHost(hostedDir, entity, registry.host)) {
+            return servedVersions(entity.readAsStringSync());
+          }
+          fallback ??= entity;
+        }
+      }
+      if (fallback != null) {
+        return servedVersions(fallback.readAsStringSync());
+      }
+    }
+    if (!allowLockFallback) {
+      return null;
+    }
+    final lockFile = File(p.join(probeDir.path, 'pubspec.lock'));
+    if (lockFile.existsSync()) {
+      final lock = readPubspec(lockFile.readAsStringSync());
+      if (lock['packages'] case final Map<Object?, Object?> packages) {
+        if (packages[package] case final Map<Object?, Object?> pkgEntry) {
+          if (pkgEntry['version'] case final String version) {
+            return {version};
+          }
+        }
+      }
+    }
+    return null;
+  } on FormatException catch (error) {
+    throw RegistryUnavailable(error.message);
+  } on FileSystemException catch (error) {
+    throw RegistryUnavailable(error.osError?.message ?? '$error');
+  }
+}
+
+bool _matchesHostedHost(Directory hostedDir, File file, String host) {
+  final rel = p.relative(file.path, from: hostedDir.path);
+  final segments = p.split(rel);
+  if (segments.isEmpty) {
+    return false;
+  }
+  final dirName = segments.first.toLowerCase();
+  final target = host.toLowerCase();
+  return dirName == target || dirName.startsWith('$target%3a');
+}
+
 /// `do:` a verb publishing [package] to pub ([publishToPub]).
 ///
-/// [probe] asks the registry what it serves ([askRegistry] unless given);
-/// [pause] waits between looks after the upload, and is a parameter for the
-/// same reason [probe] is.
+/// [probe] (or per-context [probeFor]) asks the registry what it serves
+/// ([askRegistry] unless given); [pause] waits between looks after the upload,
+/// and is a parameter for the same reason [probe] is.
 Verb pubPublish(
   PubPackage package, {
   RegistryProbe probe = askRegistry,
+  RegistryProbe Function(VerbContext)? probeFor,
   Future<void> Function(Duration delay)? pause,
 }) =>
-    (context) => publishToPub(context, package, probe: probe, pause: pause);
+    (context) => publishToPub(
+      context,
+      package,
+      probe: probeFor?.call(context) ?? probe,
+      pause: pause,
+    );
 
 /// Publishes [package] to pub and answers with an [ExitCode] — one of the
 /// three endings a publish has.
@@ -330,21 +508,23 @@ Future<int> publishToPub(
     }
   }
 
-  final changelog = File(p.join(directory.path, package.changelog));
-  if (!changelog.existsSync()) {
-    context.log(
-      'there is no ${package.changelog} in ${package.directory} to say what '
-      '$version is; write it before the version goes out',
-    );
-    return ExitCode.taskFailed;
-  }
-  if (!changelogNames(changelog.readAsStringSync(), version)) {
-    context.log(
-      '${package.changelog} in ${package.directory} names no $version in a '
-      'heading — what was uploaded is what pub.dev shows for the version, '
-      'and it cannot be corrected after. Name it first: `## $version`',
-    );
-    return ExitCode.taskFailed;
+  if (package.requireChangelog) {
+    final changelog = File(p.join(directory.path, package.changelog));
+    if (!changelog.existsSync()) {
+      context.log(
+        'there is no ${package.changelog} in ${package.directory} to say what '
+        '$version is; write it before the version goes out',
+      );
+      return ExitCode.taskFailed;
+    }
+    if (!changelogNames(changelog.readAsStringSync(), version)) {
+      context.log(
+        '${package.changelog} in ${package.directory} names no $version in a '
+        'heading — what was uploaded is what pub.dev shows for the version, '
+        'and it cannot be corrected after. Name it first: `## $version`',
+      );
+      return ExitCode.taskFailed;
+    }
   }
 
   // From the root and about the package only: that is the whole of what
@@ -594,6 +774,7 @@ Future<int> _tagged(
     package.directory,
     pattern: pattern,
     changelog: package.changelog,
+    requireChangelog: package.requireChangelog,
   );
   if (tagged != ExitCode.success) {
     context.log(

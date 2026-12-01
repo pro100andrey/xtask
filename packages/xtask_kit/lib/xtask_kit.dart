@@ -29,6 +29,15 @@ export 'src/cli.dart'
         installCli,
         uninstallCli,
         uninstallCliWithOutcome;
+export 'src/drift.dart'
+    show
+        FileSnapshot,
+        SnapshotDiff,
+        assertFilesUnchanged,
+        diffSnapshots,
+        sha256Bytes,
+        sha256Hex,
+        snapshotFiles;
 export 'src/home.dart' show dataHome, homeOf;
 export 'src/linux_app.dart'
     show
@@ -43,6 +52,13 @@ export 'src/linux_app.dart'
         missingFromBundle;
 export 'src/on_path.dart' show onPathLine;
 export 'src/package_tests.dart' show packageTests, runPackageTests, usesFlutter;
+export 'src/pub_ready.dart'
+    show
+        PubReadyIssue,
+        PubReadyOptions,
+        checkPubReady,
+        inspectPubPackage,
+        pubReady;
 export 'src/publish.dart'
     show
         AlreadyServed,
@@ -53,6 +69,7 @@ export 'src/publish.dart'
         changelogNames,
         manifestField,
         needsUnserved,
+        pubGetProbe,
         pubPublish,
         publishToPub,
         publishedFiles,
@@ -60,6 +77,8 @@ export 'src/publish.dart'
         servedVersions,
         uncommittedRefusal,
         untrackedRefusal;
+export 'src/publish_workspace.dart'
+    show pubPublishWorkspace, publishWorkspace, workspacePublishOrder;
 export 'src/release_tag.dart'
     show
         changelogEntry,
@@ -77,6 +96,17 @@ export 'src/replace.dart'
         ownerMark,
         pointLink,
         replaceDirectory;
+export 'src/versions.dart'
+    show
+        VersionBump,
+        VersionFile,
+        applyVersionBump,
+        bumpVersions,
+        checkVersions,
+        nextVersion,
+        parseNextVersion,
+        updatePubspecVersion,
+        verifyVersions;
 export 'src/vscode.dart'
     show
         ProfileNames,

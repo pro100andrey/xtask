@@ -19,6 +19,14 @@ like any verb of the project's own.
 | `bashScript` | A project's shell script run under bash — on Windows Git's bash, never WSL's launcher. | [doc/bash.md](doc/bash.md) |
 | `packageTests` | One package's tests, with `flutter test` or `dart test` as its pubspec needs. | [doc/package-tests.md](doc/package-tests.md) |
 | `pubPublish` | A package published to pub after the checks an upload needs, then waited for until the registry serves it. | [doc/publish.md](doc/publish.md) |
+| `pubReady` | Pre-release checks (`pubspec.yaml`, README, license, changelog, hosted deps, `pub publish --dry-run`). | — |
+| `pubPublishWorkspace` | Dependency-ordered multi-package publishing (using `pubGetProbe` for private hosted registries). | — |
+| `checkVersions`, `bumpVersions` | Synchronized version verification and bumping across workspace packages and extra files. | — |
+
+### Helpers
+
+- `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Hex` — pure-Dart SHA-256 snapshot and drift detection around an action.
+- `pubGetProbe` — registry probe resolving packages in a scratch `PUB_CACHE` via `dart pub get` (useful for authenticated private hosted registries).
 
 ## Example
 

@@ -66,6 +66,7 @@ String? changelogEntry(String text, String version) {
 Verb pubTagRelease({
   String pattern = releaseTagPattern,
   String changelog = 'CHANGELOG.md',
+  bool requireChangelog = true,
   bool? prerelease,
   bool? latest,
 }) => (context) async {
@@ -82,6 +83,7 @@ Verb pubTagRelease({
     commit: context.args.length == 2 ? context.args[1] : 'HEAD',
     pattern: pattern,
     changelog: changelog,
+    requireChangelog: requireChangelog,
     prerelease: prerelease,
     latest: latest,
   );
@@ -113,6 +115,7 @@ Future<int> tagRelease(
   String commit = 'HEAD',
   String pattern = releaseTagPattern,
   String changelog = 'CHANGELOG.md',
+  bool requireChangelog = true,
   String remote = 'origin',
   bool? prerelease,
   bool? latest,
@@ -182,14 +185,17 @@ Future<int> tagRelease(
   }
 
   final log = await git(['show', '$sha:$at$changelog']);
-  final notes = log.exitCode == 0 ? changelogEntry(log.stdout, version) : null;
-  if (notes == null) {
+  final rawNotes = log.exitCode == 0
+      ? changelogEntry(log.stdout, version)
+      : null;
+  if (rawNotes == null && requireChangelog) {
     context.log(
       '$at$changelog of $commit names no $version in a heading, so '
       '$release has no notes to release with',
     );
     return ExitCode.taskFailed;
   }
+  final notes = rawNotes ?? '';
 
   // here: made where missing, a refusal where it is at another commit
   final local = await git([

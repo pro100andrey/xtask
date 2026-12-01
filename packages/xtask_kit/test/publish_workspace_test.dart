@@ -1,0 +1,491 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+import 'package:xtask/xtask.dart';
+import 'package:xtask_kit/xtask_kit.dart';
+
+void main() {
+  late Directory root;
+  late List<String> logged;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('xtask_kit_ws_publish_');
+    logged = <String>[];
+    addTearDown(() => root.deleteSync(recursive: true));
+  });
+
+  String git(List<String> args, {String? dir}) {
+    final result = Process.runSync(
+      'git',
+      args,
+      workingDirectory: dir ?? root.path,
+    );
+    if (result.exitCode != 0) {
+      fail('git ${args.join(' ')}: ${result.stderr}');
+    }
+    return (result.stdout as String).trim();
+  }
+
+  void writePkg(
+    String rel, {
+    required String name,
+    String version = '1.0.0',
+    List<String> deps = const [],
+    String? publishTo,
+    bool withChangelog = true,
+  }) {
+    final dir = Directory(p.join(root.path, rel))..createSync(recursive: true);
+    final depLines = deps.isEmpty
+        ? ''
+        : 'dependencies:\n${deps.map((d) => '  $d: ^1.0.0').join('\n')}\n';
+    final publishLine = publishTo == null ? '' : 'publish_to: $publishTo\n';
+    File(p.join(dir.path, 'pubspec.yaml')).writeAsStringSync('''
+name: $name
+version: $version
+$publishLine
+environment:
+  sdk: ^3.12.0
+$depLines''');
+    File(p.join(dir.path, 'lib', '$name.dart'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('// $name\n');
+    if (withChangelog) {
+      File(p.join(dir.path, 'CHANGELOG.md')).writeAsStringSync(
+        '# Changelog\n\n## $version\n\n- Release.\n',
+      );
+    }
+  }
+
+  String dryRunListing(String rel) {
+    final name = p.basename(rel);
+    return 'Publishing $name 1.0.0 to https://pub.dev:\n'
+        '├── lib\n'
+        '│   └── $name.dart (<1 KB)\n'
+        '└── pubspec.yaml (<1 KB)\n';
+  }
+
+  group('workspacePublishOrder', () {
+    test(
+      'orders dependencies before dependents and skips publish_to: none',
+      () {
+        writePkg('packages/app', name: 'app', deps: ['core', 'private_pkg']);
+        writePkg('packages/mid', name: 'mid', deps: ['core']);
+        writePkg('packages/core', name: 'core');
+        writePkg('packages/private', name: 'private_pkg', publishTo: 'none');
+
+        expect(
+          workspacePublishOrder(root.path, const [
+            'packages/app',
+            'packages/private',
+            'packages/mid',
+            'packages/core',
+          ]),
+          ['packages/core', 'packages/app', 'packages/mid'],
+        );
+
+        expect(
+          () => workspacePublishOrder(
+            root.path,
+            const ['packages/private'],
+            skipPrivate: false,
+          ),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test('detects dependency cycles', () {
+      writePkg('packages/a', name: 'a', deps: ['b']);
+      writePkg('packages/b', name: 'b', deps: ['a']);
+
+      expect(
+        () => workspacePublishOrder(root.path, const [
+          'packages/a',
+          'packages/b',
+        ]),
+        throwsFormatException,
+      );
+    });
+  });
+
+  group('publishWorkspace & PubPackage.requireChangelog', () {
+    test(
+      'publishes in topological order and waits only for depended-on packages',
+      () async {
+        git(['init', '-q']);
+        git(['config', 'user.email', 'test@example.com']);
+        git(['config', 'user.name', 'Test']);
+
+        writePkg(
+          'packages/top',
+          name: 'top',
+          deps: ['base'],
+          withChangelog: false,
+        );
+        writePkg('packages/base', name: 'base', withChangelog: false);
+        git(['add', '-A']);
+        git(['commit', '-q', '-m', 'init']);
+
+        final publishedOrder = <String>[];
+        final probeCounts = <String, int>{};
+        final served = <String, Set<String>>{};
+
+        final ctx = VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: root.path,
+          log: logged.add,
+          startWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv.take(3).join(' ') == 'dart pub publish') {
+                  publishedOrder.add(workingDirectory!);
+                  return ExitCode.success;
+                }
+                return ExitCode.success;
+              },
+          start: (_, {workingDirectory}) async => ExitCode.success,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv[0] == 'git' && argv[1] == 'status') {
+                  return (exitCode: 0, stdout: '', stderr: '');
+                }
+                if (argv[0] == 'git' && argv[1] == 'ls-files') {
+                  final r = Process.runSync(
+                    'git',
+                    argv.skip(1).toList(),
+                    workingDirectory: p.join(
+                      root.path,
+                      workingDirectory ?? '.',
+                    ),
+                  );
+                  return (
+                    exitCode: r.exitCode,
+                    stdout: r.stdout as String,
+                    stderr: r.stderr as String,
+                  );
+                }
+                if (argv.take(3).join(' ') == 'dart pub publish') {
+                  return (
+                    exitCode: 0,
+                    stdout: dryRunListing(workingDirectory!),
+                    stderr: '',
+                  );
+                }
+                return (exitCode: 0, stdout: '', stderr: '');
+              },
+        );
+
+        final code = await publishWorkspace(
+          ctx,
+          const ['packages/top', 'packages/base'],
+          requireChangelog: false,
+          waits: const [Duration.zero],
+          probe: (_, pkg) async {
+            probeCounts[pkg] = (probeCounts[pkg] ?? 0) + 1;
+            // Probes: 1st pre-publish, 2nd pre-upload, 3rd post-upload wait.
+            if (probeCounts[pkg]! >= 3) {
+              served[pkg] = const {'1.0.0'};
+            }
+            return served[pkg] ?? const {};
+          },
+          pause: (_) async {},
+        );
+
+        expect(code, ExitCode.success, reason: logged.join('\n'));
+        expect(publishedOrder, ['packages/base', 'packages/top']);
+        expect(
+          probeCounts['base'],
+          3,
+          reason: 'base waits because top depends on it',
+        );
+        expect(probeCounts['top'], 2, reason: 'leaf skips post-upload wait');
+      },
+    );
+  });
+
+  group('pubGetProbe', () {
+    test('reads versions from hosted .cache JSON, handles unpublished errors, '
+        'and rejects unsafe inputs', () async {
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logged.add,
+        start: (_, {workingDirectory}) async => 0,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              final pubCache = env!['PUB_CACHE']!;
+              expect(argv, ['dart', 'pub', 'get', '--no-precompile']);
+              final pubspecText = File(
+                p.join(workingDirectory!, 'pubspec.yaml'),
+              ).readAsStringSync();
+              if (pubspecText.contains('served_pkg:')) {
+                File(
+                    p.join(
+                      pubCache,
+                      'hosted',
+                      'pub.internal',
+                      '.cache',
+                      'served_pkg-versions.json',
+                    ),
+                  )
+                  ..createSync(recursive: true)
+                  ..writeAsStringSync(
+                    jsonEncode({
+                      'versions': [
+                        {'version': '1.0.0'},
+                        {'version': '1.1.0'},
+                      ],
+                    }),
+                  );
+                return (exitCode: 0, stdout: '', stderr: '');
+              }
+              if (pubspecText.contains('missing_pkg:')) {
+                return (
+                  exitCode: 69,
+                  stdout: '',
+                  stderr:
+                      'Could not find package missing_pkg at https://pub.internal.',
+                );
+              }
+              return (
+                exitCode: 69,
+                stdout: '',
+                stderr: 'Unauthorized 401 from https://pub.internal',
+              );
+            },
+      );
+
+      final probe = pubGetProbe(ctx);
+      expect(
+        await probe('https://pub.internal', 'served_pkg'),
+        {'1.0.0', '1.1.0'},
+      );
+      expect(await probe('https://pub.internal', 'missing_pkg'), isEmpty);
+      await expectLater(
+        probe('https://pub.internal', 'auth_fail_pkg'),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+      await expectLater(
+        probe('https://pub.internal', 'bad-pkg;name'),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+      await expectLater(
+        probe('ftp://invalid.example', 'good_pkg'),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+      await expectLater(
+        probe("https://pub.internal/'inject", 'good_pkg'),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+      await expectLater(
+        pubGetProbe(ctx, sdkConstraint: "bad'quote")(
+          'https://pub.internal',
+          'good_pkg',
+        ),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+    });
+
+    test('uses cached JSON on solver failure, falls back to pubspec.lock, '
+        'and scopes does-not-exist text to package', () async {
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logged.add,
+        start: (_, {workingDirectory}) async => 0,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              final pubCache = env!['PUB_CACHE']!;
+              final pubspecText = File(
+                p.join(workingDirectory!, 'pubspec.yaml'),
+              ).readAsStringSync();
+              if (pubspecText.contains('pre_only:')) {
+                File(
+                    p.join(
+                      pubCache,
+                      'hosted',
+                      'pub.internal%3a8080',
+                      '.cache',
+                      'pre_only-versions.json',
+                    ),
+                  )
+                  ..createSync(recursive: true)
+                  ..writeAsStringSync(
+                    jsonEncode({
+                      'versions': [
+                        {'version': '2.0.0-dev.1'},
+                      ],
+                    }),
+                  );
+                return (
+                  exitCode: 69,
+                  stdout: '',
+                  stderr: 'no versions of pre_only match',
+                );
+              }
+              if (pubspecText.contains('lock_only:')) {
+                File(
+                  p.join(workingDirectory, 'pubspec.lock'),
+                ).writeAsStringSync(
+                  'packages:\n  lock_only:\n    version: "1.4.0"\n',
+                );
+                return (exitCode: 0, stdout: '', stderr: '');
+              }
+              return (
+                exitCode: 69,
+                stdout: '',
+                stderr: "TLS certificate file doesn't exist",
+              );
+            },
+      );
+
+      final probe = pubGetProbe(ctx);
+      expect(await probe('https://pub.internal:8080', 'pre_only'), {
+        '2.0.0-dev.1',
+      });
+      expect(await probe('https://pub.internal', 'lock_only'), {'1.4.0'});
+      await expectLater(
+        probe('https://pub.internal', 'cert_broken'),
+        throwsA(isA<RegistryUnavailable>()),
+      );
+    });
+
+    test('pubPublishWorkspace handles empty args, all-private workspace, '
+        'probeFor, waitForLeaves, tag + requireChangelog: false, and '
+        'unsafe paths', () async {
+      final remote = Directory.systemTemp.createTempSync('xtask_ws_remote_');
+      addTearDown(() => remote.deleteSync(recursive: true));
+      git(['init', '-q', '--bare', remote.path]);
+      git(['init', '-q']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test']);
+      git(['remote', 'add', 'origin', remote.path]);
+      writePkg('packages/private_only', name: 'priv', publishTo: 'none');
+      writePkg('packages/solo', name: 'solo', withChangelog: false);
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', 'init']);
+
+      expect(
+        () => workspacePublishOrder(root.path, const ['C:escape']),
+        throwsFormatException,
+      );
+      expect(
+        () => workspacePublishOrder(root.path, const ['  ']),
+        throwsFormatException,
+      );
+
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logged.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+        locate: (_, {workingDirectory}) => null,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              if (argv[0] == 'git' && argv[1] == 'status') {
+                return (exitCode: 0, stdout: '', stderr: '');
+              }
+              if (argv[0] == 'git') {
+                final r = Process.runSync(
+                  'git',
+                  argv.skip(1).toList(),
+                  workingDirectory: workingDirectory == null
+                      ? root.path
+                      : p.join(root.path, workingDirectory),
+                );
+                return (
+                  exitCode: r.exitCode,
+                  stdout: r.stdout as String,
+                  stderr: r.stderr as String,
+                );
+              }
+              if (argv.take(3).join(' ') == 'dart pub publish') {
+                return (
+                  exitCode: 0,
+                  stdout: dryRunListing(workingDirectory!),
+                  stderr: '',
+                );
+              }
+              return (exitCode: 0, stdout: '', stderr: '');
+            },
+      );
+
+      expect(await pubPublishWorkspace()(ctx), ExitCode.taskFailed);
+      expect(
+        await publishWorkspace(ctx, const ['packages/private_only']),
+        ExitCode.success,
+      );
+
+      var soloProbes = 0;
+      final taggedCode = await pubPublishWorkspace(
+        packages: const ['packages/solo'],
+        requireChangelog: false,
+        waitForLeaves: true,
+        tag: releaseTagPattern,
+        waits: const [Duration.zero],
+        probeFor: (_) => (_, _) async {
+          soloProbes++;
+          return soloProbes >= 3 ? const {'1.0.0'} : const {};
+        },
+        pause: (_) async {},
+      )(ctx);
+      expect(taggedCode, ExitCode.success, reason: logged.join('\n'));
+      expect(soloProbes, 3);
+      final tagCheck = Process.runSync(
+        'git',
+        ['rev-parse', '-q', '--verify', 'refs/tags/solo-v1.0.0'],
+        workingDirectory: root.path,
+      );
+      expect(tagCheck.exitCode, 0);
+    });
+  });
+}
