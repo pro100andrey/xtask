@@ -1,0 +1,206 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+void main() {
+  group('xtask_ship barrel exports & cross-module integration', () {
+    test('registers all release verbs cleanly from barrel import', () {
+      const appleApp = AppleApp(
+        bundleId: 'com.example.demo',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        ascApiKey: AscApiKey.env(),
+      );
+      const androidApp = AndroidApp(
+        packageName: 'com.example.demo',
+        keystore: AndroidKeystoreConfig.env(),
+      );
+      const playTarget = GooglePlayTarget(
+        packageName: 'com.example.demo',
+        auth: ServiceAccountPlayAuth.env(),
+      );
+      const msixConfig = MsixConfig(
+        identityName: 'Example.Demo',
+        publisher: 'CN=00000000-0000-0000-0000-000000000000',
+        displayName: 'Demo',
+        publisherDisplayName: 'Example',
+        executable: 'demo.exe',
+      );
+      const storeTarget = MicrosoftStoreTarget(applicationId: '9NBLGGH4R315');
+      const directConfig = DirectReleaseConfig(
+        tag: 'v1.0.0',
+        assets: ['dist/demo.zip'],
+      );
+      final backend = MemoryVaultBackend();
+      final syncConfig = CertSyncConfig.backend(
+        backend: backend,
+        passphrase: const InlineSecret('vault-passphrase'),
+      );
+      final checkConfig = CertCheckConfig.backend(
+        backend: backend,
+        passphrase: const InlineSecret('vault-passphrase'),
+      );
+
+      final verbs = <String, Verb>{
+        'apple-ipa': appleBuildIpa(appleApp),
+        'apple-pkg': appleBuildMacosPkg(
+          appleApp,
+          outputPkgPath: 'build/demo.pkg',
+        ),
+        'apple-dmg': appleBuildMacosDmg(appleApp, outputPath: 'build/demo.dmg'),
+        'apple-notarize': appleNotarize(
+          'build/demo.dmg',
+          const NotarizationOptions(ascApiKey: AscApiKey.env()),
+        ),
+        'apple-upload': appStoreUpload(
+          appleApp,
+          artifactPath: 'build/demo.ipa',
+        ),
+        'android-aab': androidBuildBundle(androidApp),
+        'android-apk': androidBuildApk(androidApp),
+        'play-upload': googlePlayUpload(
+          target: playTarget,
+          bundlePath: 'build/demo.aab',
+        ),
+        'windows-msix': windowsBuildMsix(
+          config: msixConfig,
+          outputPath: 'build/demo.msix',
+        ),
+        'windows-installer': windowsBuildInstaller(
+          installer: const InnoSetupConfig(
+            scriptPath: 'windows/setup.iss',
+            outputPath: 'build/setup.exe',
+          ),
+        ),
+        'ms-store-upload': microsoftStoreUpload(
+          target: storeTarget,
+          packagePath: 'build/demo.msix',
+        ),
+        'ms-store-cli': microsoftStoreCliUpload(inputPath: 'build/demo.msix'),
+        'direct-release': directReleaseUpload(directConfig),
+        'certs-sync': certsSync(syncConfig),
+        'certs-check': certsCheck(checkConfig),
+        'devices-register': appleDevicesRegister(
+          const AppleDevicesRegisterConfig(ascApiKey: AscApiKey.env()),
+        ),
+      };
+
+      expect(verbs, hasLength(16));
+    });
+
+    test('chains version, release notes, ZIP, crypto vault, and MSIX manifest '
+        'end-to-end', () async {
+      final root = Directory.systemTemp.createTempSync('xtask_ship_barrel_');
+      addTearDown(() => root.deleteSync(recursive: true));
+
+      File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('''
+name: demo_app
+version: 2.3.4+56
+''');
+      File(p.join(root.path, 'CHANGELOG.md')).writeAsStringSync('''
+# Changelog
+
+## 2.3.4
+
+- Unified release pipeline.
+''');
+
+      final ctx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: (_) {},
+        start: (_, {workingDirectory}) async => ExitCode.success,
+      );
+
+      final appVersion = await resolveAppVersion(ctx);
+      expect(appVersion.iosShortVersion, '2.3.4');
+      expect(appVersion.iosBundleVersion, '56');
+      expect(appVersion.androidVersionCode, 56);
+      expect(appVersion.msixStoreVersion, '2.3.4.0');
+      expect(appVersion.msixSideloadVersion, '2.3.4.56');
+
+      final notes = await loadReleaseNotes(
+        ctx,
+        const ChangelogReleaseNotes(),
+        version: '$appVersion',
+      );
+      expect(
+        validateReleaseNotes(
+          notes,
+          maxChars: googlePlayReleaseNotesMaxChars,
+          storeName: 'Google Play',
+        ),
+        isEmpty,
+      );
+      expect(appStoreMaxReleaseNotesLength, appStoreReleaseNotesMaxChars);
+      expect(
+        microsoftStoreMaxReleaseNotesLength,
+        microsoftStoreReleaseNotesMaxChars,
+      );
+
+      // Build a minimal MSIX ZIP via ZipWriter and verify via
+      // verifyWindowsArtifact.
+      const msixConfig = MsixConfig(
+        identityName: 'Example.Demo',
+        publisher: 'CN=11111111-2222-3333-4444-555555555555',
+        displayName: 'Demo App',
+        publisherDisplayName: 'Example Corp',
+        executable: 'demo.exe',
+      );
+      final manifestXml = generateAppxManifestXml(msixConfig, appVersion);
+      final msixFile = File(p.join(root.path, 'demo.msix'));
+      writeZipFile(msixFile, [
+        ZipEntry(
+          name: 'AppxManifest.xml',
+          bytes: Uint8List.fromList(utf8.encode(manifestXml)),
+        ),
+      ]);
+      final info = await verifyWindowsArtifact(
+        ctx,
+        'demo.msix',
+        expectedMsix: msixConfig,
+        expectedVersion: appVersion,
+      );
+      expect(info.identityName, 'Example.Demo');
+      expect(info.version, '2.3.4.0');
+
+      // Store and audit an encrypted entry in CertVault with Aes256GcmCipher.
+      final backend = MemoryVaultBackend();
+      final passphrase = generateSecurePassword();
+      final vault = CertVault(
+        backend: backend,
+        passphrase: passphrase,
+        cipher: Aes256GcmCipher(iterations: 1000),
+      );
+      final entryPath = CertVault.appleP12Path('distribution', 'dist-key');
+      final secretBytes = Uint8List.fromList(utf8.encode('p12-payload'));
+      await vault.writeBytes(entryPath, secretBytes);
+      await vault.writeMetadata(
+        entryPath,
+        CertMetadata(
+          id: 'dist-key',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.applePrivateKey,
+          identifier: 'com.example.demo',
+          displayName: 'Demo Distribution Key',
+          expiresAt: DateTime.utc(2099),
+        ),
+      );
+      final roundTripped = await vault.readBytes(entryPath);
+      expect(roundTripped, secretBytes);
+
+      final audit = await vault.auditExpirations(
+        now: () => DateTime.utc(2026, 12, 2),
+      );
+      expect(audit.hasIssues, isFalse);
+      expect(audit.valid, hasLength(1));
+    });
+  });
+}

@@ -13,6 +13,18 @@ topics:
   - fastlane
   - ci
 
+# Unit tests construct synthetic PEM fixtures (`-----BEGIN PRIVATE KEY-----`)
+# in memory to exercise signing and JWT code without real credentials.
+false_secrets:
+  - /test/apple_build_test.dart
+  - /test/apple_provisioning_test.dart
+  - /test/apple_signing_test.dart
+  - /test/apple_store_test.dart
+  - /test/asc_auth_test.dart
+  - /test/cert_vault_test.dart
+  - /test/certs_verbs_test.dart
+  - /test/google_play_test.dart
+
 # A member of the repository's workspace, resolved with the engine it extends.
 resolution: workspace
 
