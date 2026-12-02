@@ -1,0 +1,399 @@
+/// Cross-platform direct release distribution via GitHub Releases
+/// (`gh release`) with deterministic `SHA256SUMS.txt` checksum generation.
+library;
+
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:xtask/xtask.dart';
+import 'package:xtask_kit/xtask_kit.dart' show sha256Hex;
+
+import 'platform.dart';
+import 'release_notes.dart';
+import 'secret.dart';
+import 'windows_config.dart';
+
+final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
+
+/// Computes a GNU `sha256sum`-compatible manifest (`<hex>  <basename>\n`) for
+/// [files], sorted deterministically by basename.
+///
+/// Uses [sha256Hex] from `package:xtask_kit/xtask_kit.dart`. Throws a
+/// [ShipException] with [ExitCode.invalidFile] if any file does not exist, is
+/// not a regular file, has an unsafe basename, or shares a basename with
+/// another file in [files].
+String generateSha256Sums(List<File> files) {
+  if (files.isEmpty) {
+    return '';
+  }
+
+  final byBasename = <String, File>{};
+  for (final file in files) {
+    if (!file.existsSync()) {
+      throw ShipException(
+        'cannot compute SHA-256 checksum: `${file.path}` does not exist',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (!FileSystemEntity.isFileSync(file.path)) {
+      throw ShipException(
+        'cannot compute SHA-256 checksum: `${file.path}` is not a regular file',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final base = p.basename(file.path);
+    if (base.isEmpty ||
+        base.contains('\n') ||
+        base.contains('\r') ||
+        base.contains('\x00')) {
+      throw ShipException(
+        'unsafe asset filename `$base` for SHA256SUMS manifest',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (byBasename.containsKey(base)) {
+      throw ShipException(
+        'duplicate asset filename `$base` in SHA256SUMS generation',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    byBasename[base] = file;
+  }
+
+  final sortedNames = byBasename.keys.toList()..sort();
+  final buffer = StringBuffer();
+  for (final name in sortedNames) {
+    final file = byBasename[name]!;
+    final List<int> bytes;
+    try {
+      bytes = file.readAsBytesSync();
+    } on FileSystemException catch (error) {
+      throw ShipException(
+        'cannot read `${file.path}` for SHA-256 checksum: '
+        '${error.osError?.message ?? error.message}',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final digest = sha256Hex(bytes);
+    buffer.write('$digest  $name\n');
+  }
+  return buffer.toString();
+}
+
+/// Publishes a cross-platform direct distribution GitHub Release with optional
+/// `SHA256SUMS.txt` checksum manifest via `gh release`.
+///
+/// Validates all configuration and local asset files before invoking `gh`.
+/// Returns:
+/// - [ExitCode.invalidFile] (`2`) for invalid configuration, missing assets, or
+///   duplicate asset basenames.
+/// - [ExitCode.missingTool] (`3`) when `gh` is not on `PATH`.
+/// - [ExitCode.continuationFailed] (`4`) if `gh release create` created a new
+///   release but uploading the assets subsequently failed or was interrupted.
+/// - [ExitCode.taskFailed] (`1`) on other `gh` failures or interruption prior
+///   to creating the release.
+Future<int> shipDirectRelease(
+  VerbContext context,
+  DirectReleaseConfig config, {
+  ShipHost? host,
+}) async {
+  // Suppress unused warning while keeping host available for future extensions.
+  final _ = host;
+
+  final tag = config.tag.trim();
+  if (tag.isEmpty ||
+      tag.startsWith('-') ||
+      _whitespaceOrControl.hasMatch(tag)) {
+    context.log(
+      'invalid release tag `${config.tag}`: must be non-empty, not start with '
+      '`-`, and contain no whitespace',
+    );
+    return ExitCode.invalidFile;
+  }
+
+  if (config.prerelease && (config.latest ?? false)) {
+    context.log(
+      'cannot mark prerelease `$tag` as both `prerelease` and `latest`',
+    );
+    return ExitCode.invalidFile;
+  }
+
+  String? repository;
+  if (config.repository case final rawRepo?) {
+    final trimmed = rawRepo.trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('-') ||
+        _whitespaceOrControl.hasMatch(trimmed) ||
+        !trimmed.contains('/')) {
+      context.log(
+        'invalid repository `$rawRepo`: expected `OWNER/REPO` or '
+        '`HOST/OWNER/REPO`',
+      );
+      return ExitCode.invalidFile;
+    }
+    repository = trimmed;
+  }
+
+  if (config.generateChecksums) {
+    final checksumName = config.checksumFileName;
+    if (!_isSafeFlatFileName(checksumName) || checksumName.startsWith('-')) {
+      context.log(
+        'invalid checksumFileName `$checksumName`: must be a flat safe file '
+        'name not starting with `-`',
+      );
+      return ExitCode.invalidFile;
+    }
+  }
+
+  if (config.assets.isEmpty) {
+    context.log('direct release `$tag` must specify at least one asset');
+    return ExitCode.invalidFile;
+  }
+
+  final assetFiles = <File>[];
+  final seenBasenames = <String>{};
+  for (final rawAsset in config.assets) {
+    final trimmed = rawAsset.trim();
+    if (trimmed.isEmpty) {
+      context.log('direct release asset path must not be empty');
+      return ExitCode.invalidFile;
+    }
+    final resolved = p.isAbsolute(trimmed)
+        ? p.normalize(trimmed)
+        : p.normalize(p.join(context.root, trimmed));
+    final file = File(resolved);
+    if (!file.existsSync() || !FileSystemEntity.isFileSync(resolved)) {
+      context.log('direct release asset does not exist: `$rawAsset`');
+      return ExitCode.invalidFile;
+    }
+    final base = p.basename(resolved);
+    if (!seenBasenames.add(base)) {
+      context.log('duplicate direct release asset filename `$base`');
+      return ExitCode.invalidFile;
+    }
+    if (config.generateChecksums && base == config.checksumFileName) {
+      context.log(
+        'direct release asset `$base` collides with generated checksum file '
+        '`${config.checksumFileName}`',
+      );
+      return ExitCode.invalidFile;
+    }
+    assetFiles.add(file);
+  }
+
+  final effectiveTitle = (config.title?.trim().isNotEmpty ?? false)
+      ? config.title!.trim()
+      : tag;
+
+  var notesBody = effectiveTitle;
+  if (config.releaseNotes case final notesSource?) {
+    try {
+      final versionForNotes = (config.version?.trim().isNotEmpty ?? false)
+          ? config.version!.trim()
+          : _versionFromTag(tag);
+      final loaded = await loadReleaseNotes(
+        context,
+        notesSource,
+        version: versionForNotes,
+      );
+      final selected = _selectPrimaryNotes(loaded);
+      if (selected.isNotEmpty) {
+        notesBody = selected;
+      }
+    } on ShipException catch (error) {
+      context.log(error.message);
+      return error.exitCode;
+    }
+  }
+
+  final ghPath = context.which('gh');
+  if (ghPath == null || ghPath.isEmpty) {
+    context.log(
+      '`gh` CLI not found on PATH; install GitHub CLI to publish direct '
+      'releases',
+    );
+    return ExitCode.missingTool;
+  }
+
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
+
+  final repoArgs = <String>[
+    if (repository != null) ...['--repo', repository],
+  ];
+
+  return context.withScratchDir((scratchDir) async {
+    final uploadPaths = <String>[for (final file in assetFiles) file.path];
+
+    if (config.generateChecksums) {
+      final String sums;
+      try {
+        sums = generateSha256Sums(assetFiles);
+      } on ShipException catch (error) {
+        context.log(error.message);
+        return error.exitCode;
+      }
+      final sumsFile = File(p.join(scratchDir.path, config.checksumFileName))
+        ..writeAsStringSync(sums, flush: true);
+      uploadPaths.add(sumsFile.path);
+    }
+
+    final viewed = await context.capture([
+      ghPath,
+      'release',
+      'view',
+      tag,
+      ...repoArgs,
+    ], workingDirectory: context.root);
+
+    if (context.isInterrupted) {
+      return ExitCode.taskFailed;
+    }
+    if (viewed.exitCode == ExitCode.missingTool) {
+      context.log('`gh` executable could not be started');
+      return ExitCode.missingTool;
+    }
+
+    var createdRelease = false;
+    if (viewed.exitCode != ExitCode.success) {
+      final createArgv = <String>[
+        ghPath,
+        'release',
+        'create',
+        tag,
+        ...repoArgs,
+        '--title',
+        effectiveTitle,
+        if (config.prerelease) '--prerelease',
+        if (config.draft) '--draft',
+        if (config.latest case final explicit?)
+          if (explicit) '--latest' else '--latest=false',
+        '--notes-file',
+        '-',
+      ];
+      final created = await context.capture(
+        createArgv,
+        workingDirectory: context.root,
+        stdin: notesBody,
+      );
+      if (context.isInterrupted) {
+        return ExitCode.taskFailed;
+      }
+      if (created.exitCode != ExitCode.success) {
+        final detail = _firstNonEmpty(created.stderr, created.stdout);
+        context.log(
+          '`gh release create $tag` failed (exit ${created.exitCode})'
+          '${detail.isEmpty ? '' : ': $detail'}',
+        );
+        return created.exitCode == ExitCode.missingTool
+            ? ExitCode.missingTool
+            : ExitCode.taskFailed;
+      }
+      createdRelease = true;
+      context.log('created GitHub release `$tag`');
+    }
+
+    final uploadArgv = <String>[
+      ghPath,
+      'release',
+      'upload',
+      tag,
+      ...repoArgs,
+      if (config.clobber) '--clobber',
+      ...uploadPaths,
+    ];
+    final uploaded = await context.capture(
+      uploadArgv,
+      workingDirectory: context.root,
+    );
+
+    if (context.isInterrupted) {
+      if (createdRelease) {
+        context.log(
+          'GitHub release `$tag` was created, but asset upload was '
+          'interrupted; re-run to upload remaining assets',
+        );
+        return ExitCode.continuationFailed;
+      }
+      return ExitCode.taskFailed;
+    }
+
+    if (uploaded.exitCode != ExitCode.success) {
+      final detail = _firstNonEmpty(uploaded.stderr, uploaded.stdout);
+      if (createdRelease) {
+        context.log(
+          'GitHub release `$tag` was created, but `gh release upload` failed '
+          '(exit ${uploaded.exitCode})'
+          '${detail.isEmpty ? '' : ': $detail'}; re-run to upload assets',
+        );
+        return ExitCode.continuationFailed;
+      }
+      context.log(
+        '`gh release upload $tag` failed (exit ${uploaded.exitCode})'
+        '${detail.isEmpty ? '' : ': $detail'}',
+      );
+      return uploaded.exitCode == ExitCode.missingTool
+          ? ExitCode.missingTool
+          : ExitCode.taskFailed;
+    }
+
+    context.log(
+      '✓ uploaded ${uploadPaths.length} asset(s) to GitHub release `$tag`',
+    );
+    return ExitCode.success;
+  }, prefix: 'xtask_direct_rel_');
+}
+
+/// Returns an `xtask` [Verb] wrapping [shipDirectRelease].
+Verb directReleaseUpload(DirectReleaseConfig config, {ShipHost? host}) =>
+    (context) => shipDirectRelease(context, config, host: host);
+
+String _versionFromTag(String tag) {
+  final dashV = tag.lastIndexOf('-v');
+  if (dashV >= 0 && dashV + 2 < tag.length) {
+    return tag.substring(dashV + 2);
+  }
+  if ((tag.startsWith('v') || tag.startsWith('V')) && tag.length > 1) {
+    return tag.substring(1);
+  }
+  return tag;
+}
+
+String _selectPrimaryNotes(LocalizedNotes notes) {
+  if (notes.isEmpty) {
+    return '';
+  }
+  for (final preferred in const ['en-US', 'en-us', 'en']) {
+    final hit = notes[preferred];
+    if (hit != null && hit.trim().isNotEmpty) {
+      return hit.trim();
+    }
+  }
+  final sortedKeys = notes.locales.toList()..sort();
+  for (final key in sortedKeys) {
+    final value = notes[key];
+    if (value != null && value.trim().isNotEmpty) {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+bool _isSafeFlatFileName(String name) =>
+    name.isNotEmpty &&
+    name.trim() == name &&
+    name != '.' &&
+    !name.contains('/') &&
+    !name.contains(r'\') &&
+    !name.contains(':') &&
+    !name.contains('..') &&
+    !name.contains('\x00');
+
+String _firstNonEmpty(String primary, String secondary) {
+  final a = primary.trim();
+  if (a.isNotEmpty) {
+    return a;
+  }
+  return secondary.trim();
+}

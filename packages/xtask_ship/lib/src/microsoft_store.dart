@@ -1,0 +1,1272 @@
+/// Microsoft Store Partner Center Submission API v1.0 client, `.msixupload`
+/// packaging and streaming Azure Blob upload, certification polling, and
+/// `msstore` CLI wrapper.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:xtask/xtask.dart';
+
+import 'http_transport.dart';
+import 'platform.dart';
+import 'polling.dart';
+import 'release_notes.dart';
+import 'secret.dart';
+import 'version.dart';
+import 'windows_config.dart';
+import 'zip.dart';
+
+/// Maximum release-notes length per locale accepted by Microsoft Store Partner
+/// Center (`1500` characters).
+const int microsoftStoreMaxReleaseNotesLength =
+    microsoftStoreReleaseNotesMaxChars;
+
+final _safeSegmentPattern = RegExp(r'^[A-Za-z0-9._-]+$');
+
+const _supportedPackageExtensions = <String>{
+  '.msix',
+  '.msixbundle',
+  '.appx',
+  '.appxbundle',
+  '.msixupload',
+};
+
+/// Parsed certification/publishing status returned by Partner Center
+/// `GET /v1.0/my/applications/{appId}/submissions/{submissionId}/status`.
+final class MicrosoftStoreSubmissionStatus {
+  /// Creates a [MicrosoftStoreSubmissionStatus].
+  const MicrosoftStoreSubmissionStatus({
+    required this.status,
+    this.errors = const <String>[],
+    this.warnings = const <String>[],
+  });
+
+  /// Parses a Partner Center submission status JSON payload.
+  factory MicrosoftStoreSubmissionStatus.fromJson(Map<String, Object?> json) {
+    final rawStatus = json['status'];
+    if (rawStatus is! String || rawStatus.trim().isEmpty) {
+      throw const ShipException(
+        'Microsoft Store status response is missing `status`',
+      );
+    }
+    final errors = <String>[];
+    final warnings = <String>[];
+    final details = json['statusDetails'];
+    if (details is Map<String, Object?>) {
+      errors.addAll(_extractDetailMessages(details['errors']));
+      warnings.addAll(_extractDetailMessages(details['warnings']));
+    }
+    return MicrosoftStoreSubmissionStatus(
+      status: rawStatus.trim(),
+      errors: List.unmodifiable(errors),
+      warnings: List.unmodifiable(warnings),
+    );
+  }
+
+  /// Raw Partner Center status string (for example `PreProcessing`,
+  /// `Certification`, `Release`, `Published`, `PublishFailed`).
+  final String status;
+
+  /// Human-readable error messages from `statusDetails.errors`.
+  final List<String> errors;
+
+  /// Human-readable warning messages from `statusDetails.warnings`.
+  final List<String> warnings;
+
+  /// Whether the submission reached `Published`.
+  bool get isPublished => status == 'Published';
+
+  /// Whether the submission reached a terminal failure state.
+  bool get isFailed =>
+      status == 'PublishFailed' ||
+      status == 'CommitFailed' ||
+      status == 'PreProcessingFailed' ||
+      status == 'CertificationFailed' ||
+      status == 'ReleaseFailed' ||
+      status == 'Canceled' ||
+      status.endsWith('Failed');
+
+  @override
+  String toString() => 'MicrosoftStoreSubmissionStatus($status)';
+}
+
+/// Result of a completed [uploadToMicrosoftStore] submission.
+final class MicrosoftStoreUploadResult {
+  /// Creates a [MicrosoftStoreUploadResult].
+  const MicrosoftStoreUploadResult({
+    required this.applicationId,
+    required this.submissionId,
+    required this.packageFileName,
+    required this.committed,
+    this.finalStatus,
+  });
+
+  /// Partner Center application Store ID.
+  final String applicationId;
+
+  /// Created and committed submission ID.
+  final String submissionId;
+
+  /// Package filename uploaded inside the `.msixupload` archive.
+  final String packageFileName;
+
+  /// Whether `POST /submissions/{id}/commit` completed.
+  final bool committed;
+
+  /// Final polled status when `waitForCertification` was `true`.
+  final MicrosoftStoreSubmissionStatus? finalStatus;
+}
+
+/// Authenticated Microsoft Store Partner Center Submission API v1.0 client
+/// over [ShipHttpTransport] with Azure AD OAuth2 token caching and retry
+/// support.
+final class MicrosoftStoreClient {
+  /// Creates a [MicrosoftStoreClient].
+  MicrosoftStoreClient({
+    required this.auth,
+    required this.transport,
+    Uri? apiBaseUri,
+    Uri? tokenBaseUri,
+    DateTime Function()? now,
+    this.sleep,
+    this.maxAttempts = 4,
+    this.host,
+  }) : apiBaseUri = _normalizeBaseUri(apiBaseUri ?? defaultApiBaseUri),
+       tokenBaseUri = _normalizeBaseUri(tokenBaseUri ?? defaultTokenBaseUri),
+       _now = now ?? DateTime.now;
+
+  /// Default Partner Center Submission API v1.0 base URI.
+  static final Uri defaultApiBaseUri = Uri.parse(
+    'https://manage.devcenter.microsoft.com/v1.0/my/',
+  );
+
+  /// Default Azure AD OAuth2 login base URI.
+  static final Uri defaultTokenBaseUri = Uri.parse(
+    'https://login.microsoftonline.com/',
+  );
+
+  /// Azure AD OAuth2 `resource` identifier for Partner Center.
+  static const resource = 'https://manage.devcenter.microsoft.com';
+
+  /// Minimum remaining token lifetime before refreshing a cached access token.
+  static const tokenRefreshLeewaySeconds = 60;
+
+  /// Azure AD client credentials source.
+  final MicrosoftStoreAuth auth;
+
+  /// Underlying injectable HTTP transport.
+  final ShipHttpTransport transport;
+
+  /// Partner Center API base URI (normalized with trailing `/`).
+  final Uri apiBaseUri;
+
+  /// Azure AD login base URI (normalized with trailing `/`).
+  final Uri tokenBaseUri;
+
+  /// Optional sleep hook forwarded to [sendWithRetry].
+  final Future<void> Function(Duration delay)? sleep;
+
+  /// Maximum attempts passed to [sendWithRetry].
+  final int maxAttempts;
+
+  /// Optional host override used for environment secret lookup and CI masking.
+  final ShipHost? host;
+
+  final DateTime Function() _now;
+
+  String? _cachedToken;
+  DateTime? _cachedTokenIssuedAt;
+  DateTime? _cachedTokenExpiresAt;
+
+  /// Acquires an Azure AD OAuth2 access token using `client_credentials` and
+  /// caches it until [tokenRefreshLeewaySeconds] before expiration.
+  Future<String> acquireAccessToken(VerbContext context) async {
+    final currentTime = _now().toUtc();
+    final cached = _cachedToken;
+    final issuedAt = _cachedTokenIssuedAt;
+    final expiresAt = _cachedTokenExpiresAt;
+    if (cached != null &&
+        issuedAt != null &&
+        expiresAt != null &&
+        !currentTime.isBefore(issuedAt) &&
+        currentTime.isBefore(
+          expiresAt.subtract(
+            const Duration(seconds: tokenRefreshLeewaySeconds),
+          ),
+        )) {
+      return cached;
+    }
+
+    final tenantId = _validateSafeSegment(
+      await resolveSecretString(context, auth.tenantId, host: host),
+      'Microsoft Store tenant ID',
+    );
+    final clientId = (await resolveSecretString(
+      context,
+      auth.clientId,
+      host: host,
+    )).trim();
+    if (clientId.isEmpty) {
+      throw const SecretException('Microsoft Store client ID is empty');
+    }
+    final clientSecret = await resolveSecretString(
+      context,
+      auth.clientSecret,
+      host: host,
+    );
+    if (clientSecret.isEmpty) {
+      throw const SecretException('Microsoft Store client secret is empty');
+    }
+    emitCiMask(context, clientSecret, host: host);
+
+    final tokenUri = tokenBaseUri.resolve(
+      '${Uri.encodeComponent(tenantId)}/oauth2/token',
+    );
+    final formBody = <String, String>{
+      'grant_type': 'client_credentials',
+      'client_id': clientId,
+      'client_secret': clientSecret,
+      'resource': resource,
+    };
+    final encodedForm = formBody.entries
+        .map(
+          (entry) =>
+              '${Uri.encodeQueryComponent(entry.key)}='
+              '${Uri.encodeQueryComponent(entry.value)}',
+        )
+        .join('&');
+    final bodyBytes = Uint8List.fromList(utf8.encode(encodedForm));
+
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () => ShipHttpRequest(
+        method: 'POST',
+        uri: tokenUri,
+        headers: const {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept': 'application/json',
+        },
+        bodyBytes: bodyBytes,
+      ),
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+
+    if (!response.isSuccess) {
+      throw _buildError(
+        service: 'Azure AD OAuth2 token exchange',
+        method: 'POST',
+        uri: tokenUri,
+        response: response,
+        secrets: [clientSecret],
+      );
+    }
+
+    final Map<String, Object?> payload;
+    try {
+      payload = response.jsonMap();
+    } on FormatException {
+      throw ShipHttpException(
+        'Azure AD OAuth2 token endpoint returned invalid JSON (HTTP '
+        '${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final accessToken = payload['access_token'];
+    if (accessToken is! String || accessToken.trim().isEmpty) {
+      throw ShipHttpException(
+        'Azure AD OAuth2 response is missing `access_token`',
+        statusCode: response.statusCode,
+      );
+    }
+
+    emitCiMask(context, accessToken, host: host);
+
+    final expiresIn = _parsePositiveInt(payload['expires_in']) ?? 3600;
+    final nowUtc = _now().toUtc();
+    _cachedToken = accessToken;
+    _cachedTokenIssuedAt = nowUtc;
+    _cachedTokenExpiresAt = nowUtc.add(Duration(seconds: expiresIn));
+    return accessToken;
+  }
+
+  /// Fetches application metadata from `GET applications/{applicationId}`.
+  Future<Map<String, Object?>> getApplication(
+    VerbContext context,
+    String applicationId,
+  ) {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    return _sendApiJson(
+      context,
+      method: 'GET',
+      path: 'applications/$safeAppId',
+    );
+  }
+
+  /// Deletes a pending submission via
+  /// `DELETE applications/{applicationId}/submissions/{submissionId}`.
+  Future<void> deleteSubmission(
+    VerbContext context,
+    String applicationId,
+    String submissionId,
+  ) async {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    final safeSubId = _validateSafeSegment(
+      submissionId,
+      'Microsoft Store submissionId',
+    );
+    await _sendApi(
+      context,
+      method: 'DELETE',
+      path: 'applications/$safeAppId/submissions/$safeSubId',
+    );
+  }
+
+  /// Creates a new draft submission cloned from the last published submission
+  /// via `POST applications/{applicationId}/submissions`.
+  Future<Map<String, Object?>> createSubmission(
+    VerbContext context,
+    String applicationId,
+  ) {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    return _sendApiJson(
+      context,
+      method: 'POST',
+      path: 'applications/$safeAppId/submissions',
+    );
+  }
+
+  /// Updates an open submission via
+  /// `PUT applications/{applicationId}/submissions/{submissionId}`.
+  Future<Map<String, Object?>> updateSubmission(
+    VerbContext context,
+    String applicationId,
+    String submissionId,
+    Map<String, Object?> payload,
+  ) {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    final safeSubId = _validateSafeSegment(
+      submissionId,
+      'Microsoft Store submissionId',
+    );
+    return _sendApiJson(
+      context,
+      method: 'PUT',
+      path: 'applications/$safeAppId/submissions/$safeSubId',
+      body: payload,
+    );
+  }
+
+  /// Streams [archiveFile] (`.msixupload` ZIP) to the Azure Blob SAS [sasUrl]
+  /// with `x-ms-blob-type: BlockBlob`.
+  ///
+  /// Enforces HTTPS and **never** sends the Partner Center `Authorization`
+  /// header to the SAS URL.
+  Future<void> uploadPackageBlob(
+    VerbContext context,
+    Uri sasUrl,
+    File archiveFile,
+  ) async {
+    if (sasUrl.scheme != 'https' || sasUrl.host.isEmpty) {
+      throw const ShipException(
+        'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (!archiveFile.existsSync()) {
+      throw ShipException(
+        'package archive to upload does not exist: `${archiveFile.path}`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final length = archiveFile.lengthSync();
+
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () => ShipHttpRequest(
+        method: 'PUT',
+        uri: sasUrl,
+        headers: const {
+          'x-ms-blob-type': 'BlockBlob',
+          'Content-Type': 'application/zip',
+        },
+        bodyStream: archiveFile.openRead(),
+        contentLength: length,
+      ),
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+
+    if (!response.isSuccess) {
+      throw _buildError(
+        service: 'Azure Blob package upload',
+        method: 'PUT',
+        uri: sasUrl,
+        response: response,
+        secrets: [
+          if (sasUrl.hasQuery && sasUrl.query.isNotEmpty) sasUrl.query,
+          for (final value in sasUrl.queryParameters.values)
+            if (value.length >= 6) value,
+          ?_cachedToken,
+        ],
+      );
+    }
+  }
+
+  /// Commits a submission for certification via
+  /// `POST applications/{applicationId}/submissions/{submissionId}/commit`.
+  Future<void> commitSubmission(
+    VerbContext context,
+    String applicationId,
+    String submissionId,
+  ) async {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    final safeSubId = _validateSafeSegment(
+      submissionId,
+      'Microsoft Store submissionId',
+    );
+    await _sendApi(
+      context,
+      method: 'POST',
+      path: 'applications/$safeAppId/submissions/$safeSubId/commit',
+    );
+  }
+
+  /// Queries certification and publishing status via
+  /// `GET applications/{applicationId}/submissions/{submissionId}/status`.
+  Future<MicrosoftStoreSubmissionStatus> getSubmissionStatus(
+    VerbContext context,
+    String applicationId,
+    String submissionId,
+  ) async {
+    final safeAppId = _validateSafeSegment(
+      applicationId,
+      'Microsoft Store applicationId',
+    );
+    final safeSubId = _validateSafeSegment(
+      submissionId,
+      'Microsoft Store submissionId',
+    );
+    final json = await _sendApiJson(
+      context,
+      method: 'GET',
+      path: 'applications/$safeAppId/submissions/$safeSubId/status',
+    );
+    return MicrosoftStoreSubmissionStatus.fromJson(json);
+  }
+
+  Future<Map<String, Object?>> _sendApiJson(
+    VerbContext context, {
+    required String method,
+    required String path,
+    Map<String, Object?>? body,
+  }) async {
+    final response = await _sendApi(
+      context,
+      method: method,
+      path: path,
+      body: body,
+    );
+    if (response.bodyBytes.isEmpty) {
+      return const <String, Object?>{};
+    }
+    try {
+      return response.jsonMap();
+    } on FormatException {
+      throw ShipHttpException(
+        'Microsoft Store API returned invalid JSON (HTTP '
+        '${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
+  Future<ShipHttpResponse> _sendApi(
+    VerbContext context, {
+    required String method,
+    required String path,
+    Map<String, Object?>? body,
+  }) async {
+    final uri = _resolveApiUri(path);
+    final encodedBody = body == null
+        ? null
+        : Uint8List.fromList(utf8.encode(jsonEncode(body)));
+
+    final token = await acquireAccessToken(context);
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () => ShipHttpRequest(
+        method: method,
+        uri: uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+          if (encodedBody != null) 'Content-Type': 'application/json',
+        },
+        bodyBytes: encodedBody,
+      ),
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+
+    if (!response.isSuccess) {
+      throw _buildError(
+        service: 'Microsoft Store API',
+        method: method,
+        uri: uri,
+        response: response,
+        secrets: [token],
+      );
+    }
+    return response;
+  }
+
+  Uri _resolveApiUri(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(path, 'path', 'must not be empty');
+    }
+    if (trimmed.startsWith('//')) {
+      throw ShipException(
+        'refusing protocol-relative Microsoft Store API path `$trimmed`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final relative = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+    final resolved = apiBaseUri.resolve(relative);
+    if (resolved.scheme != apiBaseUri.scheme ||
+        resolved.host != apiBaseUri.host ||
+        resolved.port != apiBaseUri.port) {
+      throw ShipException(
+        'refusing to send Microsoft Store credentials to foreign host '
+        '`${resolved.host}`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    return resolved;
+  }
+}
+
+/// Uploads [packagePath] (`.msix`, `.msixbundle`, `.appx`, `.appxbundle`, or
+/// `.msixupload`) to Microsoft Store Partner Center according to [target].
+///
+/// Validates package existence, target options, and localized release notes
+/// (`<= 1500` chars per locale) before mutating Partner Center state. If a
+/// post-commit certification poll fails, times out, or is interrupted, throws a
+/// [ShipException] with [ExitCode.continuationFailed] (`4`) because the
+/// submission has already been committed.
+Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
+  VerbContext context, {
+  required MicrosoftStoreTarget target,
+  required String packagePath,
+  String? version,
+  MicrosoftStoreClient? client,
+  ShipHttpTransport? transport,
+  ShipHost? host,
+  DateTime Function()? now,
+  Future<void> Function(Duration delay)? sleep,
+}) async {
+  final effectiveHost = host ?? ShipHost.current();
+  final safeAppId = _validateSafeSegment(
+    target.applicationId,
+    'MicrosoftStoreTarget.applicationId',
+  );
+  _validateTargetOptions(target);
+
+  final resolvedPackagePath = _resolvePath(context.root, packagePath);
+  final packageFile = File(resolvedPackagePath);
+  if (!packageFile.existsSync()) {
+    throw ShipException(
+      'Microsoft Store package does not exist: `$packagePath`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final ext = p.extension(resolvedPackagePath).toLowerCase();
+  if (!_supportedPackageExtensions.contains(ext)) {
+    throw ShipException(
+      'unsupported Microsoft Store package extension `$ext` for '
+      '`$packagePath` (expected .msix, .msixbundle, .appx, .appxbundle, or '
+      '.msixupload)',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  LocalizedNotes? loadedNotes;
+  if (target.releaseNotes case final notesSource?) {
+    final effectiveVersion = _resolveNotesVersion(
+      context,
+      notesSource,
+      version: version,
+    );
+    loadedNotes = await loadReleaseNotes(
+      context,
+      notesSource,
+      version: effectiveVersion,
+    );
+    assertValidReleaseNotes(
+      loadedNotes,
+      maxChars: microsoftStoreMaxReleaseNotesLength,
+      storeName: 'Microsoft Store',
+    );
+  }
+
+  final String packageFileName;
+  if (ext == '.msixupload') {
+    packageFileName = _extractPrimaryPackageNameFromUploadZip(
+      packageFile,
+      packagePath: packagePath,
+    );
+  } else {
+    packageFileName = p.basename(resolvedPackagePath);
+  }
+
+  final ownsHttpClient = client == null && transport == null;
+  final ioClient = ownsHttpClient ? DartIoShipHttpClient() : null;
+  final activeClient =
+      client ??
+      MicrosoftStoreClient(
+        auth: target.auth,
+        transport: transport ?? ioClient!.call,
+        now: now,
+        sleep: sleep,
+        host: effectiveHost,
+      );
+
+  try {
+    // Step 1: Check for any existing pending submission.
+    final app = await activeClient.getApplication(context, safeAppId);
+    final pending = app['pendingApplicationSubmission'];
+    if (pending is Map<String, Object?>) {
+      final pendingId = pending['id'];
+      if (pendingId is String && pendingId.trim().isNotEmpty) {
+        if (!target.deletePendingSubmission) {
+          throw ShipException(
+            'Microsoft Store application `$safeAppId` already has a pending '
+            'submission (`${pendingId.trim()}`); complete or delete it in '
+            'Partner Center, or set `deletePendingSubmission: true`',
+          );
+        }
+        context.log(
+          'deleting existing pending Microsoft Store submission '
+          '`${pendingId.trim()}`',
+        );
+        await activeClient.deleteSubmission(
+          context,
+          safeAppId,
+          pendingId.trim(),
+        );
+      }
+    }
+
+    // Step 2: Create a new cloned submission.
+    final created = await activeClient.createSubmission(context, safeAppId);
+    final rawSubId = created['id'];
+    if (rawSubId is! String || rawSubId.trim().isEmpty) {
+      throw const ShipException(
+        'Microsoft Store createSubmission response is missing `id`',
+      );
+    }
+    final submissionId = rawSubId.trim();
+
+    final rawUploadUrl = created['fileUploadUrl'];
+    if (rawUploadUrl is! String || rawUploadUrl.trim().isEmpty) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` is missing `fileUploadUrl`',
+      );
+    }
+    final uploadUri = Uri.tryParse(rawUploadUrl.trim());
+    if (uploadUri == null ||
+        uploadUri.scheme != 'https' ||
+        uploadUri.host.isEmpty) {
+      throw const ShipException(
+        'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
+    // Step 3: Patch cloned submission metadata, packages, listings, rollout.
+    final updatedPayload = _buildUpdatedSubmissionPayload(
+      created,
+      packageFileName: packageFileName,
+      target: target,
+      releaseNotes: loadedNotes,
+    );
+    await activeClient.updateSubmission(
+      context,
+      safeAppId,
+      submissionId,
+      updatedPayload,
+    );
+
+    // Step 4: Pack into `.msixupload` (if needed) and stream to Azure Blob SAS.
+    if (ext == '.msixupload') {
+      await activeClient.uploadPackageBlob(context, uploadUri, packageFile);
+    } else {
+      await context.withScratchDir((scratchDir) async {
+        final uploadZip = File(
+          p.join(
+            scratchDir.path,
+            '${p.basenameWithoutExtension(packageFileName)}.msixupload',
+          ),
+        );
+        final packageBytes = packageFile.readAsBytesSync();
+        ZipWriter.writeFile(uploadZip, [
+          ZipEntry(
+            name: packageFileName,
+            bytes: packageBytes,
+            compressionMethod: ZipCompressionMethod.store,
+          ),
+        ]);
+        await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
+      }, prefix: 'xtask_msstore_');
+    }
+
+    // Step 5: Commit submission (irreversible transition).
+    await activeClient.commitSubmission(context, safeAppId, submissionId);
+    context.log(
+      '✓ committed Microsoft Store submission `$submissionId` for `$safeAppId`',
+    );
+
+    if (!target.waitForCertification) {
+      return MicrosoftStoreUploadResult(
+        applicationId: safeAppId,
+        submissionId: submissionId,
+        packageFileName: packageFileName,
+        committed: true,
+      );
+    }
+
+    // Step 6: Bounded post-commit polling; any failure here returns exit 4.
+    final PollResult<MicrosoftStoreSubmissionStatus> pollResult;
+    try {
+      pollResult = await pollUntil<MicrosoftStoreSubmissionStatus>(
+        context,
+        waits: target.waits,
+        sleep: sleep,
+        label: 'Microsoft Store submission $submissionId',
+        check: (_) async {
+          final status = await activeClient.getSubmissionStatus(
+            context,
+            safeAppId,
+            submissionId,
+          );
+          if (status.isPublished) {
+            return PollResult.succeeded(status, message: status.status);
+          }
+          if (status.isFailed) {
+            final details = status.errors.isEmpty
+                ? status.status
+                : '${status.status}: ${status.errors.join('; ')}';
+            return PollResult.failed(message: details);
+          }
+          return PollResult.pending(message: 'status: ${status.status}');
+        },
+      );
+    } on ShipException catch (error) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` was committed, but status '
+        'polling failed: ${error.message}',
+        exitCode: ExitCode.continuationFailed,
+      );
+    }
+
+    if (pollResult.isSucceeded && pollResult.value != null) {
+      return MicrosoftStoreUploadResult(
+        applicationId: safeAppId,
+        submissionId: submissionId,
+        packageFileName: packageFileName,
+        committed: true,
+        finalStatus: pollResult.value,
+      );
+    }
+
+    if (pollResult.interrupted) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` was committed, but '
+        'certification polling was interrupted',
+        exitCode: ExitCode.continuationFailed,
+      );
+    }
+    if (pollResult.timedOut) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` was committed, but '
+        'certification did not finish within the polling budget '
+        '(${pollResult.message ?? 'pending'})',
+        exitCode: ExitCode.continuationFailed,
+      );
+    }
+
+    throw ShipException(
+      'Microsoft Store submission `$submissionId` was committed, but '
+      'certification/publishing failed: '
+      '${pollResult.message ?? 'unknown failure'}',
+      exitCode: ExitCode.continuationFailed,
+    );
+  } finally {
+    ioClient?.close();
+  }
+}
+
+/// Returns an `xtask` [Verb] wrapping [uploadToMicrosoftStore].
+Verb microsoftStoreUpload({
+  required MicrosoftStoreTarget target,
+  required String packagePath,
+  String? version,
+  MicrosoftStoreClient? client,
+  ShipHttpTransport? transport,
+  ShipHost? host,
+  DateTime Function()? now,
+  Future<void> Function(Duration delay)? sleep,
+}) => (context) async {
+  try {
+    await uploadToMicrosoftStore(
+      context,
+      target: target,
+      packagePath: packagePath,
+      version: version,
+      client: client,
+      transport: transport,
+      host: host,
+      now: now,
+      sleep: sleep,
+    );
+    return ExitCode.success;
+  } on ShipException catch (error) {
+    context.log(error.message);
+    return error.exitCode;
+  }
+};
+
+/// Publishes a Win32 installer (`.exe`/`.msi`), `.msix`, or flight via the
+/// official Microsoft Store Developer CLI (`msstore publish`).
+///
+/// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`, and
+/// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath].
+Future<int> msstoreCliUpload(
+  VerbContext context, {
+  required String inputPath,
+  String? appId,
+  String? flightId,
+  double? packageRolloutPercentage,
+  bool noCommit = false,
+  List<String> extraArgs = const <String>[],
+}) async {
+  final trimmedInput = inputPath.trim();
+  if (trimmedInput.isEmpty || trimmedInput.startsWith('-')) {
+    context.log(
+      'invalid msstore inputPath `$inputPath`: must be a non-empty path not '
+      'starting with `-`',
+    );
+    return ExitCode.invalidFile;
+  }
+  final resolvedInput = _resolvePath(context.root, trimmedInput);
+  if (!File(resolvedInput).existsSync() &&
+      !Directory(resolvedInput).existsSync()) {
+    context.log('msstore publish input does not exist: `$inputPath`');
+    return ExitCode.invalidFile;
+  }
+
+  if (appId != null) {
+    final trimmed = appId.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('-')) {
+      context.log('invalid Microsoft Store appId `$appId`');
+      return ExitCode.invalidFile;
+    }
+  }
+  if (flightId != null) {
+    final trimmed = flightId.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('-')) {
+      context.log('invalid Microsoft Store flightId `$flightId`');
+      return ExitCode.invalidFile;
+    }
+  }
+  if (packageRolloutPercentage != null &&
+      (!packageRolloutPercentage.isFinite ||
+          packageRolloutPercentage <= 0 ||
+          packageRolloutPercentage > 100)) {
+    context.log(
+      'invalid packageRolloutPercentage `$packageRolloutPercentage`: '
+      'must be > 0 and <= 100',
+    );
+    return ExitCode.invalidFile;
+  }
+
+  final msstorePath = context.which('msstore');
+  if (msstorePath == null || msstorePath.isEmpty) {
+    context.log(
+      '`msstore` CLI not found on PATH; install Microsoft Store Developer CLI '
+      '(https://aka.ms/msstore-cli)',
+    );
+    return ExitCode.missingTool;
+  }
+
+  final argv = <String>[
+    msstorePath,
+    'publish',
+    resolvedInput,
+    if (appId case final id?) ...['-id', id.trim()],
+    if (flightId case final fid?) ...['-f', fid.trim()],
+    if (packageRolloutPercentage case final pct?) ...['-prp', '$pct'],
+    if (noCommit) '--noCommit',
+    ...extraArgs,
+  ];
+
+  final code = await context.run(argv, workingDirectory: context.root);
+  if (context.isInterrupted) {
+    return ExitCode.taskFailed;
+  }
+  return code;
+}
+
+/// Returns an `xtask` [Verb] wrapping [msstoreCliUpload].
+Verb microsoftStoreCliUpload({
+  required String inputPath,
+  String? appId,
+  String? flightId,
+  double? packageRolloutPercentage,
+  bool noCommit = false,
+  List<String> extraArgs = const <String>[],
+}) =>
+    (context) => msstoreCliUpload(
+      context,
+      inputPath: inputPath,
+      appId: appId,
+      flightId: flightId,
+      packageRolloutPercentage: packageRolloutPercentage,
+      noCommit: noCommit,
+      extraArgs: extraArgs,
+    );
+
+Map<String, Object?> _buildUpdatedSubmissionPayload(
+  Map<String, Object?> created, {
+  required String packageFileName,
+  required MicrosoftStoreTarget target,
+  required LocalizedNotes? releaseNotes,
+}) {
+  final payload = _deepCloneMap(created);
+
+  // Update applicationPackages.
+  final existingPackages = payload['applicationPackages'];
+  final nextPackages = <Map<String, Object?>>[];
+  if (existingPackages is List<Object?>) {
+    for (final item in existingPackages) {
+      if (item is Map<String, Object?>) {
+        final copy = _deepCloneMap(item);
+        if (target.deleteOldPackages) {
+          copy['fileStatus'] = 'PendingDelete';
+        }
+        nextPackages.add(copy);
+      }
+    }
+  }
+  nextPackages.add(<String, Object?>{
+    'fileName': packageFileName,
+    'fileStatus': 'PendingUpload',
+    'minimumDirectXVersion': 'None',
+    'minimumSystemRam': 'None',
+  });
+  payload['applicationPackages'] = nextPackages;
+
+  // Update targetPublishMode & targetPublishDate.
+  payload['targetPublishMode'] = target.publishMode.apiValue;
+  if (target.publishMode == MicrosoftStorePublishMode.specificDate &&
+      target.targetPublishDate != null) {
+    payload['targetPublishDate'] = target.targetPublishDate!
+        .toUtc()
+        .toIso8601String();
+  }
+
+  // Update gradual package rollout when configured.
+  if (target.gradualRolloutPercentage case final pct?) {
+    final existingRollout = payload['packageRollout'];
+    final rollout = existingRollout is Map<String, Object?>
+        ? _deepCloneMap(existingRollout)
+        : <String, Object?>{};
+    rollout['isPackageRollout'] = true;
+    rollout['packageRolloutPercentage'] = pct;
+    payload['packageRollout'] = rollout;
+  }
+
+  // Update localized listings.<locale>.baseListing.releaseNotes.
+  if (releaseNotes != null && releaseNotes.isNotEmpty) {
+    final rawListings = payload['listings'];
+    final listings = rawListings is Map<String, Object?>
+        ? _deepCloneMap(rawListings)
+        : <String, Object?>{};
+
+    for (final MapEntry(key: locale, value: text)
+        in releaseNotes.byLocale.entries) {
+      final matchedKey = _findKeyCaseInsensitive(listings, locale);
+      final targetKey = matchedKey ?? locale.toLowerCase();
+      final existingListing = listings[targetKey];
+      final listingMap = existingListing is Map<String, Object?>
+          ? _deepCloneMap(existingListing)
+          : <String, Object?>{};
+      final existingBase = listingMap['baseListing'];
+      final baseListing = existingBase is Map<String, Object?>
+          ? _deepCloneMap(existingBase)
+          : <String, Object?>{};
+      baseListing['releaseNotes'] = text;
+      listingMap['baseListing'] = baseListing;
+      listings[targetKey] = listingMap;
+    }
+    payload['listings'] = listings;
+  }
+
+  return payload;
+}
+
+String _extractPrimaryPackageNameFromUploadZip(
+  File file, {
+  required String packagePath,
+}) {
+  final ZipReader reader;
+  try {
+    reader = ZipReader.fromFile(file);
+  } on ZipException catch (error) {
+    throw ShipException(
+      'invalid `.msixupload` archive `$packagePath`: ${error.message}',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  for (final header in reader.listEntries()) {
+    if (header.isDirectory) {
+      continue;
+    }
+    final lower = header.name.toLowerCase();
+    if (lower.endsWith('.msix') ||
+        lower.endsWith('.msixbundle') ||
+        lower.endsWith('.appx') ||
+        lower.endsWith('.appxbundle')) {
+      return header.name;
+    }
+  }
+  throw ShipException(
+    '`.msixupload` archive `$packagePath` contains no `.msix`, `.msixbundle`, '
+    '`.appx`, or `.appxbundle` package',
+    exitCode: ExitCode.invalidFile,
+  );
+}
+
+void _validateTargetOptions(MicrosoftStoreTarget target) {
+  if (target.publishMode == MicrosoftStorePublishMode.specificDate &&
+      target.targetPublishDate == null) {
+    throw const ShipException(
+      'MicrosoftStoreTarget.targetPublishDate is required when publishMode is '
+      'MicrosoftStorePublishMode.specificDate',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (target.gradualRolloutPercentage case final pct?) {
+    if (!pct.isFinite || pct <= 0 || pct > 100) {
+      throw ShipException(
+        'MicrosoftStoreTarget.gradualRolloutPercentage must be > 0 and <= 100, '
+        'got $pct',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+}
+
+String _resolveNotesVersion(
+  VerbContext context,
+  ReleaseNotesSource source, {
+  required String? version,
+}) {
+  if (version != null && version.trim().isNotEmpty) {
+    return version.trim();
+  }
+  if (source is ChangelogReleaseNotes) {
+    return AppVersion.fromPubspec(context).versionName;
+  }
+  return '';
+}
+
+String _validateSafeSegment(String value, String label) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty ||
+      trimmed == '.' ||
+      trimmed == '..' ||
+      !_safeSegmentPattern.hasMatch(trimmed)) {
+    throw ShipException(
+      'invalid $label: must be a safe single path segment',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return trimmed;
+}
+
+Uri _normalizeBaseUri(Uri uri) {
+  if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+    throw ArgumentError.value(
+      uri,
+      'baseUri',
+      'must be an absolute http or https URI',
+    );
+  }
+  final path = uri.path;
+  if (path.isEmpty) {
+    return uri.replace(path: '/');
+  }
+  if (!path.endsWith('/')) {
+    return uri.replace(path: '$path/');
+  }
+  return uri;
+}
+
+int? _parsePositiveInt(Object? raw) {
+  if (raw is int) {
+    return raw > 0 ? raw : null;
+  }
+  if (raw is String) {
+    final parsed = int.tryParse(raw.trim(), radix: 10);
+    return parsed != null && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+List<String> _extractDetailMessages(Object? raw) {
+  if (raw is! List<Object?>) {
+    return const <String>[];
+  }
+  final out = <String>[];
+  for (final item in raw) {
+    if (item is Map<String, Object?>) {
+      final code = item['code'] is String
+          ? (item['code']! as String).trim()
+          : '';
+      final details = item['details'] is String
+          ? (item['details']! as String).trim()
+          : '';
+      if (code.isNotEmpty && details.isNotEmpty) {
+        out.add('[$code] $details');
+      } else if (details.isNotEmpty) {
+        out.add(details);
+      } else if (code.isNotEmpty) {
+        out.add('[$code]');
+      }
+    } else if (item is String && item.trim().isNotEmpty) {
+      out.add(item.trim());
+    }
+  }
+  return out;
+}
+
+ShipHttpException _buildError({
+  required String service,
+  required String method,
+  required Uri uri,
+  required ShipHttpResponse response,
+  required List<String> secrets,
+}) {
+  final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  final pathLabel = uri.path.isEmpty ? '/' : uri.path;
+  final target = '${uri.scheme}://$authority$pathLabel';
+  final summary = _extractApiErrorSummary(response);
+  var message = summary == null
+      ? '$service $method $target failed with HTTP ${response.statusCode}'
+      : '$service $method $target failed (HTTP ${response.statusCode}): '
+            '$summary';
+  for (final secret in secrets) {
+    if (secret.isNotEmpty) {
+      message = message.replaceAll(secret, '<redacted>');
+    }
+  }
+  return ShipHttpException(message, statusCode: response.statusCode);
+}
+
+String? _extractApiErrorSummary(ShipHttpResponse response) {
+  if (response.bodyBytes.isEmpty) {
+    return null;
+  }
+  try {
+    final json = response.jsonMap();
+    final parts = <String>[];
+    for (final key in const [
+      'code',
+      'error',
+      'message',
+      'error_description',
+    ]) {
+      final value = json[key];
+      if (value is String && value.trim().isNotEmpty) {
+        parts.add(value.trim());
+      }
+    }
+    if (parts.isNotEmpty) {
+      return parts.join(': ');
+    }
+  } on FormatException {
+    // Non-JSON response body (for example Azure Blob XML error).
+  }
+  final text = response.bodyText.trim();
+  if (text.isEmpty) {
+    return null;
+  }
+  return text.length > 300 ? '${text.substring(0, 300)}...' : text;
+}
+
+String? _findKeyCaseInsensitive(Map<String, Object?> map, String target) {
+  if (map.containsKey(target)) {
+    return target;
+  }
+  final lower = target.toLowerCase();
+  for (final key in map.keys) {
+    if (key.toLowerCase() == lower) {
+      return key;
+    }
+  }
+  return null;
+}
+
+Map<String, Object?> _deepCloneMap(Map<String, Object?> source) => {
+  for (final MapEntry(:key, :value) in source.entries) key: _deepClone(value),
+};
+
+Object? _deepClone(Object? value) {
+  if (value is Map<String, Object?>) {
+    return _deepCloneMap(value);
+  }
+  if (value is List<Object?>) {
+    return [for (final item in value) _deepClone(item)];
+  }
+  return value;
+}
+
+String _resolvePath(String root, String path) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) {
+    throw const ShipException(
+      'file path must not be empty',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return p.isAbsolute(trimmed)
+      ? p.normalize(trimmed)
+      : p.normalize(p.join(root, trimmed));
+}

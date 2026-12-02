@@ -1,0 +1,724 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/microsoft_store.dart';
+import 'package:xtask_ship/src/platform.dart';
+import 'package:xtask_ship/src/release_notes.dart';
+import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/windows_config.dart';
+import 'package:xtask_ship/src/zip.dart';
+
+Future<Uint8List> _readRequestBody(ShipHttpRequest request) async {
+  if (request.bodyBytes case final bytes?) {
+    return bytes;
+  }
+  if (request.bodyStream case final stream?) {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+  return Uint8List(0);
+}
+
+ShipHttpResponse _jsonResponse(
+  int statusCode,
+  Map<String, Object?> body,
+) => ShipHttpResponse(
+  statusCode: statusCode,
+  headers: const {'content-type': 'application/json'},
+  bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+);
+
+void main() {
+  late Directory root;
+  late List<String> logs;
+
+  const testAuth = MicrosoftStoreAuth(
+    tenantId: InlineSecret('tenant-1234'),
+    clientId: InlineSecret('client-abcd'),
+    clientSecret: InlineSecret('sec+ret/val&ue=42!'),
+  );
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('xtask_ship_msstore_root_');
+    logs = <String>[];
+  });
+
+  tearDown(() {
+    if (root.existsSync()) {
+      root.deleteSync(recursive: true);
+    }
+  });
+
+  VerbContext makeContext({
+    Map<String, String> env = const {},
+    Map<String, String?> tools = const {},
+    Future<int> Function(List<String> argv, String? workingDirectory)? onRun,
+    bool Function()? isInterrupted,
+    Future<void>? interrupted,
+  }) => VerbContext(
+    args: const [],
+    env: env,
+    root: root.path,
+    workingDirectory: root.path,
+    log: logs.add,
+    startWith:
+        (
+          argv, {
+          workingDirectory,
+          env,
+          unsetEnv,
+          includeParentEnvironment = true,
+          timeout,
+          stdin,
+        }) async {
+          if (onRun != null) {
+            return onRun(List<String>.from(argv), workingDirectory);
+          }
+          return ExitCode.success;
+        },
+    locateWith:
+        (
+          name, {
+          workingDirectory,
+          env,
+          unsetEnv,
+          includeParentEnvironment = true,
+        }) => tools[name],
+    isInterrupted: isInterrupted,
+    interrupted: interrupted,
+  );
+
+  File writeSampleMsix(String name) {
+    final file = File(p.join(root.path, name));
+    ZipWriter.writeFile(file, [
+      ZipEntry(
+        name: 'AppxManifest.xml',
+        bytes: Uint8List.fromList(utf8.encode('<Package />')),
+      ),
+    ]);
+    return file;
+  }
+
+  group('MicrosoftStoreClient OAuth2 & SAS security', () {
+    test(
+      'exchanges URL-encoded client_credentials, caches token, refreshes near '
+      'expiry, masks secrets, and redacts errors',
+      () async {
+        var now = DateTime.utc(2026, 6, 1, 12);
+        var tokenCalls = 0;
+        String? capturedForm;
+
+        final client = MicrosoftStoreClient(
+          auth: testAuth,
+          now: () => now,
+          sleep: (_) async {},
+          host: ShipHost.fake(isLinux: true),
+          transport: (request) async {
+            if (request.uri.host == 'login.microsoftonline.com') {
+              tokenCalls++;
+              expect(request.method, 'POST');
+              expect(request.uri.path, '/tenant-1234/oauth2/token');
+              expect(
+                request.headers['Content-Type'],
+                'application/x-www-form-urlencoded',
+              );
+              capturedForm = utf8.decode(await _readRequestBody(request));
+              return _jsonResponse(200, {
+                'access_token': 'token-v$tokenCalls-secret',
+                'expires_in': 3600,
+              });
+            }
+            return _jsonResponse(200, {'id': 'app-1'});
+          },
+        );
+
+        final ctx = makeContext(env: const {'GITHUB_ACTIONS': 'true'});
+        final tok1 = await client.acquireAccessToken(ctx);
+        final tok2 = await client.acquireAccessToken(ctx);
+        expect(tok1, 'token-v1-secret');
+        expect(tok2, 'token-v1-secret');
+        expect(tokenCalls, 1);
+
+        // Verify URL-encoded client_secret and Partner Center resource.
+        expect(capturedForm, contains('grant_type=client_credentials'));
+        expect(capturedForm, contains('client_id=client-abcd'));
+        expect(
+          capturedForm,
+          contains(
+            'client_secret=${Uri.encodeQueryComponent('sec+ret/val&ue=42!')}',
+          ),
+        );
+        final encodedResource = Uri.encodeQueryComponent(
+          'https://manage.devcenter.microsoft.com',
+        );
+        expect(capturedForm, contains('resource=$encodedResource'));
+
+        // CI masking emitted for both clientSecret and accessToken.
+        expect(logs, contains('::add-mask::sec+ret/val&ue=42!'));
+        expect(logs, contains('::add-mask::token-v1-secret'));
+
+        // Advance past refresh leeway (3540s) -> must refresh token.
+        now = now.add(const Duration(seconds: 3550));
+        final tok3 = await client.acquireAccessToken(ctx);
+        expect(tok3, 'token-v2-secret');
+        expect(tokenCalls, 2);
+      },
+    );
+
+    test(
+      'refuses non-HTTPS SAS URL and redacts SAS query on failure',
+      () async {
+        final zipFile = writeSampleMsix('app.msix');
+        final client = MicrosoftStoreClient(
+          auth: testAuth,
+          sleep: (_) async {},
+          transport: (_) async => ShipHttpResponse(
+            statusCode: 403,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode('Signature SUPERSECRETSIG123 invalid'),
+            ),
+          ),
+        );
+        final ctx = makeContext();
+
+        await expectLater(
+          client.uploadPackageBlob(
+            ctx,
+            Uri.parse('http://storage.blob.core.windows.net/blob?sig=abc'),
+            zipFile,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        await expectLater(
+          client.uploadPackageBlob(
+            ctx,
+            Uri.parse(
+              'https://storage.blob.core.windows.net/blob'
+              '?sv=2024-01-01&sig=SUPERSECRETSIG123',
+            ),
+            zipFile,
+          ),
+          throwsA(
+            isA<ShipHttpException>()
+                .having((e) => e.statusCode, 'statusCode', 403)
+                .having(
+                  (e) => e.message,
+                  'no SAS signature leak',
+                  isNot(contains('SUPERSECRETSIG123')),
+                ),
+          ),
+        );
+      },
+    );
+  });
+
+  group('uploadToMicrosoftStore full Partner Center flow', () {
+    test(
+      'executes full submission lifecycle, streams .msixupload without Bearer '
+      'header on SAS URL, updates packages & listings, and polls to Published',
+      () async {
+        final msix = writeSampleMsix('MyApp_1.4.0.0_x64.msix');
+        final requests = <String>[];
+        Map<String, Object?>? putSubmissionPayload;
+        Map<String, String>? sasHeaders;
+        Uint8List? uploadedBlobBytes;
+        int? uploadedContentLength;
+        var statusPollCount = 0;
+
+        Future<ShipHttpResponse> transport(ShipHttpRequest req) async {
+          requests.add('${req.method} ${req.uri.host}${req.uri.path}');
+
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return _jsonResponse(200, {
+              'access_token': 'partner-center-bearer-999',
+              'expires_in': 3600,
+            });
+          }
+
+          if (req.uri.host == 'blob.core.windows.net') {
+            // CRITICAL: Bearer token must NEVER leak to Azure Blob SAS URL!
+            sasHeaders = Map<String, String>.from(req.headers);
+            expect(req.bodyStream, isNotNull);
+            expect(req.bodyBytes, isNull);
+            uploadedContentLength = req.contentLength;
+            uploadedBlobBytes = await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          }
+
+          expect(
+            req.headers['Authorization'],
+            'Bearer partner-center-bearer-999',
+          );
+
+          if (req.method == 'GET' &&
+              req.uri.path == '/v1.0/my/applications/9NBLGGH4R315') {
+            return _jsonResponse(200, {
+              'id': '9NBLGGH4R315',
+              'pendingApplicationSubmission': null,
+            });
+          }
+
+          if (req.method == 'POST' &&
+              req.uri.path ==
+                  '/v1.0/my/applications/9NBLGGH4R315/submissions') {
+            return _jsonResponse(201, {
+              'id': 'sub-42',
+              'fileUploadUrl':
+                  'https://blob.core.windows.net/uploads/sub42.zip?sig=SASKEY',
+              'applicationPackages': [
+                {
+                  'id': 'old-pkg-1',
+                  'fileName': 'MyApp_1.3.0.0_x64.msix',
+                  'fileStatus': 'Uploaded',
+                },
+              ],
+              'listings': {
+                'en-us': {
+                  'baseListing': {
+                    'title': 'My App',
+                    'releaseNotes': 'Old notes',
+                  },
+                },
+              },
+            });
+          }
+
+          if (req.method == 'PUT' &&
+              req.uri.path ==
+                  '/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42') {
+            final raw = utf8.decode(await _readRequestBody(req));
+            putSubmissionPayload = jsonDecode(raw) as Map<String, Object?>;
+            return _jsonResponse(200, putSubmissionPayload!);
+          }
+
+          if (req.method == 'POST' &&
+              req.uri.path ==
+                  '/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/commit') {
+            return _jsonResponse(202, {'status': 'CommitStarted'});
+          }
+
+          if (req.method == 'GET' &&
+              req.uri.path ==
+                  '/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/status') {
+            statusPollCount++;
+            return switch (statusPollCount) {
+              1 => _jsonResponse(200, {'status': 'PreProcessing'}),
+              2 => _jsonResponse(200, {'status': 'Certification'}),
+              _ => _jsonResponse(200, {'status': 'Published'}),
+            };
+          }
+
+          fail('unexpected HTTP request: ${req.method} ${req.uri}');
+        }
+
+        final ctx = makeContext();
+        final publishDate = DateTime.utc(2026, 7, 1, 15, 30);
+        final result = await uploadToMicrosoftStore(
+          ctx,
+          target: MicrosoftStoreTarget(
+            applicationId: '9NBLGGH4R315',
+            auth: testAuth,
+            publishMode: MicrosoftStorePublishMode.specificDate,
+            targetPublishDate: publishDate,
+            gradualRolloutPercentage: 25,
+            releaseNotes: const InlineReleaseNotes({
+              'en-US': 'Bug fixes and speed improvements.',
+              'de-DE': 'Fehlerbehebungen.',
+            }),
+            waitForCertification: true,
+            waits: const [Duration.zero, Duration.zero, Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: transport,
+          sleep: (_) async {},
+        );
+
+        expect(result.applicationId, '9NBLGGH4R315');
+        expect(result.submissionId, 'sub-42');
+        expect(result.packageFileName, 'MyApp_1.4.0.0_x64.msix');
+        expect(result.committed, isTrue);
+        expect(result.finalStatus?.isPublished, isTrue);
+
+        // Verify exact request order.
+        expect(requests, [
+          'POST login.microsoftonline.com/tenant-1234/oauth2/token',
+          'GET manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315',
+          'POST manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions',
+          'PUT manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42',
+          'PUT blob.core.windows.net/uploads/sub42.zip',
+          'POST manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/commit',
+          'GET manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/status',
+          'GET manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/status',
+          'GET manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/status',
+        ]);
+
+        // Verify SAS upload headers had BlockBlob and NO Authorization header.
+        expect(sasHeaders?['x-ms-blob-type'], 'BlockBlob');
+        expect(
+          sasHeaders?.keys.map((k) => k.toLowerCase()),
+          isNot(contains('authorization')),
+        );
+        expect(uploadedContentLength, uploadedBlobBytes!.length);
+
+        // Verify uploaded blob is a valid .msixupload ZIP containing the MSIX.
+        final uploadedZip = ZipReader.fromBytes(uploadedBlobBytes!);
+        expect(uploadedZip.containsEntry('MyApp_1.4.0.0_x64.msix'), isTrue);
+        expect(
+          uploadedZip.readEntry('MyApp_1.4.0.0_x64.msix')!.bytes,
+          msix.readAsBytesSync(),
+        );
+
+        // Verify PUT payload updated packages, release notes, publish mode &
+        // rollout.
+        final pkgs =
+            putSubmissionPayload!['applicationPackages']! as List<Object?>;
+        expect(pkgs, hasLength(2));
+        expect(
+          (pkgs[0]! as Map<String, Object?>)['fileStatus'],
+          'PendingDelete',
+        );
+        expect(
+          (pkgs[1]! as Map<String, Object?>)['fileName'],
+          'MyApp_1.4.0.0_x64.msix',
+        );
+        expect(
+          (pkgs[1]! as Map<String, Object?>)['fileStatus'],
+          'PendingUpload',
+        );
+
+        final listings =
+            putSubmissionPayload!['listings']! as Map<String, Object?>;
+        expect(
+          ((listings['en-us']! as Map<String, Object?>)['baseListing']!
+              as Map<String, Object?>)['releaseNotes'],
+          'Bug fixes and speed improvements.',
+        );
+        expect(
+          ((listings['de-de']! as Map<String, Object?>)['baseListing']!
+              as Map<String, Object?>)['releaseNotes'],
+          'Fehlerbehebungen.',
+        );
+        expect(putSubmissionPayload!['targetPublishMode'], 'SpecificDate');
+        expect(
+          putSubmissionPayload!['targetPublishDate'],
+          publishDate.toIso8601String(),
+        );
+        expect(putSubmissionPayload!['packageRollout'], {
+          'isPackageRollout': true,
+          'packageRolloutPercentage': 25.0,
+        });
+      },
+    );
+
+    test(
+      'refuses pending submission by default and deletes when '
+      'deletePendingSubmission: true',
+      () async {
+        final msix = writeSampleMsix('app.msix');
+        var deletedId = '';
+
+        Future<ShipHttpResponse> transport(ShipHttpRequest req) async {
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return _jsonResponse(200, {
+              'access_token': 'tok',
+              'expires_in': 3600,
+            });
+          }
+          if (req.uri.host == 'blob.core.windows.net') {
+            await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          }
+          if (req.method == 'GET' &&
+              req.uri.path == '/v1.0/my/applications/9APP') {
+            return _jsonResponse(200, {
+              'id': '9APP',
+              'pendingApplicationSubmission': {'id': 'pending-99'},
+            });
+          }
+          if (req.method == 'DELETE' &&
+              req.uri.path ==
+                  '/v1.0/my/applications/9APP/submissions/pending-99') {
+            deletedId = 'pending-99';
+            return ShipHttpResponse(statusCode: 204);
+          }
+          if (req.method == 'POST' &&
+              req.uri.path == '/v1.0/my/applications/9APP/submissions') {
+            return _jsonResponse(201, {
+              'id': 'sub-100',
+              'fileUploadUrl': 'https://blob.core.windows.net/u.zip?sig=x',
+              'applicationPackages': <Object?>[],
+            });
+          }
+          if (req.method == 'PUT') {
+            return _jsonResponse(200, {});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
+            return _jsonResponse(202, {});
+          }
+          fail('unexpected ${req.method} ${req.uri}');
+        }
+
+        final ctx = makeContext();
+
+        // Refuses when deletePendingSubmission == false.
+        await expectLater(
+          uploadToMicrosoftStore(
+            ctx,
+            target: const MicrosoftStoreTarget(
+              applicationId: '9APP',
+              auth: testAuth,
+            ),
+            packagePath: msix.path,
+            transport: transport,
+          ),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+                .having((e) => e.message, 'pending id', contains('pending-99')),
+          ),
+        );
+        expect(deletedId, isEmpty);
+
+        // Deletes pending submission and commits when deletePendingSubmission
+        // is true.
+        final res = await uploadToMicrosoftStore(
+          ctx,
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            deletePendingSubmission: true,
+          ),
+          packagePath: msix.path,
+          transport: transport,
+        );
+        expect(deletedId, 'pending-99');
+        expect(res.submissionId, 'sub-100');
+      },
+    );
+
+    test(
+      'refuses release notes > 1500 chars BEFORE making any HTTP calls',
+      () async {
+        final msix = writeSampleMsix('app.msix');
+        var httpCalls = 0;
+
+        final verb = microsoftStoreUpload(
+          target: MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            releaseNotes: InlineReleaseNotes({
+              'en-US': 'a' * (microsoftStoreMaxReleaseNotesLength + 1),
+            }),
+          ),
+          packagePath: msix.path,
+          transport: (_) async {
+            httpCalls++;
+            return _jsonResponse(200, {});
+          },
+        );
+
+        final ctx = makeContext();
+        expect(await verb(ctx), ExitCode.invalidFile);
+        expect(httpCalls, 0);
+      },
+    );
+
+    test(
+      'returns ExitCode.continuationFailed (4) on PublishFailed, timeout, and '
+      'interrupt after commit',
+      () async {
+        final msix = writeSampleMsix('app.msix');
+
+        ShipHttpTransport makeTransport(
+          Map<String, Object?> statusPayload, {
+          int statusCode = 200,
+        }) => (req) async {
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return _jsonResponse(200, {
+              'access_token': 'tok',
+              'expires_in': 3600,
+            });
+          }
+          if (req.uri.host == 'blob.core.windows.net') {
+            await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          }
+          if (req.method == 'GET' && req.uri.path.endsWith('/9APP')) {
+            return _jsonResponse(200, {'id': '9APP'});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/submissions')) {
+            return _jsonResponse(201, {
+              'id': 'sub-7',
+              'fileUploadUrl': 'https://blob.core.windows.net/u.zip?sig=x',
+            });
+          }
+          if (req.method == 'PUT') {
+            return _jsonResponse(200, {});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
+            return _jsonResponse(202, {});
+          }
+          if (req.method == 'GET' && req.uri.path.endsWith('/status')) {
+            return _jsonResponse(statusCode, statusPayload);
+          }
+          fail('unexpected ${req.method} ${req.uri}');
+        };
+
+        // 1. PublishFailed -> ExitCode.continuationFailed (4)
+        final failVerb = microsoftStoreUpload(
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: true,
+            waits: [Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: makeTransport({
+            'status': 'PublishFailed',
+            'statusDetails': {
+              'errors': [
+                {'code': 'InvalidPackage', 'details': 'Cert check failed'},
+              ],
+            },
+          }),
+          sleep: (_) async {},
+        );
+        expect(await failVerb(makeContext()), ExitCode.continuationFailed);
+
+        // 2. Timeout -> ExitCode.continuationFailed (4)
+        final timeoutVerb = microsoftStoreUpload(
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: true,
+            waits: [Duration.zero, Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: makeTransport({'status': 'Certification'}),
+          sleep: (_) async {},
+        );
+        expect(await timeoutVerb(makeContext()), ExitCode.continuationFailed);
+
+        // 3. Interrupted during post-commit polling -> ExitCode 4.
+        var interrupted = false;
+        final interruptSignal = Completer<void>();
+        final interruptCtx = makeContext(
+          isInterrupted: () => interrupted,
+          interrupted: interruptSignal.future,
+        );
+        final interruptVerb = microsoftStoreUpload(
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: true,
+            waits: [Duration.zero, Duration(seconds: 10)],
+          ),
+          packagePath: msix.path,
+          transport: (req) async {
+            final res = await makeTransport({'status': 'PreProcessing'})(req);
+            if (req.uri.path.endsWith('/status')) {
+              interrupted = true;
+              if (!interruptSignal.isCompleted) {
+                interruptSignal.complete();
+              }
+            }
+            return res;
+          },
+          sleep: (_) async {},
+        );
+        expect(await interruptVerb(interruptCtx), ExitCode.continuationFailed);
+
+        // 4. HTTP error while polling after commit -> ExitCode 4.
+        final httpErrVerb = microsoftStoreUpload(
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: true,
+            waits: [Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: makeTransport({
+            'message': 'server error',
+          }, statusCode: 400),
+          sleep: (_) async {},
+        );
+        expect(await httpErrVerb(makeContext()), ExitCode.continuationFailed);
+      },
+    );
+  });
+
+  group('msstoreCliUpload & microsoftStoreCliUpload', () {
+    test('returns ExitCode.missingTool (3) when msstore is absent', () async {
+      final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
+      final ctx = makeContext();
+      final verb = microsoftStoreCliUpload(inputPath: exe.path);
+      expect(await verb(ctx), ExitCode.missingTool);
+    });
+
+    test('invokes msstore publish with product/flight/rollout flags', () async {
+      final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
+      final ran = <List<String>>[];
+      final ctx = makeContext(
+        tools: {'msstore': r'C:\Tools\msstore.exe'},
+        onRun: (argv, cwd) async {
+          ran.add(argv);
+          return ExitCode.success;
+        },
+      );
+
+      final code = await msstoreCliUpload(
+        ctx,
+        inputPath: exe.path,
+        appId: '9NBLGGH4R315',
+        flightId: 'flight-beta',
+        packageRolloutPercentage: 15,
+        noCommit: true,
+      );
+
+      expect(code, ExitCode.success);
+      expect(ran.single, [
+        r'C:\Tools\msstore.exe',
+        'publish',
+        exe.path,
+        '-id',
+        '9NBLGGH4R315',
+        '-f',
+        'flight-beta',
+        '-prp',
+        '15.0',
+        '--noCommit',
+      ]);
+    });
+
+    test(
+      'returns ExitCode.invalidFile (2) on missing input or flag-like arg',
+      () async {
+        final ctx = makeContext(tools: {'msstore': '/usr/bin/msstore'});
+        expect(
+          await msstoreCliUpload(ctx, inputPath: 'does-not-exist.exe'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await msstoreCliUpload(ctx, inputPath: '--evil-flag'),
+          ExitCode.invalidFile,
+        );
+      },
+    );
+  });
+}
