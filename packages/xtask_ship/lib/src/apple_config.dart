@@ -1,0 +1,286 @@
+/// Configuration models for Apple (iOS and macOS) code signing, building,
+/// notarization, TestFlight distribution, and App Store Connect releases.
+library;
+
+import 'asc_auth.dart';
+import 'release_notes.dart';
+import 'secret.dart';
+
+/// Default polling backoff schedule while waiting for App Store Connect to
+/// finish processing an uploaded build (20 attempts, ~15 minutes total).
+const defaultAppleBuildProcessingWaits = <Duration>[
+  Duration.zero,
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 30),
+  Duration(seconds: 30),
+  Duration(seconds: 30),
+  Duration(seconds: 45),
+  Duration(seconds: 45),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+  Duration(seconds: 60),
+];
+
+/// Target Apple operating system platform.
+enum ApplePlatform {
+  /// iOS / iPadOS (`.ipa` bundles).
+  ios(ascValue: 'IOS', altoolType: 'ios'),
+
+  /// macOS (`.pkg`, `.dmg`, `.zip`, `.app` bundles).
+  macos(ascValue: 'MAC_OS', altoolType: 'macos');
+
+  const ApplePlatform({required this.ascValue, required this.altoolType});
+
+  /// App Store Connect REST API v1 `Platform` enum value (`IOS` or `MAC_OS`).
+  final String ascValue;
+
+  /// Platform type argument accepted by `xcrun altool --type` (`ios` or
+  /// `macos`).
+  final String altoolType;
+}
+
+/// Export distribution method written to Xcode 15.4+ `ExportOptions.plist`.
+enum AppleExportMethod {
+  /// App Store Connect / TestFlight distribution (`app-store-connect`).
+  appStoreConnect('app-store-connect'),
+
+  /// Ad Hoc distribution (`ad-hoc`).
+  adHoc('ad-hoc'),
+
+  /// Development signing (`development`).
+  development('development'),
+
+  /// Enterprise in-house distribution (`enterprise`).
+  enterprise('enterprise'),
+
+  /// Direct macOS distribution signed with Developer ID (`developer-id`).
+  developerId('developer-id'),
+
+  /// Direct macOS application export (`mac-application`).
+  macApplication('mac-application');
+
+  const AppleExportMethod(this.plistValue);
+
+  /// Xcode 15.4+ `ExportOptions.plist` `<string>` value for `<key>method</key>`.
+  final String plistValue;
+}
+
+/// Credentials and signing material installed into an ephemeral macOS keychain
+/// for the duration of an Apple build or signing operation.
+final class AppleSigningConfig {
+  /// Creates an [AppleSigningConfig].
+  const AppleSigningConfig({
+    required this.certificateP12,
+    required this.certificatePassword,
+    this.wwdrCertificates = const [],
+    this.provisioningProfiles = const [],
+    this.signingIdentity,
+    this.installerIdentity,
+    this.teamId,
+  });
+
+  /// PKCS#12 (`.p12`) signing certificate and private key bundle.
+  final SecretSource certificateP12;
+
+  /// Passphrase protecting [certificateP12].
+  final SecretSource certificatePassword;
+
+  /// Optional Apple WWDR intermediate certificates (`.cer`) to import alongside
+  /// [certificateP12].
+  final List<SecretSource> wwdrCertificates;
+
+  /// Optional `.mobileprovision` / `.provisionprofile` files to inspect and
+  /// install for the signing session.
+  final List<SecretSource> provisioningProfiles;
+
+  /// Code signing identity name or SHA-1 hash (for example
+  /// `Apple Distribution: Example Inc (TEAM123456)` or
+  /// `Developer ID Application: Example Inc (TEAM123456)`).
+  final String? signingIdentity;
+
+  /// macOS installer signing identity for `productbuild --sign` (for example
+  /// `3rd Party Mac Developer Installer: Example Inc (TEAM123456)`).
+  final String? installerIdentity;
+
+  /// Apple Developer Team ID (10-character alphanumeric identifier).
+  final String? teamId;
+
+  @override
+  String toString() =>
+      'AppleSigningConfig(certificateP12: $certificateP12, '
+      'wwdrCertificates: ${wwdrCertificates.length}, '
+      'provisioningProfiles: ${provisioningProfiles.length}, '
+      'teamId: $teamId)';
+}
+
+/// Declarative descriptor of an iOS or macOS application to build, sign,
+/// notarize, or upload to App Store Connect.
+final class AppleApp {
+  /// Creates an [AppleApp].
+  const AppleApp({
+    required this.bundleId,
+    required this.teamId,
+    required this.platform,
+    this.exportMethod = AppleExportMethod.appStoreConnect,
+    this.ascApiKey,
+    this.signing,
+    this.projectDir = '.',
+    this.appleId,
+    this.flavor,
+    this.scheme,
+    this.workspace,
+  });
+
+  /// Reverse-DNS bundle identifier (for example `com.example.myapp`).
+  final String bundleId;
+
+  /// Apple Developer Team ID (for example `ABCDE12345`).
+  final String teamId;
+
+  /// Target Apple platform ([ApplePlatform.ios] or [ApplePlatform.macos]).
+  final ApplePlatform platform;
+
+  /// Xcode export distribution method written to `ExportOptions.plist`.
+  final AppleExportMethod exportMethod;
+
+  /// Optional App Store Connect API key used for uploads, notarization, and
+  /// REST API calls.
+  final AscApiKey? ascApiKey;
+
+  /// Optional ephemeral keychain and provisioning-profile signing
+  /// configuration.
+  final AppleSigningConfig? signing;
+
+  /// Repository-relative path to the Flutter or Xcode project directory.
+  final String projectDir;
+
+  /// Numeric App Store Connect application ID (Apple ID, e.g. `1234567890`).
+  final String? appleId;
+
+  /// Optional Flutter build flavor.
+  final String? flavor;
+
+  /// Optional Xcode scheme name (defaults to [flavor] or `Runner` when
+  /// invoking `xcodebuild`).
+  final String? scheme;
+
+  /// Optional Xcode `.xcworkspace` or `.xcodeproj` path relative to
+  /// [projectDir].
+  final String? workspace;
+
+  @override
+  String toString() =>
+      'AppleApp(bundleId: $bundleId, teamId: $teamId, '
+      'platform: ${platform.name}, exportMethod: ${exportMethod.plistValue})';
+}
+
+/// Options for post-upload TestFlight configuration via App Store Connect API.
+final class TestFlightOptions {
+  /// Creates [TestFlightOptions].
+  const TestFlightOptions({
+    this.betaGroups = const [],
+    this.releaseNotes,
+    this.usesNonExemptEncryption,
+    this.distributeExternal = false,
+    this.waitForProcessing = true,
+    this.waits = defaultAppleBuildProcessingWaits,
+  });
+
+  /// TestFlight beta group names or IDs to attach to the uploaded build.
+  final List<String> betaGroups;
+
+  /// Optional localized TestFlight "What to Test" notes (validated to <= 4000
+  /// characters per locale).
+  final ReleaseNotesSource? releaseNotes;
+
+  /// Optional export-compliance flag (`PATCH /v1/builds/{id}`).
+  ///
+  /// When `null`, the flag is left untouched (for example when declared in
+  /// `Info.plist` via `ITSAppUsesNonExemptEncryption`).
+  final bool? usesNonExemptEncryption;
+
+  /// Whether to submit the build to Beta App Review for external testing.
+  final bool distributeExternal;
+
+  /// Whether to poll App Store Connect until the build reaches `VALID`.
+  final bool waitForProcessing;
+
+  /// Bounded polling wait schedule when [waitForProcessing] is `true`.
+  final List<Duration> waits;
+}
+
+/// Options for preparing (and optionally submitting) an App Store release
+/// version via App Store Connect API.
+final class AppStoreReleaseOptions {
+  /// Creates [AppStoreReleaseOptions].
+  const AppStoreReleaseOptions({
+    this.releaseNotes,
+    this.submitForReview = false,
+    this.phasedRelease = false,
+    this.waitForProcessing = true,
+    this.waits = defaultAppleBuildProcessingWaits,
+  });
+
+  /// Optional localized "What's New" release notes (validated to <= 4000
+  /// characters per locale).
+  final ReleaseNotesSource? releaseNotes;
+
+  /// Whether to create and submit an App Store `reviewSubmission`.
+  ///
+  /// Defaults to `false` so releases can be reviewed in App Store Connect
+  /// before submission.
+  final bool submitForReview;
+
+  /// Whether to enable 7-day phased release on the App Store version.
+  final bool phasedRelease;
+
+  /// Whether to poll App Store Connect until the build reaches `VALID`.
+  final bool waitForProcessing;
+
+  /// Bounded polling wait schedule when [waitForProcessing] is `true`.
+  final List<Duration> waits;
+}
+
+/// Options for macOS notarization via `xcrun notarytool`, stapling via
+/// `xcrun stapler`, and optional Gatekeeper assessment via `spctl`.
+final class NotarizationOptions {
+  /// Creates [NotarizationOptions].
+  ///
+  /// Provide either [ascApiKey] or [keychainProfile] for `notarytool`
+  /// authentication.
+  const NotarizationOptions({
+    this.ascApiKey,
+    this.keychainProfile,
+    this.staple = true,
+    this.assess = false,
+    this.timeout = const Duration(minutes: 30),
+  });
+
+  /// App Store Connect API key materialized as a scratch `.p8` for
+  /// `notarytool --key --key-id --issuer`.
+  final AscApiKey? ascApiKey;
+
+  /// Named `notarytool` keychain profile (`--keychain-profile`), used when
+  /// [ascApiKey] is omitted.
+  final String? keychainProfile;
+
+  /// Whether to run `xcrun stapler staple` and `xcrun stapler validate` after
+  /// notarization is `Accepted`.
+  final bool staple;
+
+  /// Whether to run `spctl --assess` after stapling.
+  final bool assess;
+
+  /// Maximum duration to wait for `notarytool submit --wait`.
+  final Duration? timeout;
+}
