@@ -1,0 +1,1079 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/android_config.dart';
+import 'package:xtask_ship/src/crypto.dart';
+import 'package:xtask_ship/src/google_play.dart';
+import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/platform.dart';
+import 'package:xtask_ship/src/release_notes.dart';
+import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/zip.dart';
+
+/// Builds a real 513-bit RSA PKCS#8 PEM key deterministically in pure Dart
+/// (using two verified 257-bit primes) so RS256 signing & verification run
+/// offline in milliseconds with zero external tools.
+({String pem, BigInt modulus, BigInt publicExponent}) _makeTestRsaKey() {
+  // Two verified 257-bit primes (2^256 + 297 and 2^256 + 357).
+  final primeP = (BigInt.one << 256) + BigInt.from(297);
+  final primeQ = (BigInt.one << 256) + BigInt.from(357);
+  final n = primeP * primeQ;
+  final e = BigInt.from(65537);
+  final phi = (primeP - BigInt.one) * (primeQ - BigInt.one);
+  final d = e.modInverse(phi);
+  final dP = d % (primeP - BigInt.one);
+  final dQ = d % (primeQ - BigInt.one);
+  final qInv = primeQ.modInverse(primeP);
+
+  final pkcs1 = derEncodeSequence([
+    derEncodeInteger(BigInt.zero),
+    derEncodeInteger(n),
+    derEncodeInteger(e),
+    derEncodeInteger(d),
+    derEncodeInteger(primeP),
+    derEncodeInteger(primeQ),
+    derEncodeInteger(dP),
+    derEncodeInteger(dQ),
+    derEncodeInteger(qInv),
+  ]);
+  // OID 1.2.840.113549.1.1.1 (rsaEncryption) + NULL
+  final oidRsa = derEncodeTag(0x06, const [
+    0x2a,
+    0x86,
+    0x48,
+    0x86,
+    0xf7,
+    0x0d,
+    0x01,
+    0x01,
+    0x01,
+  ]);
+  final algId = derEncodeSequence([oidRsa, derEncodeTag(0x05, const [])]);
+  final pkcs8 = derEncodeSequence([
+    derEncodeInteger(BigInt.zero),
+    algId,
+    derEncodeTag(0x04, pkcs1),
+  ]);
+  final pem =
+      '-----BEGIN PRIVATE KEY-----\n'
+      '${base64.encode(pkcs8)}\n'
+      '-----END PRIVATE KEY-----\n';
+  return (pem: pem, modulus: n, publicExponent: e);
+}
+
+final class _FakeRs256Signer implements JwtSigner {
+  var signCount = 0;
+
+  @override
+  String get algorithm => 'RS256';
+
+  @override
+  Uint8List sign(Uint8List data) {
+    signCount++;
+    return Uint8List.fromList(List<int>.filled(64, signCount));
+  }
+}
+
+Future<Uint8List> _drainRequest(ShipHttpRequest request) async {
+  if (request.bodyBytes case final bytes?) {
+    return bytes;
+  }
+  if (request.bodyStream case final stream?) {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+  return Uint8List(0);
+}
+
+ShipHttpResponse _jsonResponse(
+  int statusCode,
+  Map<String, Object?> body, {
+  Map<String, String> headers = const {},
+}) => ShipHttpResponse(
+  statusCode: statusCode,
+  headers: {'content-type': 'application/json', ...headers},
+  bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+);
+
+void _writeFakeAab(File file, {int extraPayloadBytes = 128}) {
+  ZipWriter.writeFile(file, [
+    ZipEntry(
+      name: 'base/manifest/AndroidManifest.xml',
+      bytes: Uint8List.fromList(
+        utf8.encode('<manifest package="com.example"/>'),
+      ),
+    ),
+    ZipEntry(
+      name: 'base/dex/classes.dex',
+      bytes: Uint8List.fromList(
+        List<int>.generate(extraPayloadBytes, (i) => i & 0xff),
+      ),
+    ),
+  ]);
+}
+
+void main() {
+  final rsaKey = _makeTestRsaKey();
+  late Directory root;
+  late List<String> logs;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('xtask_google_play_test_');
+    logs = [];
+  });
+
+  tearDown(() {
+    if (root.existsSync()) {
+      root.deleteSync(recursive: true);
+    }
+  });
+
+  VerbContext makeContext({
+    List<String> args = const [],
+    Map<String, String> env = const {},
+    bool Function()? isInterrupted,
+  }) => VerbContext(
+    args: args,
+    env: env,
+    root: root.path,
+    workingDirectory: root.path,
+    log: logs.add,
+    start: (_, {workingDirectory}) async => ExitCode.success,
+    isInterrupted: isInterrupted,
+  );
+
+  String makeServiceAccountJson({
+    String clientEmail = 'release-bot@my-app.iam.gserviceaccount.com',
+    String? privateKey,
+    String? privateKeyId = 'key-id-123',
+    String? tokenUri = 'https://oauth2.googleapis.com/token',
+  }) => jsonEncode({
+    'type': 'service_account',
+    'client_email': clientEmail,
+    'private_key': privateKey ?? rsaKey.pem,
+    'private_key_id': ?privateKeyId,
+    'token_uri': ?tokenUri,
+  });
+
+  group('GooglePlayClient authentication', () {
+    test('mints verifiable RS256 JWT, exchanges OAuth2 token, caches, '
+        'refreshes near expiry, and emits CI mask', () async {
+      var clock = DateTime.utc(2026, 12, 3, 10);
+      var tokenExchangeCount = 0;
+      String? capturedAssertion;
+
+      final client = GooglePlayClient(
+        now: () => clock,
+        sleep: (_) async {},
+        transport: (request) async {
+          expect(request.method, 'POST');
+          expect(request.uri.toString(), 'https://oauth2.googleapis.com/token');
+          expect(
+            request.headers['Content-Type'],
+            'application/x-www-form-urlencoded',
+          );
+          final bodyText = utf8.decode(await _drainRequest(request));
+          final form = Uri.splitQueryString(bodyText);
+          expect(form['grant_type'], googleJwtBearerGrantType);
+          capturedAssertion = form['assertion'];
+          tokenExchangeCount++;
+          return _jsonResponse(200, {
+            'access_token': 'ya29.token-$tokenExchangeCount',
+            'expires_in': 3600,
+            'token_type': 'Bearer',
+          });
+        },
+      );
+
+      final ctx = makeContext(env: const {'GITHUB_ACTIONS': 'true'});
+      final auth = ServiceAccountPlayAuth(
+        InlineSecret(makeServiceAccountJson()),
+      );
+
+      final t1 = await client.resolveAccessToken(
+        ctx,
+        auth,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(t1, 'ya29.token-1');
+      expect(tokenExchangeCount, 1);
+      expect(logs, contains('::add-mask::ya29.token-1'));
+
+      // Verify minted RS256 JWT header, claims, and cryptographic signature!
+      final parts = capturedAssertion!.split('.');
+      expect(parts, hasLength(3));
+      final header =
+          jsonDecode(utf8.decode(base64UrlDecode(parts[0])))
+              as Map<String, Object?>;
+      final payload =
+          jsonDecode(utf8.decode(base64UrlDecode(parts[1])))
+              as Map<String, Object?>;
+      expect(header, {'alg': 'RS256', 'typ': 'JWT', 'kid': 'key-id-123'});
+      final expectedIat = clock.millisecondsSinceEpoch ~/ 1000;
+      expect(payload, {
+        'iss': 'release-bot@my-app.iam.gserviceaccount.com',
+        'scope': googlePlayPublisherScope,
+        'aud': 'https://oauth2.googleapis.com/token',
+        'iat': expectedIat,
+        'exp': expectedIat + 3600,
+      });
+      expect(
+        rs256Verify(
+          modulus: rsaKey.modulus,
+          publicExponent: rsaKey.publicExponent,
+          message: Uint8List.fromList(utf8.encode('${parts[0]}.${parts[1]}')),
+          signature: base64UrlDecode(parts[2]),
+        ),
+        isTrue,
+      );
+
+      // Cached hit within TTL.
+      clock = clock.add(const Duration(minutes: 30));
+      final t2 = await client.resolveAccessToken(
+        ctx,
+        auth,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(t2, 'ya29.token-1');
+      expect(tokenExchangeCount, 1);
+
+      // Refreshes when fewer than 60s remain.
+      clock = clock.add(const Duration(minutes: 29, seconds: 10));
+      final t3 = await client.resolveAccessToken(
+        ctx,
+        auth,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(t3, 'ya29.token-2');
+      expect(tokenExchangeCount, 2);
+
+      // Refreshes if clock moves backward.
+      clock = clock.subtract(const Duration(minutes: 5));
+      final t4 = await client.resolveAccessToken(
+        ctx,
+        auth,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(t4, 'ya29.token-3');
+      expect(tokenExchangeCount, 3);
+    });
+
+    test('supports injectable signerFactory and OIDC OAuthTokenPlayAuth '
+        'without static JSON keys', () async {
+      final fakeSigner = _FakeRs256Signer();
+      var httpCalls = 0;
+
+      final client = GooglePlayClient(
+        signerFactory: (_) => fakeSigner,
+        transport: (request) async {
+          httpCalls++;
+          return _jsonResponse(200, {
+            'access_token': 'ya29.from-fake-signer',
+            'expires_in': 3600,
+          });
+        },
+      );
+
+      final ctx = makeContext(
+        env: const {
+          'GITHUB_ACTIONS': 'true',
+          'GOOGLE_PLAY_ACCESS_TOKEN': 'ya29.oidc-federated-token',
+        },
+      );
+
+      // OIDC auth does zero HTTP calls and masks token.
+      final oidcToken = await client.resolveAccessToken(
+        ctx,
+        const OAuthTokenPlayAuth.env(),
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(oidcToken, 'ya29.oidc-federated-token');
+      expect(httpCalls, 0);
+      expect(logs, contains('::add-mask::ya29.oidc-federated-token'));
+
+      // Injectable signerFactory used for service account auth.
+      final saToken = await client.resolveAccessToken(
+        ctx,
+        ServiceAccountPlayAuth(
+          InlineSecret(makeServiceAccountJson(privateKey: 'IGNORED-BY-FAKE')),
+        ),
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(saToken, 'ya29.from-fake-signer');
+      expect(fakeSigner.signCount, 1);
+      expect(httpCalls, 1);
+    });
+
+    test('rejects invalid service account JSON and non-HTTPS token_uri '
+        'without leaking credentials', () async {
+      final client = GooglePlayClient(
+        transport: (_) async => _jsonResponse(200, {}),
+      );
+      final ctx = makeContext();
+
+      await expectLater(
+        client.resolveAccessToken(
+          ctx,
+          ServiceAccountPlayAuth(
+            InlineSecret(
+              makeServiceAccountJson(
+                tokenUri: 'http://insecure.example/token',
+              ),
+            ),
+          ),
+        ),
+        throwsA(
+          isA<SecretException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having((e) => e.message, 'https', contains('HTTPS')),
+        ),
+      );
+
+      await expectLater(
+        client.resolveAccessToken(
+          ctx,
+          const ServiceAccountPlayAuth(InlineSecret('not-json-secret-value')),
+        ),
+        throwsA(
+          isA<SecretException>().having(
+            (e) => e.message,
+            'no leak',
+            isNot(contains('not-json-secret-value')),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('GooglePlayClient transactional upload flow', () {
+    test('executes full resumable streaming upload, mapping + native symbols '
+        'uploads, track update, validate, and commit', () async {
+      final aabFile = File(p.join(root.path, 'app-release.aab'));
+      _writeFakeAab(aabFile, extraPayloadBytes: 4096);
+      final expectedAabBytes = aabFile.readAsBytesSync();
+
+      final mappingFile = File(p.join(root.path, 'mapping.txt'))
+        ..writeAsStringSync('com.example.A -> a.a:\n');
+
+      final symbolsFile = File(p.join(root.path, 'native-symbols.zip'));
+      ZipWriter.writeFile(symbolsFile, [
+        ZipEntry(
+          name: 'arm64-v8a/libapp.so',
+          bytes: Uint8List.fromList([0x7f, 0x45, 0x4c, 0x46]),
+        ),
+      ]);
+      final expectedSymbolsBytes = symbolsFile.readAsBytesSync();
+
+      final steps = <String>[];
+      Map<String, Object?>? trackBody;
+      Uri? commitUri;
+      var bundleUploadAttempts = 0;
+
+      final client = GooglePlayClient(
+        sleep: (_) async {},
+        transport: (request) async {
+          final path = request.uri.path;
+
+          if (request.method == 'POST' && path == '/token') {
+            steps.add('oauth');
+            return _jsonResponse(200, {
+              'access_token': 'ya29.sa-access-token',
+              'expires_in': 3600,
+            });
+          }
+
+          if (request.method == 'POST' &&
+              path ==
+                  '/androidpublisher/v3/applications/com.example.app/edits') {
+            steps.add('open-edit');
+            expect(
+              request.headers['Authorization'],
+              'Bearer ya29.sa-access-token',
+            );
+            return _jsonResponse(200, {'id': 'edit-42'});
+          }
+
+          if (request.method == 'POST' &&
+              path ==
+                  '/upload/androidpublisher/v3/applications/com.example.app/'
+                      'edits/edit-42/bundles') {
+            steps.add('initiate-resumable');
+            expect(request.uri.queryParameters['uploadType'], 'resumable');
+            expect(
+              request.headers['X-Upload-Content-Type'],
+              'application/octet-stream',
+            );
+            expect(
+              request.headers['X-Upload-Content-Length'],
+              '${expectedAabBytes.length}',
+            );
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location':
+                    'https://androidpublisher.googleapis.com/upload/session'
+                    '?upload_id=secret-upload-session-1',
+              },
+            );
+          }
+
+          if (request.method == 'PUT' && path == '/upload/session') {
+            bundleUploadAttempts++;
+            // Assert streaming (never buffered into bodyBytes!).
+            expect(request.bodyBytes, isNull);
+            expect(request.bodyStream, isNotNull);
+            expect(request.contentLength, expectedAabBytes.length);
+            expect(
+              request.headers['Content-Type'],
+              'application/octet-stream',
+            );
+            expect(
+              request.headers['Authorization'],
+              'Bearer ya29.sa-access-token',
+            );
+            final streamed = await _drainRequest(request);
+            expect(streamed, expectedAabBytes);
+            // Simulate transient 503 on first attempt to verify stream retry!
+            if (bundleUploadAttempts == 1) {
+              steps.add('stream-aab-503');
+              return _jsonResponse(503, {
+                'error': {'message': 'temporary overload'},
+              });
+            }
+            steps.add('stream-aab-ok');
+            return _jsonResponse(200, {'versionCode': 42});
+          }
+
+          if (request.method == 'POST' &&
+              path.endsWith('/apks/42/deobfuscationfiles/proguard')) {
+            steps.add('upload-proguard');
+            expect(request.bodyBytes, isNull);
+            expect(request.bodyStream, isNotNull);
+            expect(
+              utf8.decode(await _drainRequest(request)),
+              'com.example.A -> a.a:\n',
+            );
+            return _jsonResponse(200, {});
+          }
+
+          if (request.method == 'POST' &&
+              path.endsWith('/apks/42/deobfuscationfiles/nativeCode')) {
+            steps.add('upload-native');
+            expect(request.bodyBytes, isNull);
+            expect(request.bodyStream, isNotNull);
+            expect(await _drainRequest(request), expectedSymbolsBytes);
+            return _jsonResponse(200, {});
+          }
+
+          if (request.method == 'PUT' &&
+              path ==
+                  '/androidpublisher/v3/applications/com.example.app/'
+                      'edits/edit-42/tracks/production') {
+            steps.add('update-track');
+            trackBody =
+                jsonDecode(utf8.decode(await _drainRequest(request)))
+                    as Map<String, Object?>;
+            return _jsonResponse(200, trackBody!);
+          }
+
+          if (request.method == 'POST' &&
+              path.endsWith('/edits/edit-42:validate')) {
+            steps.add('validate');
+            expect(request.resolvedContentLength, 0);
+            return _jsonResponse(200, {'id': 'edit-42'});
+          }
+
+          if (request.method == 'POST' &&
+              path.endsWith('/edits/edit-42:commit')) {
+            steps.add('commit');
+            commitUri = request.uri;
+            expect(request.resolvedContentLength, 0);
+            return _jsonResponse(200, {'id': 'edit-42'});
+          }
+
+          fail('unexpected HTTP ${request.method} ${request.uri}');
+        },
+      );
+
+      final target = GooglePlayTarget(
+        packageName: 'com.example.app',
+        auth: ServiceAccountPlayAuth(
+          InlineSecret(
+            makeServiceAccountJson(tokenUri: 'https://oauth2.example/token'),
+          ),
+        ),
+        track: PlayTrack.production,
+        status: PlayReleaseStatus.inProgress,
+        userFraction: 0.2,
+        inAppUpdatePriority: 4,
+        releaseName: '2.0.0 (42)',
+        releaseNotes: const InlineReleaseNotes({
+          'fr-FR': 'Corrections de bugs',
+          'en-US': 'Bug fixes and speedups',
+        }),
+        mappingFile: mappingFile.path,
+        nativeDebugSymbols: symbolsFile.path,
+        changesNotSentForReview: true,
+      );
+
+      final result = await client.upload(
+        makeContext(),
+        target: target,
+        bundlePath: aabFile.path,
+      );
+
+      expect(steps, [
+        'oauth',
+        'open-edit',
+        'initiate-resumable',
+        'stream-aab-503',
+        'stream-aab-ok',
+        'upload-proguard',
+        'upload-native',
+        'update-track',
+        'validate',
+        'commit',
+      ]);
+      expect(commitUri?.queryParameters['changesNotSentForReview'], 'true');
+      expect(trackBody, {
+        'track': 'production',
+        'releases': [
+          {
+            'versionCodes': ['42'],
+            'status': 'inProgress',
+            'userFraction': 0.2,
+            'inAppUpdatePriority': 4,
+            'name': '2.0.0 (42)',
+            'releaseNotes': [
+              {'language': 'en-US', 'text': 'Bug fixes and speedups'},
+              {'language': 'fr-FR', 'text': 'Corrections de bugs'},
+            ],
+          },
+        ],
+      });
+      expect(result.packageName, 'com.example.app');
+      expect(result.editId, 'edit-42');
+      expect(result.versionCode, 42);
+      expect(result.track, PlayTrack.production);
+      expect(result.status, PlayReleaseStatus.inProgress);
+      expect(result.validatedOnly, isFalse);
+      expect(result.uploadedMappingFile, isTrue);
+      expect(result.uploadedNativeDebugSymbols, isTrue);
+    });
+
+    test(
+      'does NOT leak Authorization header to foreign-origin HTTPS upload '
+      'session URI and rejects non-HTTPS Location URI with edit cleanup',
+      () async {
+        final aabFile = File(p.join(root.path, 'app.aab'));
+        _writeFakeAab(aabFile);
+
+        String? uploadAuthHeader;
+        final foreignClient = GooglePlayClient(
+          transport: (request) async {
+            if (request.method == 'POST' &&
+                request.uri.path.endsWith('/edits')) {
+              return _jsonResponse(200, {'id': 'edit-f'});
+            }
+            if (request.method == 'POST' &&
+                request.uri.path.endsWith('/bundles')) {
+              return ShipHttpResponse(
+                statusCode: 200,
+                headers: const {
+                  'location': 'https://storage.foreign.example/upload/123',
+                },
+              );
+            }
+            if (request.method == 'PUT' &&
+                request.uri.host == 'storage.foreign.example') {
+              uploadAuthHeader = request.headers['Authorization'];
+              await _drainRequest(request);
+              return _jsonResponse(200, {'versionCode': 9});
+            }
+            if (request.method == 'PUT' &&
+                request.uri.path.contains('/tracks/')) {
+              return _jsonResponse(200, {});
+            }
+            if (request.method == 'POST' &&
+                (request.uri.path.endsWith(':validate') ||
+                    request.uri.path.endsWith(':commit'))) {
+              return _jsonResponse(200, {'id': 'edit-f'});
+            }
+            fail('unexpected ${request.method} ${request.uri}');
+          },
+        );
+
+        final res = await foreignClient.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret('ya29.secret-oidc')),
+          ),
+          bundlePath: aabFile.path,
+        );
+        expect(res.versionCode, 9);
+        expect(uploadAuthHeader, isNull);
+
+        // Non-HTTPS Location URI is rejected and triggers DELETE edit cleanup!
+        var deletedEdit = false;
+        final httpLocationClient = GooglePlayClient(
+          transport: (request) async {
+            if (request.method == 'POST' &&
+                request.uri.path.endsWith('/edits')) {
+              return _jsonResponse(200, {'id': 'edit-insecure'});
+            }
+            if (request.method == 'POST' &&
+                request.uri.path.endsWith('/bundles')) {
+              return ShipHttpResponse(
+                statusCode: 200,
+                headers: const {'location': 'http://insecure.example/upload/1'},
+              );
+            }
+            if (request.method == 'DELETE' &&
+                request.uri.path.endsWith('/edits/edit-insecure')) {
+              deletedEdit = true;
+              return ShipHttpResponse(statusCode: 204);
+            }
+            fail('unexpected ${request.method} ${request.uri}');
+          },
+        );
+
+        await expectLater(
+          httpLocationClient.upload(
+            makeContext(),
+            target: const GooglePlayTarget(
+              packageName: 'com.example.app',
+              auth: OAuthTokenPlayAuth(InlineSecret('ya29.secret-oidc')),
+            ),
+            bundlePath: aabFile.path,
+          ),
+          throwsA(
+            isA<ShipHttpException>().having(
+              (e) => e.message,
+              'https required',
+              contains('HTTPS'),
+            ),
+          ),
+        );
+        expect(deletedEdit, isTrue);
+      },
+    );
+
+    test('validateOnly calls :validate and DELETE, never :commit, and skips '
+        'onCommitted', () async {
+      final aabFile = File(p.join(root.path, 'app.aab'));
+      _writeFakeAab(aabFile);
+      final steps = <String>[];
+      var onCommittedCalled = false;
+
+      final client = GooglePlayClient(
+        transport: (request) async {
+          final path = request.uri.path;
+          if (request.method == 'POST' && path.endsWith('/edits')) {
+            steps.add('open');
+            return _jsonResponse(200, {'id': 'edit-val'});
+          }
+          if (request.method == 'POST' && path.endsWith('/bundles')) {
+            steps.add('init');
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location': 'https://androidpublisher.googleapis.com/up/val',
+              },
+            );
+          }
+          if (request.method == 'PUT' && path == '/up/val') {
+            steps.add('put');
+            await _drainRequest(request);
+            return _jsonResponse(200, {'versionCode': '77'});
+          }
+          if (request.method == 'PUT' && path.contains('/tracks/')) {
+            steps.add('track');
+            return _jsonResponse(200, {});
+          }
+          if (request.method == 'POST' && path.endsWith(':validate')) {
+            steps.add('validate');
+            return _jsonResponse(200, {});
+          }
+          if (request.method == 'DELETE' && path.endsWith('/edits/edit-val')) {
+            steps.add('delete');
+            return ShipHttpResponse(statusCode: 204);
+          }
+          fail('unexpected ${request.method} $path');
+        },
+      );
+
+      final result = await uploadToGooglePlay(
+        makeContext(),
+        target: const GooglePlayTarget(
+          packageName: 'com.example.app',
+          auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+          validateOnly: true,
+        ),
+        bundlePath: aabFile.path,
+        client: client,
+        onCommitted: (_) async {
+          onCommittedCalled = true;
+        },
+      );
+
+      expect(steps, ['open', 'init', 'put', 'track', 'validate', 'delete']);
+      expect(result.validatedOnly, isTrue);
+      expect(result.versionCode, 77);
+      expect(onCommittedCalled, isFalse);
+    });
+
+    test('pre-flight validation fails BEFORE opening edit on bad release '
+        'notes (>500 chars), invalid options, or bad .aab', () async {
+      final aabFile = File(p.join(root.path, 'app.aab'));
+      _writeFakeAab(aabFile);
+      var httpCalls = 0;
+
+      final client = GooglePlayClient(
+        transport: (_) async {
+          httpCalls++;
+          return _jsonResponse(200, {});
+        },
+      );
+
+      // Release notes > 500 chars.
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: const OAuthTokenPlayAuth(InlineSecret('tok')),
+            releaseNotes: InlineReleaseNotes({'en-US': 'x' * 501}),
+          ),
+          bundlePath: aabFile.path,
+        ),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having((e) => e.message, 'limit', contains('500')),
+        ),
+      );
+
+      // .apk rejected for Google Play bundle upload.
+      final apkFile = File(p.join(root.path, 'app.apk'))
+        ..writeAsBytesSync([1, 2, 3]);
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret('tok')),
+          ),
+          bundlePath: apkFile.path,
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      // Missing mapping file rejected before edit.
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret('tok')),
+            mappingFile: 'does-not-exist-mapping.txt',
+          ),
+          bundlePath: aabFile.path,
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      expect(httpCalls, 0);
+    });
+
+    test('deletes uncommitted edit on pre-commit failure and surfaces '
+        'actionable Play Console diagnostics without leaking token', () async {
+      final aabFile = File(p.join(root.path, 'app.aab'));
+      _writeFakeAab(aabFile);
+      const bearerToken = 'ya29.super-secret-bearer-token';
+
+      // Case 1: Draft app rejecting completed status during track update.
+      var deleteCalled = false;
+      final draftErrorClient = GooglePlayClient(
+        transport: (request) async {
+          final path = request.uri.path;
+          if (request.method == 'POST' && path.endsWith('/edits')) {
+            return _jsonResponse(200, {'id': 'edit-draft'});
+          }
+          if (request.method == 'POST' && path.endsWith('/bundles')) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location':
+                    'https://androidpublisher.googleapis.com/up/draft'
+                    '?upload_id=sensitive-upload-id',
+              },
+            );
+          }
+          if (request.method == 'PUT' && path == '/up/draft') {
+            await _drainRequest(request);
+            return _jsonResponse(200, {'versionCode': 10});
+          }
+          if (request.method == 'PUT' && path.contains('/tracks/')) {
+            return _jsonResponse(403, {
+              'error': {
+                'code': 403,
+                'status': 'PERMISSION_DENIED',
+                'message':
+                    'Only releases with status draft may be created on draft '
+                    'app. (token echo: $bearerToken)',
+              },
+            });
+          }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/edits/edit-draft')) {
+            deleteCalled = true;
+            return ShipHttpResponse(statusCode: 204);
+          }
+          fail('unexpected ${request.method} $path');
+        },
+      );
+
+      await expectLater(
+        draftErrorClient.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret(bearerToken)),
+          ),
+          bundlePath: aabFile.path,
+        ),
+        throwsA(
+          isA<ShipHttpException>()
+              .having((e) => e.statusCode, 'statusCode', 403)
+              .having(
+                (e) => e.message,
+                'hint',
+                contains('PlayReleaseStatus.draft'),
+              )
+              .having(
+                (e) => e.message,
+                'no token leak',
+                isNot(contains(bearerToken)),
+              ),
+        ),
+      );
+      expect(deleteCalled, isTrue);
+
+      // Case 2: Duplicate versionCode on bundle upload + cleanup DELETE fails
+      // (original error still propagates).
+      var dupDeleteAttempted = false;
+      final dupClient = GooglePlayClient(
+        transport: (request) async {
+          final path = request.uri.path;
+          if (request.method == 'POST' && path.endsWith('/edits')) {
+            return _jsonResponse(200, {'id': 'edit-dup'});
+          }
+          if (request.method == 'POST' && path.endsWith('/bundles')) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location': 'https://androidpublisher.googleapis.com/up/dup',
+              },
+            );
+          }
+          if (request.method == 'PUT' && path == '/up/dup') {
+            await _drainRequest(request);
+            return _jsonResponse(403, {
+              'error': {
+                'message':
+                    'APK/Bundle Error: Version code 10 has already been '
+                    'used.',
+              },
+            });
+          }
+          if (request.method == 'DELETE' && path.endsWith('/edits/edit-dup')) {
+            dupDeleteAttempted = true;
+            return _jsonResponse(500, {
+              'error': {'message': 'cleanup error'},
+            });
+          }
+          fail('unexpected ${request.method} $path');
+        },
+      );
+
+      await expectLater(
+        dupClient.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret(bearerToken)),
+          ),
+          bundlePath: aabFile.path,
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'duplicate versionCode hint',
+            contains('Increment your Android `versionCode`'),
+          ),
+        ),
+      );
+      expect(dupDeleteAttempted, isTrue);
+
+      // Case 3: First manual upload required (404 on /edits).
+      final firstUploadClient = GooglePlayClient(
+        transport: (request) async => _jsonResponse(404, {
+          'error': {
+            'code': 404,
+            'status': 'NOT_FOUND',
+            'message': 'Package not found: com.example.brandnew.',
+          },
+        }),
+      );
+      await expectLater(
+        firstUploadClient.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.brandnew',
+            auth: OAuthTokenPlayAuth(InlineSecret(bearerToken)),
+          ),
+          bundlePath: aabFile.path,
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'first manual upload hint',
+            contains('uploaded manually once via Google Play Console'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('uploadToGooglePlay & googlePlayUpload verb', () {
+    GooglePlayClient makeOkClient({required List<String> logSteps}) =>
+        GooglePlayClient(
+          transport: (request) async {
+            final path = request.uri.path;
+            if (request.method == 'POST' && path.endsWith('/edits')) {
+              logSteps.add('open');
+              return _jsonResponse(200, {'id': 'edit-ok'});
+            }
+            if (request.method == 'POST' && path.endsWith('/bundles')) {
+              return ShipHttpResponse(
+                statusCode: 200,
+                headers: const {
+                  'location': 'https://androidpublisher.googleapis.com/up/ok',
+                },
+              );
+            }
+            if (request.method == 'PUT' && path == '/up/ok') {
+              await _drainRequest(request);
+              return _jsonResponse(200, {'versionCode': 105});
+            }
+            if (request.method == 'PUT' && path.contains('/tracks/')) {
+              return _jsonResponse(200, {});
+            }
+            if (request.method == 'POST' && path.endsWith(':validate')) {
+              return _jsonResponse(200, {});
+            }
+            if (request.method == 'POST' && path.endsWith(':commit')) {
+              logSteps.add('commit');
+              return _jsonResponse(200, {'id': 'edit-ok'});
+            }
+            if (request.method == 'DELETE') {
+              logSteps.add('delete');
+              return ShipHttpResponse(statusCode: 204);
+            }
+            fail('unexpected ${request.method} $path');
+          },
+        );
+
+    test(
+      'returns ExitCode.success when committed and ExitCode.continuationFailed '
+      '(4) when onCommitted fails after commit',
+      () async {
+        final aabFile = File(p.join(root.path, 'release.aab'));
+        _writeFakeAab(aabFile);
+
+        const target = GooglePlayTarget(
+          packageName: 'com.example.app',
+          auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+        );
+
+        // Happy path with positional CLI bundlePath arg.
+        final okSteps = <String>[];
+        GooglePlayUploadResult? hookResult;
+        final okVerb = googlePlayUpload(
+          target: target,
+          client: makeOkClient(logSteps: okSteps),
+          onCommitted: (result) async {
+            hookResult = result;
+          },
+        );
+        final okCode = await okVerb(makeContext(args: [aabFile.path]));
+        expect(okCode, ExitCode.success);
+        expect(hookResult?.versionCode, 105);
+        expect(okSteps, ['open', 'commit']);
+
+        // Post-commit hook throws -> ExitCode.continuationFailed (4),
+        // without calling DELETE on the committed edit.
+        final postFailSteps = <String>[];
+        final failVerb = googlePlayUpload(
+          target: target,
+          bundlePath: aabFile.path,
+          client: makeOkClient(logSteps: postFailSteps),
+          onCommitted: (_) =>
+              Future<void>.error(StateError('failed to tag release in git')),
+        );
+        final failCode = await failVerb(makeContext());
+        expect(failCode, ExitCode.continuationFailed);
+        expect(postFailSteps, ['open', 'commit']);
+        expect(postFailSteps, isNot(contains('delete')));
+        expect(
+          logs.last,
+          allOf(
+            contains('edit-ok'),
+            contains('versionCode 105'),
+            contains('failed to tag release in git'),
+          ),
+        );
+
+        // Missing positional argument -> ExitCode.invalidFile (2).
+        final missingArgVerb = googlePlayUpload(
+          target: target,
+          client: makeOkClient(logSteps: []),
+        );
+        expect(await missingArgVerb(makeContext()), ExitCode.invalidFile);
+
+        // Interrupted before upload -> ExitCode.taskFailed (1), 0 HTTP calls.
+        final interruptedSteps = <String>[];
+        final interruptedVerb = googlePlayUpload(
+          target: target,
+          bundlePath: aabFile.path,
+          client: makeOkClient(logSteps: interruptedSteps),
+        );
+        expect(
+          await interruptedVerb(makeContext(isInterrupted: () => true)),
+          ExitCode.taskFailed,
+        );
+        expect(interruptedSteps, isEmpty);
+      },
+    );
+  });
+}

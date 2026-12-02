@@ -1,0 +1,1308 @@
+/// Google Play Developer API v3 (`androidpublisher/v3`) transactional client,
+/// RS256 service-account / OIDC OAuth2 authentication, resumable streaming
+/// `.aab` upload, deobfuscation uploads, and `googlePlayUpload` verb.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:path/path.dart' as p;
+import 'package:xtask/xtask.dart';
+
+import 'android_build.dart';
+import 'android_config.dart';
+import 'crypto.dart';
+import 'http_transport.dart';
+import 'platform.dart';
+import 'release_notes.dart';
+import 'secret.dart';
+import 'version.dart';
+import 'zip.dart';
+
+/// OAuth 2.0 scope required for the Google Play Developer Publishing API.
+const googlePlayPublisherScope =
+    'https://www.googleapis.com/auth/androidpublisher';
+
+/// OAuth 2.0 grant type for RFC 7523 service account JWT bearer assertions.
+const googleJwtBearerGrantType = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+
+final _safeEditIdPattern = RegExp(r'^[A-Za-z0-9._:-]+$');
+
+/// Result of a completed or validated-only Google Play upload transaction.
+final class GooglePlayUploadResult {
+  /// Creates a [GooglePlayUploadResult].
+  const GooglePlayUploadResult({
+    required this.packageName,
+    required this.editId,
+    required this.versionCode,
+    required this.track,
+    required this.status,
+    required this.validatedOnly,
+    this.uploadedMappingFile = false,
+    this.uploadedNativeDebugSymbols = false,
+    this.userFraction,
+    this.releaseName,
+  });
+
+  /// Android application ID that was updated.
+  final String packageName;
+
+  /// Google Play edit identifier created for this transaction.
+  final String editId;
+
+  /// `versionCode` reported by Google Play for the uploaded `.aab`.
+  final int versionCode;
+
+  /// Track updated by this release.
+  final PlayTrack track;
+
+  /// Release status applied to [track].
+  final PlayReleaseStatus status;
+
+  /// Whether the transaction stopped after `:validate` and deleted the edit
+  /// without committing.
+  final bool validatedOnly;
+
+  /// Whether a ProGuard/R8 `mapping.txt` deobfuscation file was uploaded.
+  final bool uploadedMappingFile;
+
+  /// Whether a native debug symbols `.zip` deobfuscation file was uploaded.
+  final bool uploadedNativeDebugSymbols;
+
+  /// Optional staged-rollout user fraction sent to Google Play.
+  final double? userFraction;
+
+  /// Optional release name sent to Google Play.
+  final String? releaseName;
+
+  @override
+  String toString() =>
+      'GooglePlayUploadResult('
+      'packageName: $packageName, '
+      'editId: $editId, '
+      'versionCode: $versionCode, '
+      'track: ${track.name}, '
+      'status: ${status.apiValue}, '
+      'validatedOnly: $validatedOnly)';
+}
+
+final class _CachedAccessToken {
+  const _CachedAccessToken({
+    required this.token,
+    required this.issuedAtSeconds,
+    required this.expiresAtSeconds,
+  });
+
+  final String token;
+  final int issuedAtSeconds;
+  final int expiresAtSeconds;
+}
+
+final class _ParsedServiceAccount {
+  const _ParsedServiceAccount({
+    required this.clientEmail,
+    required this.privateKeyPem,
+    required this.tokenUri,
+    required this.cacheKey,
+    this.privateKeyId,
+  });
+
+  final String clientEmail;
+  final String privateKeyPem;
+  final Uri tokenUri;
+  final String cacheKey;
+  final String? privateKeyId;
+}
+
+/// Transactional Google Play Developer API v3 client over [ShipHttpTransport].
+///
+/// Supports both service-account JSON credentials (RS256 JWT assertion ->
+/// OAuth 2.0 token exchange with caching/refresh) and short-lived OAuth 2.0
+/// bearer tokens (such as GitHub Actions OIDC Workload Identity Federation).
+final class GooglePlayClient {
+  /// Creates a [GooglePlayClient].
+  ///
+  /// Defaults [signerFactory] to [Rs256JwtSigner.fromPem], [now] to
+  /// [DateTime.now], and [baseUri] to [defaultBaseUri].
+  GooglePlayClient({
+    required this.transport,
+    JwtSigner Function(String pem)? signerFactory,
+    DateTime Function()? now,
+    Uri? baseUri,
+    this.maxAttempts = 4,
+    this.sleep,
+  }) : _signerFactory = signerFactory ?? Rs256JwtSigner.fromPem,
+       _now = now ?? DateTime.now,
+       baseUri = _normalizeBaseUri(baseUri ?? defaultBaseUri);
+
+  /// Default Google Play Developer API base URI.
+  static final Uri defaultBaseUri = Uri.parse(
+    'https://androidpublisher.googleapis.com',
+  );
+
+  /// Default Google OAuth 2.0 token exchange URI.
+  static final Uri defaultTokenUri = Uri.parse(
+    'https://oauth2.googleapis.com/token',
+  );
+
+  /// Lifetime in seconds of minted RS256 service-account JWT assertions.
+  static const assertionLifetimeSeconds = 3600;
+
+  /// Minimum remaining lifetime in seconds before a cached access token is
+  /// refreshed.
+  static const refreshLeewaySeconds = 60;
+
+  /// Underlying HTTP transport seam.
+  final ShipHttpTransport transport;
+
+  /// Base API URI (without trailing slash).
+  final Uri baseUri;
+
+  /// Maximum retry attempts passed to [sendWithRetry].
+  final int maxAttempts;
+
+  /// Optional sleep hook forwarded to [sendWithRetry] for deterministic tests.
+  final Future<void> Function(Duration delay)? sleep;
+
+  final JwtSigner Function(String pem) _signerFactory;
+  final DateTime Function() _now;
+  final _tokenCache = <String, _CachedAccessToken>{};
+
+  /// Resolves an OAuth 2.0 bearer access token for [auth].
+  ///
+  /// For [ServiceAccountPlayAuth], caches the exchanged token and refreshes it
+  /// automatically when fewer than [refreshLeewaySeconds] remain or if the
+  /// clock moves backward. For [OAuthTokenPlayAuth], returns the resolved
+  /// token directly.
+  Future<String> resolveAccessToken(
+    VerbContext context,
+    GooglePlayAuth auth, {
+    ShipHost? host,
+  }) => Future<String>.sync(() {
+    final effectiveHost = host ?? ShipHost.current();
+    return switch (auth) {
+      OAuthTokenPlayAuth() => _resolveDirectOAuthToken(
+        context,
+        auth,
+        effectiveHost,
+      ),
+      ServiceAccountPlayAuth() => _resolveServiceAccountToken(
+        context,
+        auth,
+        effectiveHost,
+      ),
+    };
+  });
+
+  /// Executes the full transactional Google Play Developer API v3 release
+  /// upload flow for the `.aab` at [bundlePath].
+  ///
+  /// 1. Validates target options, `.aab` ZIP integrity, optional mapping and
+  ///    native debug symbols files, and release notes (`<= 500` chars) BEFORE
+  ///    opening an edit.
+  /// 2. Opens an edit (`POST .../edits`).
+  /// 3. Initiates a resumable upload session and streams the `.aab` directly
+  ///    from disk (`File.openRead()`) via `PUT` without buffering the archive
+  ///    in memory.
+  /// 4. Uploads optional `proguard` mapping and `nativeCode` debug symbols
+  ///    streamed from disk.
+  /// 5. Updates the target track release metadata.
+  /// 6. Validates the edit (`:validate`). When [GooglePlayTarget.validateOnly]
+  ///    is `true`, deletes the edit and returns `validatedOnly: true`.
+  /// 7. Commits the edit (`:commit`, with `changesNotSentForReview=true` when
+  ///    configured).
+  /// 8. Deletes the edit on a best-effort basis if any failure occurs before
+  ///    commit.
+  Future<GooglePlayUploadResult> upload(
+    VerbContext context, {
+    required GooglePlayTarget target,
+    required String bundlePath,
+    String? version,
+    ShipHost? host,
+  }) async {
+    if (context.isInterrupted) {
+      throw const ShipException('interrupted before Google Play upload');
+    }
+
+    final effectiveHost = host ?? ShipHost.current();
+
+    // 1. Pre-flight checks (strictly before opening any edit).
+    target.validate();
+
+    final resolvedBundlePath = _resolveExistingFilePath(
+      context,
+      bundlePath,
+      label: 'Android App Bundle',
+    );
+    if (p.extension(resolvedBundlePath).toLowerCase() != '.aab') {
+      throw ShipException(
+        'Google Play upload requires an `.aab` Android App Bundle, got '
+        '`$bundlePath`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    await verifyAndroidArtifact(context, resolvedBundlePath);
+    final bundleFile = File(resolvedBundlePath);
+    final bundleSize = bundleFile.lengthSync();
+
+    File? mappingFile;
+    if (target.mappingFile case final rawMapping?) {
+      final resolved = _resolveExistingFilePath(
+        context,
+        rawMapping,
+        label: 'ProGuard/R8 mapping file',
+      );
+      final file = File(resolved);
+      if (file.lengthSync() == 0) {
+        throw ShipException(
+          'ProGuard/R8 mapping file `$rawMapping` is empty',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      mappingFile = file;
+    }
+
+    File? nativeSymbolsFile;
+    if (target.nativeDebugSymbols case final rawSymbols?) {
+      final resolved = _resolveExistingFilePath(
+        context,
+        rawSymbols,
+        label: 'native debug symbols archive',
+      );
+      final file = File(resolved);
+      if (file.lengthSync() == 0) {
+        throw ShipException(
+          'native debug symbols archive `$rawSymbols` is empty',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      try {
+        final reader = ZipReader.fromFile(file);
+        if (reader.listEntries().isEmpty) {
+          throw ShipException(
+            'native debug symbols archive `$rawSymbols` contains no ZIP '
+            'entries',
+            exitCode: ExitCode.invalidFile,
+          );
+        }
+      } on ZipException catch (error) {
+        throw ShipException(
+          'native debug symbols archive `$rawSymbols` is not a valid ZIP: '
+          '${error.message}',
+          exitCode: ExitCode.invalidFile,
+        );
+      } on FileSystemException catch (error) {
+        throw ShipException(
+          'cannot read native debug symbols archive `$rawSymbols`: '
+          '${error.osError?.message ?? error.message}',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      nativeSymbolsFile = file;
+    }
+
+    LocalizedNotes? notes;
+    if (target.releaseNotes case final notesSource?) {
+      final notesVersion = _resolveNotesVersion(
+        context,
+        source: notesSource,
+        version: version,
+      );
+      notes = await loadReleaseNotes(
+        context,
+        notesSource,
+        version: notesVersion,
+      );
+      assertValidReleaseNotes(
+        notes,
+        maxChars: googlePlayReleaseNotesMaxChars,
+        storeName: 'Google Play',
+      );
+    }
+
+    final accessToken = await resolveAccessToken(
+      context,
+      target.auth,
+      host: effectiveHost,
+    );
+
+    final encodedPkg = Uri.encodeComponent(target.packageName);
+
+    // 2. Open transactional edit.
+    final editResponse = await _sendJson(
+      context,
+      method: 'POST',
+      apiPath: '/androidpublisher/v3/applications/$encodedPkg/edits',
+      token: accessToken,
+      body: const <String, Object?>{},
+    );
+    final rawEditId = editResponse['id'];
+    if (rawEditId is! String ||
+        rawEditId.isEmpty ||
+        !_safeEditIdPattern.hasMatch(rawEditId) ||
+        rawEditId.contains('..')) {
+      throw const ShipHttpException(
+        'Google Play API returned an invalid or missing edit `id`',
+      );
+    }
+    final editId = rawEditId;
+    final encodedEditId = Uri.encodeComponent(editId);
+
+    var committed = false;
+    var deleted = false;
+
+    try {
+      // 3A. Initiate resumable bundle upload session.
+      final initiateUri = _apiUri(
+        '/upload/androidpublisher/v3/applications/$encodedPkg/edits/'
+        '$encodedEditId/bundles',
+        query: const {'uploadType': 'resumable'},
+      );
+      final initResponse = await _sendChecked(
+        context,
+        () => ShipHttpRequest(
+          method: 'POST',
+          uri: initiateUri,
+          headers: {
+            'Authorization': 'Bearer $accessToken',
+            'Accept': 'application/json',
+            'X-Upload-Content-Type': 'application/octet-stream',
+            'X-Upload-Content-Length': '$bundleSize',
+          },
+          bodyBytes: Uint8List(0),
+          contentLength: 0,
+        ),
+        token: accessToken,
+      );
+      final uploadUri = _parseValidatedUploadUri(
+        initResponse.header('location'),
+      );
+
+      // 3B. Stream `.aab` directly from disk via PUT (never buffered in RAM).
+      final sendAuthToUpload = _isSameOrigin(uploadUri, baseUri);
+      final uploadResponse = await _sendChecked(
+        context,
+        () => ShipHttpRequest(
+          method: 'PUT',
+          uri: uploadUri,
+          headers: {
+            if (sendAuthToUpload) 'Authorization': 'Bearer $accessToken',
+            'Accept': 'application/json',
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '$bundleSize',
+          },
+          bodyStream: bundleFile.openRead(),
+          contentLength: bundleSize,
+        ),
+        token: accessToken,
+      );
+      final bundleJson = _decodeJsonObject(
+        uploadResponse,
+        contextLabel: 'bundle upload',
+      );
+      final versionCode = _parseVersionCode(bundleJson['versionCode']);
+
+      // 4. Optional deobfuscation uploads (streamed from disk).
+      var uploadedMapping = false;
+      if (mappingFile != null) {
+        await _uploadDeobfuscationFile(
+          context,
+          encodedPkg: encodedPkg,
+          encodedEditId: encodedEditId,
+          versionCode: versionCode,
+          deobfuscationType: 'proguard',
+          file: mappingFile,
+          token: accessToken,
+        );
+        uploadedMapping = true;
+      }
+
+      var uploadedSymbols = false;
+      if (nativeSymbolsFile != null) {
+        await _uploadDeobfuscationFile(
+          context,
+          encodedPkg: encodedPkg,
+          encodedEditId: encodedEditId,
+          versionCode: versionCode,
+          deobfuscationType: 'nativeCode',
+          file: nativeSymbolsFile,
+          token: accessToken,
+        );
+        uploadedSymbols = true;
+      }
+
+      // 5. Assign release to track.
+      final releasePayload = <String, Object?>{
+        'versionCodes': <String>['$versionCode'],
+        'status': target.status.apiValue,
+        'userFraction': ?target.userFraction,
+        'inAppUpdatePriority': ?target.inAppUpdatePriority,
+        'name': ?target.releaseName,
+        if (notes != null && notes.isNotEmpty)
+          'releaseNotes': _formatPlayReleaseNotes(notes),
+      };
+      final encodedTrack = Uri.encodeComponent(target.track.name);
+      await _sendJson(
+        context,
+        method: 'PUT',
+        apiPath:
+            '/androidpublisher/v3/applications/$encodedPkg/edits/'
+            '$encodedEditId/tracks/$encodedTrack',
+        token: accessToken,
+        body: <String, Object?>{
+          'track': target.track.name,
+          'releases': <Map<String, Object?>>[releasePayload],
+        },
+      );
+
+      // 6. Validate edit.
+      await _sendJson(
+        context,
+        method: 'POST',
+        apiPath:
+            '/androidpublisher/v3/applications/$encodedPkg/edits/'
+            '$encodedEditId:validate',
+        token: accessToken,
+      );
+
+      if (target.validateOnly) {
+        deleted = true;
+        await _deleteEdit(
+          context,
+          encodedPkg: encodedPkg,
+          encodedEditId: encodedEditId,
+          token: accessToken,
+        );
+        return GooglePlayUploadResult(
+          packageName: target.packageName,
+          editId: editId,
+          versionCode: versionCode,
+          track: target.track,
+          status: target.status,
+          validatedOnly: true,
+          uploadedMappingFile: uploadedMapping,
+          uploadedNativeDebugSymbols: uploadedSymbols,
+          userFraction: target.userFraction,
+          releaseName: target.releaseName,
+        );
+      }
+
+      // 7. Commit edit.
+      await _sendJson(
+        context,
+        method: 'POST',
+        apiPath:
+            '/androidpublisher/v3/applications/$encodedPkg/edits/'
+            '$encodedEditId:commit',
+        query: target.changesNotSentForReview
+            ? const {'changesNotSentForReview': 'true'}
+            : null,
+        token: accessToken,
+      );
+      committed = true;
+
+      return GooglePlayUploadResult(
+        packageName: target.packageName,
+        editId: editId,
+        versionCode: versionCode,
+        track: target.track,
+        status: target.status,
+        validatedOnly: false,
+        uploadedMappingFile: uploadedMapping,
+        uploadedNativeDebugSymbols: uploadedSymbols,
+        userFraction: target.userFraction,
+        releaseName: target.releaseName,
+      );
+    } on Object {
+      if (!committed && !deleted) {
+        await _deleteEditBestEffort(
+          context,
+          encodedPkg: encodedPkg,
+          encodedEditId: encodedEditId,
+          token: accessToken,
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<String> _resolveDirectOAuthToken(
+    VerbContext context,
+    OAuthTokenPlayAuth auth,
+    ShipHost host,
+  ) async {
+    final raw = await resolveSecretString(
+      context,
+      auth.accessToken,
+      host: host,
+    );
+    final token = raw.trim();
+    if (token.isEmpty ||
+        token.contains('\n') ||
+        token.contains('\r') ||
+        token.contains('\x00') ||
+        RegExp(r'\s').hasMatch(token)) {
+      throw const SecretException(
+        'Google Play OAuth access token must be a non-empty single token '
+        'without whitespace',
+      );
+    }
+    emitCiMask(context, token, host: host);
+    return token;
+  }
+
+  Future<String> _resolveServiceAccountToken(
+    VerbContext context,
+    ServiceAccountPlayAuth auth,
+    ShipHost host,
+  ) async {
+    final rawJson = await resolveSecretString(
+      context,
+      auth.serviceAccountJson,
+      host: host,
+    );
+    final creds = _parseServiceAccountJson(rawJson);
+
+    final nowSeconds = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final cached = _tokenCache[creds.cacheKey];
+    if (cached != null &&
+        nowSeconds >= cached.issuedAtSeconds &&
+        cached.expiresAtSeconds - nowSeconds >= refreshLeewaySeconds) {
+      return cached.token;
+    }
+
+    final JwtSigner signer;
+    try {
+      signer = _signerFactory(creds.privateKeyPem);
+    } on CryptoException catch (error) {
+      throw SecretException(
+        'invalid Google Play service account private key: ${error.message}',
+      );
+    }
+    if (signer.algorithm != 'RS256') {
+      throw ArgumentError.value(
+        signer.algorithm,
+        'signerFactory',
+        'Google Play service account OAuth2 requires an RS256 JwtSigner',
+      );
+    }
+
+    final expSeconds = nowSeconds + assertionLifetimeSeconds;
+    final assertion = buildJwt(
+      header: <String, Object?>{
+        'alg': 'RS256',
+        'typ': 'JWT',
+        'kid': ?creds.privateKeyId,
+      },
+      payload: <String, Object?>{
+        'iss': creds.clientEmail,
+        'scope': googlePlayPublisherScope,
+        'aud': creds.tokenUri.toString(),
+        'iat': nowSeconds,
+        'exp': expSeconds,
+      },
+      signer: signer,
+    );
+
+    final formBody = Uint8List.fromList(
+      utf8.encode(
+        Uri(
+          queryParameters: {
+            'grant_type': googleJwtBearerGrantType,
+            'assertion': assertion,
+          },
+        ).query,
+      ),
+    );
+
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () => ShipHttpRequest(
+        method: 'POST',
+        uri: creds.tokenUri,
+        headers: const {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept': 'application/json',
+        },
+        bodyBytes: formBody,
+      ),
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+
+    if (!response.isSuccess) {
+      final detail = _parseOAuthError(response);
+      final sanitized = _redactSecrets(
+        detail == null
+            ? 'Google OAuth2 token exchange failed with HTTP '
+                  '${response.statusCode}'
+            : 'Google OAuth2 token exchange failed (HTTP '
+                  '${response.statusCode}): $detail',
+        [assertion, creds.privateKeyPem],
+      );
+      throw ShipHttpException(sanitized, statusCode: response.statusCode);
+    }
+
+    final payload = _decodeJsonObject(response, contextLabel: 'OAuth2 token');
+    final accessToken = payload['access_token'];
+    if (accessToken is! String || accessToken.trim().isEmpty) {
+      throw ShipHttpException(
+        'Google OAuth2 token response is missing `access_token`',
+        statusCode: response.statusCode,
+      );
+    }
+    final trimmedToken = accessToken.trim();
+    final expiresInRaw = payload['expires_in'];
+    final expiresIn = expiresInRaw is int && expiresInRaw > 0
+        ? expiresInRaw
+        : assertionLifetimeSeconds;
+
+    emitCiMask(context, trimmedToken, host: host);
+    _tokenCache[creds.cacheKey] = _CachedAccessToken(
+      token: trimmedToken,
+      issuedAtSeconds: nowSeconds,
+      expiresAtSeconds: nowSeconds + expiresIn,
+    );
+    return trimmedToken;
+  }
+
+  Future<void> _uploadDeobfuscationFile(
+    VerbContext context, {
+    required String encodedPkg,
+    required String encodedEditId,
+    required int versionCode,
+    required String deobfuscationType,
+    required File file,
+    required String token,
+  }) async {
+    final fileSize = file.lengthSync();
+    final uri = _apiUri(
+      '/upload/androidpublisher/v3/applications/$encodedPkg/edits/'
+      '$encodedEditId/apks/$versionCode/deobfuscationfiles/$deobfuscationType',
+      query: const {'uploadType': 'media'},
+    );
+    await _sendChecked(
+      context,
+      () => ShipHttpRequest(
+        method: 'POST',
+        uri: uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': '$fileSize',
+        },
+        bodyStream: file.openRead(),
+        contentLength: fileSize,
+      ),
+      token: token,
+    );
+  }
+
+  Future<Map<String, Object?>> _sendJson(
+    VerbContext context, {
+    required String method,
+    required String apiPath,
+    required String token,
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+  }) async {
+    final uri = _apiUri(apiPath, query: query);
+    final encodedBody = body == null
+        ? null
+        : Uint8List.fromList(utf8.encode(jsonEncode(body)));
+    final effectiveBody =
+        encodedBody ?? (method == 'POST' ? Uint8List(0) : null);
+    final response = await _sendChecked(
+      context,
+      () => ShipHttpRequest(
+        method: method,
+        uri: uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+          if (encodedBody != null) 'Content-Type': 'application/json',
+        },
+        bodyBytes: effectiveBody,
+        contentLength: effectiveBody?.length,
+      ),
+      token: token,
+    );
+    if (response.bodyBytes.isEmpty) {
+      return const <String, Object?>{};
+    }
+    return _decodeJsonObject(response, contextLabel: '$method $apiPath');
+  }
+
+  Future<void> _deleteEdit(
+    VerbContext context, {
+    required String encodedPkg,
+    required String encodedEditId,
+    required String token,
+  }) async {
+    final uri = _apiUri(
+      '/androidpublisher/v3/applications/$encodedPkg/edits/$encodedEditId',
+    );
+    await _sendChecked(
+      context,
+      () => ShipHttpRequest(
+        method: 'DELETE',
+        uri: uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ),
+      token: token,
+    );
+  }
+
+  Future<void> _deleteEditBestEffort(
+    VerbContext context, {
+    required String encodedPkg,
+    required String encodedEditId,
+    required String token,
+  }) async {
+    if (context.isInterrupted) {
+      return;
+    }
+    final uri = _apiUri(
+      '/androidpublisher/v3/applications/$encodedPkg/edits/$encodedEditId',
+    );
+    try {
+      await sendWithRetry(
+        context,
+        transport,
+        () => ShipHttpRequest(
+          method: 'DELETE',
+          uri: uri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+        ),
+        maxAttempts: 1,
+        sleep: sleep,
+        now: _now,
+      );
+    } on Object {
+      // Best-effort cleanup of uncommitted Google Play edit.
+    }
+  }
+
+  Future<ShipHttpResponse> _sendChecked(
+    VerbContext context,
+    ShipHttpRequest Function() buildRequest, {
+    required String token,
+  }) async {
+    late String method;
+    late Uri uri;
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () {
+        final request = buildRequest();
+        method = request.method;
+        uri = request.uri;
+        return request;
+      },
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+    if (!response.isSuccess) {
+      throw _buildPlayErrorException(
+        method: method,
+        uri: uri,
+        response: response,
+        token: token,
+      );
+    }
+    return response;
+  }
+
+  Uri _apiUri(String apiPath, {Map<String, String>? query}) {
+    final prefix = baseUri.path == '/' ? '' : baseUri.path;
+    return baseUri.replace(
+      path: '$prefix$apiPath',
+      queryParameters: query == null || query.isEmpty ? null : query,
+    );
+  }
+}
+
+/// Uploads an Android App Bundle at [bundlePath] to Google Play using [target]
+/// and optionally runs [onCommitted] after the edit has been committed.
+///
+/// If [onCommitted] throws AFTER Google Play committed the edit, throws a
+/// [ShipException] with [ExitCode.continuationFailed] (`4`) so CI callers know
+/// the release is already live/committed on Google Play and cannot be retried
+/// with the same `versionCode`.
+///
+/// [onCommitted] is not called when [GooglePlayTarget.validateOnly] is `true`.
+Future<GooglePlayUploadResult> uploadToGooglePlay(
+  VerbContext context, {
+  required GooglePlayTarget target,
+  required String bundlePath,
+  String? version,
+  GooglePlayClient? client,
+  ShipHttpTransport? transport,
+  Future<void> Function(GooglePlayUploadResult result)? onCommitted,
+  ShipHost? host,
+}) async {
+  if (client != null && transport != null) {
+    throw ArgumentError('cannot specify both `client` and `transport`');
+  }
+  final ownedHttpClient = client == null && transport == null
+      ? DartIoShipHttpClient()
+      : null;
+  final effectiveClient =
+      client ?? GooglePlayClient(transport: transport ?? ownedHttpClient!.call);
+
+  final GooglePlayUploadResult result;
+  try {
+    result = await effectiveClient.upload(
+      context,
+      target: target,
+      bundlePath: bundlePath,
+      version: version,
+      host: host,
+    );
+  } finally {
+    ownedHttpClient?.close();
+  }
+
+  if (onCommitted != null && !result.validatedOnly) {
+    try {
+      await onCommitted(result);
+    } on Object catch (error) {
+      throw ShipException(
+        'Google Play edit `${result.editId}` (versionCode '
+        '${result.versionCode}) was committed to track '
+        '`${result.track.name}`, but post-commit step failed: $error',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
+  }
+  return result;
+}
+
+/// `do:` verb wrapping [uploadToGooglePlay].
+///
+/// When [bundlePath] is omitted, expects the `.aab` path as the single
+/// positional argument in [VerbContext.args]. Preserves
+/// [ExitCode.continuationFailed] (`4`) if [onCommitted] fails after commit.
+Verb googlePlayUpload({
+  required GooglePlayTarget target,
+  String? bundlePath,
+  String? version,
+  GooglePlayClient? client,
+  ShipHttpTransport? transport,
+  Future<void> Function(GooglePlayUploadResult result)? onCommitted,
+  ShipHost? host,
+}) => (context) async {
+  final String resolvedBundle;
+  if (bundlePath != null) {
+    if (context.args.isNotEmpty) {
+      context.log(
+        'googlePlayUpload already has a configured `bundlePath` and accepts '
+        'no extra positional CLI arguments',
+      );
+      return ExitCode.invalidFile;
+    }
+    resolvedBundle = bundlePath;
+  } else {
+    if (context.args.length != 1) {
+      context.log('give the path to the `.aab` Android App Bundle to upload');
+      return ExitCode.invalidFile;
+    }
+    resolvedBundle = context.args.first;
+  }
+
+  try {
+    final result = await uploadToGooglePlay(
+      context,
+      target: target,
+      bundlePath: resolvedBundle,
+      version: version,
+      client: client,
+      transport: transport,
+      onCommitted: onCommitted,
+      host: host,
+    );
+    final action = result.validatedOnly
+        ? 'validated (not committed)'
+        : 'committed';
+    context.log(
+      'Google Play $action: ${result.packageName} versionCode '
+      '${result.versionCode} on track `${result.track.name}` '
+      '(status: ${result.status.apiValue}, edit: ${result.editId})',
+    );
+    return ExitCode.success;
+  } on ShipException catch (error) {
+    context.log(error.message);
+    return error.exitCode;
+  }
+};
+
+_ParsedServiceAccount _parseServiceAccountJson(String rawJson) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(rawJson);
+  } on FormatException {
+    throw const SecretException(
+      'Google Play service account credentials must be valid JSON',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    throw const SecretException(
+      'Google Play service account credentials must be a JSON object',
+    );
+  }
+  if (decoded['type'] case final String type when type != 'service_account') {
+    throw SecretException(
+      'expected Google service account JSON (`type: service_account`), got '
+      '`$type`',
+    );
+  }
+
+  final rawEmail = decoded['client_email'];
+  if (rawEmail is! String ||
+      rawEmail.trim().isEmpty ||
+      rawEmail.contains('\n') ||
+      rawEmail.contains('\r')) {
+    throw const SecretException(
+      'Google Play service account JSON is missing a valid `client_email`',
+    );
+  }
+  final clientEmail = rawEmail.trim();
+
+  final rawKey = decoded['private_key'];
+  if (rawKey is! String || rawKey.trim().isEmpty) {
+    throw const SecretException(
+      'Google Play service account JSON is missing a valid `private_key`',
+    );
+  }
+
+  final Uri tokenUri;
+  final rawTokenUri = decoded['token_uri'];
+  if (rawTokenUri == null) {
+    tokenUri = GooglePlayClient.defaultTokenUri;
+  } else if (rawTokenUri is String && rawTokenUri.trim().isNotEmpty) {
+    final parsed = Uri.tryParse(rawTokenUri.trim());
+    if (parsed == null ||
+        !parsed.isAbsolute ||
+        parsed.scheme != 'https' ||
+        parsed.host.isEmpty) {
+      throw const SecretException(
+        'Google Play service account `token_uri` must be an absolute HTTPS URI',
+      );
+    }
+    tokenUri = parsed;
+  } else {
+    throw const SecretException(
+      'Google Play service account `token_uri` must be a valid HTTPS URI',
+    );
+  }
+
+  String? privateKeyId;
+  if (decoded['private_key_id'] case final String rawKid) {
+    final trimmed = rawKid.trim();
+    if (trimmed.isNotEmpty &&
+        !trimmed.contains('\n') &&
+        !trimmed.contains('\r')) {
+      privateKeyId = trimmed;
+    }
+  }
+
+  final keyDigest = crypto.sha256
+      .convert(utf8.encode('$clientEmail\x00$tokenUri\x00$rawKey'))
+      .toString();
+
+  return _ParsedServiceAccount(
+    clientEmail: clientEmail,
+    privateKeyPem: rawKey,
+    tokenUri: tokenUri,
+    cacheKey: keyDigest,
+    privateKeyId: privateKeyId,
+  );
+}
+
+Uri _normalizeBaseUri(Uri uri) {
+  if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+    throw ArgumentError.value(
+      uri,
+      'baseUri',
+      'must be an absolute http or https URI',
+    );
+  }
+  final path = uri.path;
+  if (path.length > 1 && path.endsWith('/')) {
+    return uri.replace(path: path.substring(0, path.length - 1));
+  }
+  return uri;
+}
+
+Uri _parseValidatedUploadUri(String? rawLocation) {
+  final trimmed = rawLocation?.trim();
+  if (trimmed == null || trimmed.isEmpty) {
+    throw const ShipHttpException(
+      'Google Play resumable upload response did not include a `Location` '
+      'session URI',
+    );
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      !uri.isAbsolute ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    throw const ShipHttpException(
+      'Google Play resumable upload `Location` URI must be an absolute HTTPS '
+      'URI without embedded credentials',
+    );
+  }
+  return uri;
+}
+
+bool _isSameOrigin(Uri a, Uri b) {
+  int effectivePort(Uri u) =>
+      u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80);
+  return a.scheme == b.scheme &&
+      a.host.toLowerCase() == b.host.toLowerCase() &&
+      effectivePort(a) == effectivePort(b);
+}
+
+int _parseVersionCode(Object? raw) {
+  final parsed = switch (raw) {
+    final int value => value,
+    final String text => int.tryParse(text.trim(), radix: 10),
+    _ => null,
+  };
+  if (parsed == null || parsed < 1) {
+    throw ShipHttpException(
+      'Google Play bundle upload response returned invalid `versionCode`: '
+      '`$raw`',
+    );
+  }
+  return parsed;
+}
+
+Map<String, Object?> _decodeJsonObject(
+  ShipHttpResponse response, {
+  required String contextLabel,
+}) {
+  try {
+    return response.jsonMap();
+  } on FormatException {
+    throw ShipHttpException(
+      'Google Play API returned invalid JSON for $contextLabel '
+      '(HTTP ${response.statusCode})',
+      statusCode: response.statusCode,
+    );
+  }
+}
+
+List<Map<String, String>> _formatPlayReleaseNotes(LocalizedNotes notes) {
+  final locales = notes.locales.toList()..sort();
+  return <Map<String, String>>[
+    for (final locale in locales)
+      <String, String>{'language': locale, 'text': notes[locale]!},
+  ];
+}
+
+String _resolveExistingFilePath(
+  VerbContext context,
+  String path, {
+  required String label,
+}) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) {
+    throw ShipException(
+      '$label path must not be empty',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final resolved = p.isAbsolute(trimmed)
+      ? p.normalize(trimmed)
+      : p.normalize(p.join(context.root, trimmed));
+  if (!File(resolved).existsSync() || !FileSystemEntity.isFileSync(resolved)) {
+    throw ShipException(
+      '$label `$path` does not exist',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return resolved;
+}
+
+String _resolveNotesVersion(
+  VerbContext context, {
+  required ReleaseNotesSource source,
+  required String? version,
+}) {
+  if (version != null && version.trim().isNotEmpty) {
+    return version.trim();
+  }
+  if (source is ChangelogReleaseNotes) {
+    try {
+      return AppVersion.fromPubspec(context).versionName;
+    } on ShipException {
+      throw const ShipException(
+        'ChangelogReleaseNotes requires `version` (or a valid `pubspec.yaml` '
+        'in the repository root)',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+  return '';
+}
+
+ShipHttpException _buildPlayErrorException({
+  required String method,
+  required Uri uri,
+  required ShipHttpResponse response,
+  required String token,
+}) {
+  final pathLabel = uri.path.isEmpty ? '/' : uri.path;
+  final apiError = _parseGoogleApiError(response);
+  final hint = _diagnoseGooglePlayError(
+    statusCode: response.statusCode,
+    path: pathLabel,
+    errorMessage: apiError,
+  );
+  final baseMessage = apiError == null
+      ? 'Google Play API $method $pathLabel failed with HTTP '
+            '${response.statusCode}'
+      : 'Google Play API $method $pathLabel failed (HTTP '
+            '${response.statusCode}): $apiError';
+  final fullMessage = hint == null ? baseMessage : '$baseMessage\nHint: $hint';
+  final sanitized = _redactSecrets(fullMessage, [
+    token,
+    if (uri.hasQuery && uri.query.isNotEmpty) uri.query,
+    ...uri.queryParameters.values.where((v) => v.length >= ciMaskMinimumLength),
+  ]);
+  return ShipHttpException(sanitized, statusCode: response.statusCode);
+}
+
+String? _parseGoogleApiError(ShipHttpResponse response) {
+  if (response.bodyBytes.isEmpty) {
+    return null;
+  }
+  try {
+    final decoded = response.jsonMap();
+    final err = decoded['error'];
+    if (err is Map<String, Object?>) {
+      final status = err['status'] is String
+          ? (err['status']! as String).trim()
+          : '';
+      final message = err['message'] is String
+          ? (err['message']! as String).trim()
+          : '';
+      if (status.isNotEmpty && message.isNotEmpty) {
+        return '[$status] $message';
+      }
+      if (message.isNotEmpty) {
+        return message;
+      }
+      if (status.isNotEmpty) {
+        return '[$status]';
+      }
+    }
+    if (err is String && err.trim().isNotEmpty) {
+      return err.trim();
+    }
+  } on FormatException {
+    // Fall through when response is non-JSON.
+  }
+  return null;
+}
+
+String? _parseOAuthError(ShipHttpResponse response) {
+  if (response.bodyBytes.isEmpty) {
+    return null;
+  }
+  try {
+    final decoded = response.jsonMap();
+    final code = decoded['error'] is String
+        ? (decoded['error']! as String).trim()
+        : '';
+    final desc = decoded['error_description'] is String
+        ? (decoded['error_description']! as String).trim()
+        : '';
+    if (code.isNotEmpty && desc.isNotEmpty) {
+      return '[$code] $desc';
+    }
+    if (desc.isNotEmpty) {
+      return desc;
+    }
+    if (code.isNotEmpty) {
+      return '[$code]';
+    }
+  } on FormatException {
+    // Non-JSON OAuth error body.
+  }
+  return null;
+}
+
+String? _diagnoseGooglePlayError({
+  required int statusCode,
+  required String path,
+  required String? errorMessage,
+}) {
+  final lower = (errorMessage ?? '').toLowerCase();
+
+  if (lower.contains('only releases with status draft') ||
+      (lower.contains('draft app') && lower.contains('draft'))) {
+    return 'This app is still in draft state in Google Play Console. Use '
+        '`status: PlayReleaseStatus.draft` until the first release is '
+        'published manually in Google Play Console.';
+  }
+
+  if (lower.contains('package not found') ||
+      lower.contains('no application was found') ||
+      lower.contains('application was not found') ||
+      lower.contains('has never been uploaded') ||
+      lower.contains('first apk') ||
+      lower.contains('uploaded manually') ||
+      (statusCode == 404 && path.endsWith('/edits'))) {
+    return 'Google Play requires the first `.aab` for a new application to be '
+        'uploaded manually once via Google Play Console before the Developer '
+        'Publishing API can manage releases.';
+  }
+
+  if (lower.contains('version code') &&
+      (lower.contains('already been used') ||
+          lower.contains('already exists') ||
+          lower.contains('already uploaded') ||
+          lower.contains('higher version') ||
+          lower.contains('must be greater'))) {
+    return 'Increment your Android `versionCode` (`buildNumber`) — Google Play '
+        'permanently forbids reusing an already-uploaded version code.';
+  }
+
+  if (statusCode == 403 &&
+      (lower.contains('permission') ||
+          lower.contains('not authorized') ||
+          lower.contains('forbidden') ||
+          lower.contains('access denied'))) {
+    return 'Grant the service account or OIDC principal Release Manager '
+        'permissions for this app in Google Play Console (Users and '
+        'permissions).';
+  }
+
+  return null;
+}
+
+String _redactSecrets(String text, List<String> secrets) {
+  var sanitized = text;
+  for (final secret in secrets) {
+    if (secret.isNotEmpty && sanitized.contains(secret)) {
+      sanitized = sanitized.replaceAll(secret, '<redacted>');
+    }
+  }
+  return sanitized;
+}
