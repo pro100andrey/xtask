@@ -1,0 +1,1089 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+import 'package:xtask_ship/src/crypto.dart';
+
+Uint8List _hexToBytes(String hex) {
+  final clean = hex.replaceAll(RegExp(r'\s+'), '');
+  if (clean.length.isOdd) {
+    throw ArgumentError('Odd hex string length');
+  }
+  final out = Uint8List(clean.length ~/ 2);
+  for (var i = 0; i < out.length; i++) {
+    out[i] = int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16);
+  }
+  return out;
+}
+
+String _bytesToHex(List<int> bytes) {
+  final buf = StringBuffer();
+  for (final b in bytes) {
+    buf.write((b & 0xff).toRadixString(16).padLeft(2, '0'));
+  }
+  return buf.toString();
+}
+
+bool _hasOpenSsl() {
+  try {
+    final result = Process.runSync('openssl', const ['version']);
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
+void main() {
+  final openSslAvailable = _hasOpenSsl();
+
+  group('FIPS-197 AES-256 block cipher vectors', () {
+    test('matches FIPS-197 Appendix C.3 AES-256 encrypt and decrypt', () {
+      final key = _hexToBytes(
+        '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+      );
+      final plaintext = _hexToBytes('00112233445566778899aabbccddeeff');
+      const expectedHex = '8ea2b7ca516745bfeafc49904b496089';
+
+      final ciphertext = aes256EncryptBlock(key, plaintext);
+      expect(_bytesToHex(ciphertext), expectedHex);
+
+      final decrypted = aes256DecryptBlock(key, ciphertext);
+      expect(decrypted, plaintext);
+    });
+
+    test('matches zero-key zero-block vector (GCM H for TC 13)', () {
+      final ct = aes256EncryptBlock(Uint8List(32), Uint8List(16));
+      expect(_bytesToHex(ct), 'dc95c078a2408989ad48a21492842087');
+      expect(aes256DecryptBlock(Uint8List(32), ct), Uint8List(16));
+    });
+  });
+
+  group('NIST SP 800-38D AES-256-GCM official test vectors', () {
+    test('Test Case 13: empty plaintext, empty AAD, 96-bit IV', () {
+      final key = Uint8List(32);
+      final iv = Uint8List(12);
+      final res = aes256GcmEncrypt(
+        key: key,
+        iv: iv,
+        plaintext: Uint8List(0),
+      );
+      expect(res.ciphertext, isEmpty);
+      expect(_bytesToHex(res.tag), '530f8afbc74536b9a963b4f1c4cb738b');
+      expect(
+        aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: res.ciphertext,
+          tag: res.tag,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('Test Case 14: 16-byte zero plaintext, empty AAD, 96-bit IV', () {
+      final key = Uint8List(32);
+      final iv = Uint8List(12);
+      final pt = Uint8List(16);
+      final res = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt);
+      expect(_bytesToHex(res.ciphertext), 'cea7403d4d606b6e074ec5d3baf39d18');
+      expect(_bytesToHex(res.tag), 'd0d1c8a799996bf0265b98b5d48ab919');
+      expect(
+        aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: res.ciphertext,
+          tag: res.tag,
+        ),
+        pt,
+      );
+    });
+
+    test('Test Case 15: 64-byte plaintext, empty AAD, 96-bit IV', () {
+      final key = _hexToBytes(
+        'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+      );
+      final pt = _hexToBytes(
+        'd9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
+        '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255',
+      );
+      final iv = _hexToBytes('cafebabefacedbaddecaf888');
+      final res = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt);
+      expect(
+        _bytesToHex(res.ciphertext),
+        '522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa'
+        '8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad',
+      );
+      expect(_bytesToHex(res.tag), 'b094dac5d93471bdec1a502270e3cc6c');
+      expect(
+        aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: res.ciphertext,
+          tag: res.tag,
+        ),
+        pt,
+      );
+    });
+
+    test('Test Case 16: 60-byte plaintext, 20-byte AAD, 96-bit IV', () {
+      final key = _hexToBytes(
+        'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+      );
+      final pt = _hexToBytes(
+        'd9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
+        '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39',
+      );
+      final aad = _hexToBytes('feedfacedeadbeeffeedfacedeadbeefabaddad2');
+      final iv = _hexToBytes('cafebabefacedbaddecaf888');
+      final res = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt, aad: aad);
+      expect(
+        _bytesToHex(res.ciphertext),
+        '522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa'
+        '8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662',
+      );
+      expect(_bytesToHex(res.tag), '76fc6ece0f4e1768cddf8853bb2d551b');
+      expect(
+        aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: res.ciphertext,
+          tag: res.tag,
+          aad: aad,
+        ),
+        pt,
+      );
+    });
+
+    test('Test Case 17: 64-bit IV with AAD', () {
+      final key = _hexToBytes(
+        'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+      );
+      final pt = _hexToBytes(
+        'd9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
+        '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39',
+      );
+      final aad = _hexToBytes('feedfacedeadbeeffeedfacedeadbeefabaddad2');
+      final iv = _hexToBytes('cafebabefacedbad');
+      final res = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt, aad: aad);
+      expect(
+        _bytesToHex(res.ciphertext),
+        'c3762df1ca787d32ae47c13bf19844cbaf1ae14d0b976afac52ff7d79bba9de0'
+        'feb582d33934a4f0954cc2363bc73f7862ac430e64abe499f47c9b1f',
+      );
+      expect(_bytesToHex(res.tag), '3a337dbf46a792c45e454913fe2ea8f2');
+    });
+
+    test('Test Case 18: 480-bit IV with AAD', () {
+      final key = _hexToBytes(
+        'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+      );
+      final pt = _hexToBytes(
+        'd9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
+        '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39',
+      );
+      final aad = _hexToBytes('feedfacedeadbeeffeedfacedeadbeefabaddad2');
+      final iv = _hexToBytes(
+        '9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728'
+        'c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b',
+      );
+      final res = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt, aad: aad);
+      expect(
+        _bytesToHex(res.ciphertext),
+        '5a8def2f0c9e53f1f75d7853659e2a20eeb2b22aafde6419a058ab4f6f746bf4'
+        '0fc0c3b780f244452da3ebf1c5d82cdea2418997200ef82e44ae7e3f',
+      );
+      expect(_bytesToHex(res.tag), 'a44a8266ee1c8eb0c8b5d4cf5ae9f19a');
+    });
+
+    test('rejects tampered tag, ciphertext, or AAD', () {
+      final key = _hexToBytes(
+        'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+      );
+      final iv = _hexToBytes('cafebabefacedbaddecaf888');
+      final pt = Uint8List.fromList(utf8.encode('top secret payload'));
+      final aad = Uint8List.fromList(utf8.encode('header-v1'));
+      final enc = aes256GcmEncrypt(key: key, iv: iv, plaintext: pt, aad: aad);
+
+      final badTag = Uint8List.fromList(enc.tag)..[15] ^= 0x01;
+      expect(
+        () => aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: enc.ciphertext,
+          tag: badTag,
+          aad: aad,
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+
+      final badCt = Uint8List.fromList(enc.ciphertext)..[0] ^= 0x80;
+      expect(
+        () => aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: badCt,
+          tag: enc.tag,
+          aad: aad,
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+
+      final badAad = Uint8List.fromList(aad)..[0] ^= 0x01;
+      expect(
+        () => aes256GcmDecrypt(
+          key: key,
+          iv: iv,
+          ciphertext: enc.ciphertext,
+          tag: enc.tag,
+          aad: badAad,
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+    });
+  });
+
+  group('PBKDF2-HMAC-SHA256 vectors', () {
+    test('matches standard PBKDF2-HMAC-SHA256 vectors', () {
+      expect(
+        _bytesToHex(
+          pbkdf2HmacSha256(
+            Uint8List.fromList(utf8.encode('password')),
+            Uint8List.fromList(utf8.encode('salt')),
+            iterations: 1,
+            keyLength: 32,
+          ),
+        ),
+        '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b',
+      );
+      expect(
+        _bytesToHex(
+          pbkdf2HmacSha256(
+            Uint8List.fromList(utf8.encode('password')),
+            Uint8List.fromList(utf8.encode('salt')),
+            iterations: 2,
+            keyLength: 32,
+          ),
+        ),
+        'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43',
+      );
+      expect(
+        _bytesToHex(
+          pbkdf2HmacSha256(
+            Uint8List.fromList(utf8.encode('password')),
+            Uint8List.fromList(utf8.encode('salt')),
+            iterations: 4096,
+            keyLength: 32,
+          ),
+        ),
+        'c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a',
+      );
+      expect(
+        _bytesToHex(
+          pbkdf2HmacSha256(
+            Uint8List.fromList(utf8.encode('passwordPASSWORDpassword')),
+            Uint8List.fromList(
+              utf8.encode('saltSALTsaltSALTsaltSALTsaltSALTsalt'),
+            ),
+            iterations: 4096,
+            keyLength: 40,
+          ),
+        ),
+        '348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1'
+        'c635518c7dac47e9',
+      );
+    });
+  });
+
+  group('Aes256GcmCipher vault envelope', () {
+    test('round-trips empty and arbitrary payloads and validates envelope', () {
+      final cipher = Aes256GcmCipher(iterations: 1000, random: Random(42));
+      const passphrase = 'correct-horse-battery-staple';
+
+      for (final data in <Uint8List>[
+        Uint8List(0),
+        Uint8List.fromList(utf8.encode('hello xtask_ship')),
+        Uint8List.fromList(List<int>.generate(4099, (i) => (i * 37) & 0xff)),
+      ]) {
+        final sealed = cipher.encrypt(data, passphrase);
+        expect(ascii.decode(sealed.sublist(0, 4)), 'XSHP');
+        expect(sealed[4], Aes256GcmCipher.formatVersion);
+        expect(sealed.length, 53 + data.length);
+        expect(cipher.decrypt(sealed, passphrase), data);
+      }
+
+      // Fresh random salt & nonce produce distinct ciphertexts.
+      final pt = Uint8List.fromList(utf8.encode('same input'));
+      final c1 = cipher.encrypt(pt, passphrase);
+      final c2 = cipher.encrypt(pt, passphrase);
+      expect(c1, isNot(equals(c2)));
+      expect(cipher.decrypt(c1, passphrase), pt);
+      expect(cipher.decrypt(c2, passphrase), pt);
+    });
+
+    test('round-trips with default 210,000 iterations', () {
+      final cipher = Aes256GcmCipher();
+      final pt = Uint8List.fromList(utf8.encode('production vault secret'));
+      final enc = cipher.encrypt(pt, 'vault-passphrase');
+      expect(cipher.decrypt(enc, 'vault-passphrase'), pt);
+    });
+
+    test('rejects wrong passphrase, tampered header, tampered tag without '
+        'leaking secrets', () {
+      final cipher = Aes256GcmCipher(iterations: 500, random: Random(7));
+      const passphrase = 'SUPER_SECRET_PASSPHRASE_999';
+      final pt = Uint8List.fromList(utf8.encode('PRIVATE_KEY_MATERIAL'));
+      final sealed = cipher.encrypt(pt, passphrase);
+
+      // Wrong passphrase
+      try {
+        cipher.decrypt(sealed, 'WRONG_PASSPHRASE_888');
+        fail('expected CryptoException');
+      } on CryptoException catch (e) {
+        expect(e.toString(), isNot(contains(passphrase)));
+        expect(e.toString(), isNot(contains('WRONG_PASSPHRASE_888')));
+        expect(e.toString(), isNot(contains('PRIVATE_KEY_MATERIAL')));
+      }
+
+      // Tampered tag
+      final tamperedTag = Uint8List.fromList(sealed)
+        ..[sealed.length - 1] ^= 0x01;
+      expect(
+        () => cipher.decrypt(tamperedTag, passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // Tampered ciphertext body
+      final tamperedBody = Uint8List.fromList(sealed)..[40] ^= 0x04;
+      expect(
+        () => cipher.decrypt(tamperedBody, passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // Tampered iterations / nonce / salt in header (authenticated via AAD)
+      final tamperedNonce = Uint8List.fromList(sealed)..[30] ^= 0x01;
+      expect(
+        () => cipher.decrypt(tamperedNonce, passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // Bad magic / version / truncated
+      final badMagic = Uint8List.fromList(sealed)..[0] = 0x00;
+      expect(
+        () => cipher.decrypt(badMagic, passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+      final badVersion = Uint8List.fromList(sealed)..[4] = 99;
+      expect(
+        () => cipher.decrypt(badVersion, passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => cipher.decrypt(sealed.sublist(0, 20), passphrase),
+        throwsA(isA<CryptoException>()),
+      );
+    });
+  });
+
+  group('RFC 6979 ECDSA P-256 SHA-256 official test vectors', () {
+    final privateScalar = BigInt.parse(
+      'C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721',
+      radix: 16,
+    );
+    const expectedPubHex =
+        '04'
+        '60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6'
+        '7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299';
+
+    test(
+      'computes exact RFC 6979 Appendix A.2.5 public key and signatures',
+      () {
+        final key = EcPrivateKey(privateScalar);
+        expect(_bytesToHex(key.publicKeyUncompressed), expectedPubHex);
+        expect(key.toString(), isNot(contains('c9afa9')));
+
+        final sampleMsg = Uint8List.fromList(utf8.encode('sample'));
+        final sampleSig = ecdsaP256SignDeterministic(privateScalar, sampleMsg);
+        expect(
+          _bytesToHex(sampleSig),
+          'efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716'
+          'f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8',
+        );
+        expect(
+          ecdsaP256Verify(key.publicKeyUncompressed, sampleMsg, sampleSig),
+          isTrue,
+        );
+
+        final testMsg = Uint8List.fromList(utf8.encode('test'));
+        final testSig = ecdsaP256SignDeterministic(privateScalar, testMsg);
+        expect(
+          _bytesToHex(testSig),
+          'f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367'
+          '019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083',
+        );
+        expect(
+          ecdsaP256Verify(key.publicKeyUncompressed, testMsg, testSig),
+          isTrue,
+        );
+
+        // DER <-> IEEE P1363 round-trip
+        final derSig = ecdsaRawToDer(sampleSig);
+        expect(ecdsaDerToRaw(derSig), sampleSig);
+
+        // Tampered message / signature / off-curve public key fail verification
+        final badSig = Uint8List.fromList(sampleSig)..[63] ^= 0x01;
+        expect(
+          ecdsaP256Verify(key.publicKeyUncompressed, sampleMsg, badSig),
+          isFalse,
+        );
+        expect(
+          ecdsaP256Verify(
+            key.publicKeyUncompressed,
+            Uint8List.fromList(utf8.encode('sample!')),
+            sampleSig,
+          ),
+          isFalse,
+        );
+        final offCurvePub = Uint8List.fromList(key.publicKeyUncompressed)
+          ..[64] ^= 0x01;
+        expect(ecdsaP256Verify(offCurvePub, sampleMsg, sampleSig), isFalse);
+      },
+    );
+  });
+
+  group('ASN.1 DER / PEM strictness & JWT building', () {
+    test('rejects malformed DER encodings and mismatched JWT alg', () {
+      // Indefinite length
+      expect(
+        () => parseDer(Uint8List.fromList(const [0x30, 0x80, 0x00, 0x00])),
+        throwsA(isA<CryptoException>()),
+      );
+      // Non-minimal long-form length (< 128)
+      expect(
+        () => parseDer(Uint8List.fromList(const [0x02, 0x81, 0x01, 0x05])),
+        throwsA(isA<CryptoException>()),
+      );
+      // Trailing bytes
+      expect(
+        () => parseDer(Uint8List.fromList(const [0x02, 0x01, 0x05, 0x00])),
+        throwsA(isA<CryptoException>()),
+      );
+      // Non-minimal INTEGER leading zero
+      expect(
+        () => derElementToBigInt(
+          parseDer(Uint8List.fromList(const [0x02, 0x02, 0x00, 0x05])),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      // Missing PEM
+      expect(
+        () => decodePem('not a pem'),
+        throwsA(isA<CryptoException>()),
+      );
+
+      final ecSigner = Es256JwtSigner(EcPrivateKey(BigInt.from(42)));
+      expect(
+        () => buildJwt(
+          header: const {'alg': 'RS256'},
+          payload: const {'sub': '123'},
+          signer: ecSigner,
+        ),
+        throwsArgumentError,
+      );
+
+      final jwt = buildJwt(
+        header: const {'kid': 'KEY123', 'typ': 'JWT'},
+        payload: const {'iss': 'issuer', 'exp': 1700000000},
+        signer: ecSigner,
+      );
+      final parts = jwt.split('.');
+      expect(parts.length, 3);
+      expect(jwt.contains('='), isFalse);
+      final decodedHeader =
+          jsonDecode(utf8.decode(base64UrlDecode(parts[0])))
+              as Map<String, Object?>;
+      expect(decodedHeader['alg'], 'ES256');
+      expect(decodedHeader['kid'], 'KEY123');
+      final rawSig = base64UrlDecode(parts[2]);
+      expect(rawSig.length, 64);
+      expect(
+        ecdsaP256Verify(
+          ecSigner.privateKey.publicKeyUncompressed,
+          Uint8List.fromList(utf8.encode('${parts[0]}.${parts[1]}')),
+          rawSig,
+        ),
+        isTrue,
+      );
+
+      // DER integer encoding edge cases (MSB sign-bit padding)
+      for (final n in <BigInt>[
+        BigInt.zero,
+        BigInt.from(127),
+        BigInt.from(128),
+        BigInt.from(255),
+        BigInt.from(256),
+      ]) {
+        final encoded = derEncodeInteger(n);
+        expect(derElementToBigInt(parseDer(encoded)), n);
+      }
+
+      // Multi-byte OID first arc: 2.999.1 -> 2*40+999 = 1079 = 0x88 0x37
+      final oidElem = parseDer(
+        Uint8List.fromList(const [0x06, 0x03, 0x88, 0x37, 0x01]),
+      );
+      expect(derElementToOid(oidElem), '2.999.1');
+
+      // ECDSA DER <-> raw round-trip with small (< 32-byte) r and s values
+      final smallRaw = Uint8List(64);
+      smallRaw[31] = 0x07;
+      smallRaw[63] = 0x80;
+      expect(ecdsaDerToRaw(ecdsaRawToDer(smallRaw)), smallRaw);
+
+      // P-256 scalar range checks
+      expect(() => EcPrivateKey(BigInt.zero), throwsA(isA<CryptoException>()));
+      expect(
+        () => EcPrivateKey(BigInt.from(-1)),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => EcPrivateKey(
+          BigInt.parse(
+            'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551',
+            radix: 16,
+          ),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // FastlaneMatchCipher base64Armor round-trip & acceptBase64=false
+      final armored = FastlaneMatchCipher(
+        iterations: 200,
+        base64Armor: true,
+        random: Random(11),
+      );
+      final pt = Uint8List.fromList(utf8.encode('match cert payload'));
+      final b64Cipher = armored.encrypt(pt, 'pass');
+      expect(ascii.decode(b64Cipher), startsWith('U2FsdGVkX1'));
+      expect(armored.decrypt(b64Cipher, 'pass'), pt);
+      expect(
+        () => FastlaneMatchCipher(
+          iterations: 200,
+          acceptBase64: false,
+        ).decrypt(b64Cipher, 'pass'),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // Aes256GcmCipher iteration constructor bounds
+      expect(() => Aes256GcmCipher(iterations: 0), throwsArgumentError);
+      expect(() => Aes256GcmCipher(iterations: -5), throwsArgumentError);
+      expect(
+        () => Aes256GcmCipher(
+          iterations: Aes256GcmCipher.maxDecryptIterations + 1,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => Aes256GcmCipher(iterations: 0x100000000),
+        throwsArgumentError,
+      );
+
+      // rs256Verify returns false instead of throwing on invalid modulus/exp
+      final dummySig = Uint8List(256);
+      final dummyMsg = Uint8List.fromList(utf8.encode('hello'));
+      expect(
+        rs256Verify(
+          modulus: -(BigInt.one << 2048),
+          publicExponent: BigInt.from(65537),
+          message: dummyMsg,
+          signature: dummySig,
+        ),
+        isFalse,
+      );
+      expect(
+        rs256Verify(
+          modulus: BigInt.one << 2048,
+          publicExponent: BigInt.from(65537),
+          message: dummyMsg,
+          signature: dummySig,
+        ),
+        isFalse,
+      );
+      expect(
+        rs256Verify(
+          modulus: (BigInt.one << 2048) + BigInt.one,
+          publicExponent: BigInt.two,
+          message: dummyMsg,
+          signature: dummySig,
+        ),
+        isFalse,
+      );
+
+      // RsaPrivateKey rejects even or negative modulus
+      expect(
+        () => RsaPrivateKey(
+          modulus: BigInt.one << 2048,
+          publicExponent: BigInt.from(65537),
+          privateExponent: BigInt.from(5),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => RsaPrivateKey(
+          modulus: -(BigInt.one << 2048) - BigInt.one,
+          publicExponent: BigInt.from(65537),
+          privateExponent: BigInt.from(5),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // PKCS#8 strict AlgorithmIdentifier validation (RSA non-empty NULL,
+      // RSA extra param, EC extra param)
+      final rsaOid = derEncodeTag(
+        0x06,
+        const <int>[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+      );
+      final nonEmptyNull = derEncodeTag(0x05, const <int>[0x00]);
+      final validNull = derEncodeTag(0x05, const <int>[]);
+      final dummyOctets = derEncodeTag(0x04, const <int>[0x30, 0x00]);
+      final rsaNonEmptyNullPkcs8 = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.zero),
+        derEncodeSequence(<Uint8List>[rsaOid, nonEmptyNull]),
+        dummyOctets,
+      ]);
+      expect(
+        () => RsaPrivateKey.fromPkcs8Der(rsaNonEmptyNullPkcs8),
+        throwsA(isA<CryptoException>()),
+      );
+      final rsaExtraAlgParamPkcs8 = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.zero),
+        derEncodeSequence(<Uint8List>[rsaOid, validNull, validNull]),
+        dummyOctets,
+      ]);
+      expect(
+        () => RsaPrivateKey.fromPkcs8Der(rsaExtraAlgParamPkcs8),
+        throwsA(isA<CryptoException>()),
+      );
+
+      final ecOid = derEncodeTag(
+        0x06,
+        const <int>[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01],
+      );
+      final p256Oid = derEncodeTag(
+        0x06,
+        const <int>[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
+      );
+      final ecExtraAlgParamPkcs8 = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.zero),
+        derEncodeSequence(<Uint8List>[ecOid, p256Oid, validNull]),
+        dummyOctets,
+      ]);
+      expect(
+        () => EcPrivateKey.fromPkcs8Der(ecExtraAlgParamPkcs8),
+        throwsA(isA<CryptoException>()),
+      );
+    });
+  });
+
+  group('generateSecurePassword', () {
+    test(
+      'generates URL-safe alphanumeric passwords free of metacharacters',
+      () {
+        final pw1 = generateSecurePassword();
+        final pw2 = generateSecurePassword();
+        expect(pw1.length, 32);
+        expect(pw2.length, 32);
+        expect(pw1, isNot(equals(pw2)));
+        expect(RegExp(r'^[A-Za-z0-9]+$').hasMatch(pw1), isTrue);
+        expect(generateSecurePassword(length: 64).length, 64);
+        expect(() => generateSecurePassword(length: 0), throwsArgumentError);
+      },
+    );
+  });
+
+  group(
+    'OpenSSL CLI cross-checks',
+    () {
+      late Directory tmp;
+
+      setUp(() {
+        tmp = Directory.systemTemp.createTempSync('xtask_ship_crypto_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+      });
+
+      test('RS256 JWT signed in Dart verifies with openssl dgst (PKCS#8 & '
+          'PKCS#1)', () {
+        final pkcs8Path = p.join(tmp.path, 'rsa_pkcs8.pem');
+        final pkcs1Path = p.join(tmp.path, 'rsa_pkcs1.pem');
+        final pubPath = p.join(tmp.path, 'rsa_pub.pem');
+
+        expect(
+          Process.runSync('openssl', [
+            'genpkey',
+            '-algorithm',
+            'RSA',
+            '-pkeyopt',
+            'rsa_keygen_bits:2048',
+            '-out',
+            pkcs8Path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          Process.runSync('openssl', [
+            'rsa',
+            '-in',
+            pkcs8Path,
+            '-traditional',
+            '-out',
+            pkcs1Path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          Process.runSync('openssl', [
+            'pkey',
+            '-in',
+            pkcs8Path,
+            '-pubout',
+            '-out',
+            pubPath,
+          ]).exitCode,
+          0,
+        );
+
+        for (final keyPath in <String>[pkcs8Path, pkcs1Path]) {
+          final pem = File(keyPath).readAsStringSync();
+          final signer = Rs256JwtSigner.fromPem(pem);
+          expect(signer.privateKey.toString(), 'RsaPrivateKey(bits: 2048)');
+
+          final jwt = buildJwt(
+            header: const {'alg': 'RS256', 'typ': 'JWT'},
+            payload: const {
+              'iss': 'svc@project.iam.gserviceaccount.com',
+              'scope': 'https://www.googleapis.com/auth/androidpublisher',
+              'aud': 'https://oauth2.googleapis.com/token',
+              'iat': 1700000000,
+              'exp': 1700003600,
+            },
+            signer: signer,
+          );
+          final parts = jwt.split('.');
+          final signingInput = '${parts[0]}.${parts[1]}';
+          final sigBytes = base64UrlDecode(parts[2]);
+
+          // Self-verify in Dart & compare CRT vs non-CRT path
+          final nonCrtSigner = Rs256JwtSigner(
+            RsaPrivateKey(
+              modulus: signer.privateKey.modulus,
+              publicExponent: signer.privateKey.publicExponent,
+              privateExponent: signer.privateKey.privateExponent,
+            ),
+          );
+          expect(
+            nonCrtSigner.sign(Uint8List.fromList(utf8.encode(signingInput))),
+            sigBytes,
+          );
+          expect(
+            rs256Verify(
+              modulus: signer.privateKey.modulus,
+              publicExponent: signer.privateKey.publicExponent,
+              message: Uint8List.fromList(utf8.encode(signingInput)),
+              signature: sigBytes,
+            ),
+            isTrue,
+          );
+
+          // Cross-verify with OpenSSL
+          final dataFile = File(p.join(tmp.path, 'rs256_data.txt'))
+            ..writeAsStringSync(signingInput);
+          final sigFile = File(p.join(tmp.path, 'rs256_sig.bin'))
+            ..writeAsBytesSync(sigBytes);
+          final verify = Process.runSync('openssl', [
+            'dgst',
+            '-sha256',
+            '-verify',
+            pubPath,
+            '-signature',
+            sigFile.path,
+            dataFile.path,
+          ]);
+          expect(
+            verify.exitCode,
+            0,
+            reason: '${verify.stdout} ${verify.stderr}',
+          );
+        }
+      });
+
+      test('ES256 JWT signed in Dart verifies with openssl dgst (PKCS#8 .p8 & '
+          'SEC1)', () {
+        final pkcs8Path = p.join(tmp.path, 'AuthKey.p8');
+        final sec1Path = p.join(tmp.path, 'ec_sec1.pem');
+        final pubPath = p.join(tmp.path, 'ec_pub.pem');
+
+        expect(
+          Process.runSync('openssl', [
+            'genpkey',
+            '-algorithm',
+            'EC',
+            '-pkeyopt',
+            'ec_paramgen_curve:prime256v1',
+            '-out',
+            pkcs8Path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          Process.runSync('openssl', [
+            'ec',
+            '-in',
+            pkcs8Path,
+            '-out',
+            sec1Path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          Process.runSync('openssl', [
+            'pkey',
+            '-in',
+            pkcs8Path,
+            '-pubout',
+            '-out',
+            pubPath,
+          ]).exitCode,
+          0,
+        );
+
+        String? firstJwt;
+        for (final keyPath in <String>[pkcs8Path, sec1Path]) {
+          final pem = File(keyPath).readAsStringSync();
+          final signer = Es256JwtSigner.fromPem(pem);
+          final jwt = buildJwt(
+            header: const {'alg': 'ES256', 'kid': 'AB12CD34EF', 'typ': 'JWT'},
+            payload: const {
+              'iss': '69a6de70-0000-47e3-e053-5b8c7c11a4d1',
+              'iat': 1700000000,
+              'exp': 1700001200,
+              'aud': 'appstoreconnect-v1',
+            },
+            signer: signer,
+          );
+          // RFC 6979 determinism: PKCS#8 and SEC1 produce identical JWT.
+          firstJwt ??= jwt;
+          expect(jwt, firstJwt);
+
+          final parts = jwt.split('.');
+          final signingInput = '${parts[0]}.${parts[1]}';
+          final rawSig = base64UrlDecode(parts[2]);
+          expect(rawSig.length, 64);
+
+          final derSig = ecdsaRawToDer(rawSig);
+          final dataFile = File(p.join(tmp.path, 'es256_data.txt'))
+            ..writeAsStringSync(signingInput);
+          final sigFile = File(p.join(tmp.path, 'es256_sig.der'))
+            ..writeAsBytesSync(derSig);
+          final verify = Process.runSync('openssl', [
+            'dgst',
+            '-sha256',
+            '-verify',
+            pubPath,
+            '-signature',
+            sigFile.path,
+            dataFile.path,
+          ]);
+          expect(
+            verify.exitCode,
+            0,
+            reason: '${verify.stdout} ${verify.stderr}',
+          );
+        }
+
+        // Multi-block PEM from `openssl ecparam -name prime256v1 -genkey`
+        final ecParamPath = p.join(tmp.path, 'ec_param_genkey.pem');
+        final ecParamPub = p.join(tmp.path, 'ec_param_pub.pem');
+        expect(
+          Process.runSync('openssl', [
+            'ecparam',
+            '-name',
+            'prime256v1',
+            '-genkey',
+            '-out',
+            ecParamPath,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          Process.runSync('openssl', [
+            'pkey',
+            '-in',
+            ecParamPath,
+            '-pubout',
+            '-out',
+            ecParamPub,
+          ]).exitCode,
+          0,
+        );
+        final ecParamSigner = Es256JwtSigner.fromPem(
+          File(ecParamPath).readAsStringSync(),
+        );
+        final ecParamMsg = Uint8List.fromList(utf8.encode('ecparam-test'));
+        final ecParamSig = ecParamSigner.sign(ecParamMsg);
+        expect(
+          ecdsaP256Verify(
+            ecParamSigner.privateKey.publicKeyUncompressed,
+            ecParamMsg,
+            ecParamSig,
+          ),
+          isTrue,
+        );
+
+        // Unsupported curve (P-384) must be rejected cleanly.
+        final p384Path = p.join(tmp.path, 'p384.pem');
+        expect(
+          Process.runSync('openssl', [
+            'genpkey',
+            '-algorithm',
+            'EC',
+            '-pkeyopt',
+            'ec_paramgen_curve:secp384r1',
+            '-out',
+            p384Path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          () => Es256JwtSigner.fromPem(File(p384Path).readAsStringSync()),
+          throwsA(isA<CryptoException>()),
+        );
+      });
+
+      test('FastlaneMatchCipher interoperates bidirectionally with openssl enc '
+          '(-pbkdf2, base64, and legacy -md md5/sha256)', () {
+        const passphrase = 'match-git-passphrase-2026';
+        final plaintext = Uint8List.fromList(
+          utf8.encode(
+            '-----BEGIN CERTIFICATE-----\n'
+            'DEMO_CERT_DATA\n'
+            '-----END CERTIFICATE-----\n',
+          ),
+        );
+        final plainFile = File(p.join(tmp.path, 'plain.bin'))
+          ..writeAsBytesSync(plaintext);
+
+        // 1. OpenSSL PBKDF2 -> Dart decrypt (raw binary)
+        final osslPbkdf2File = File(p.join(tmp.path, 'ossl_pbkdf2.enc'));
+        expect(
+          Process.runSync('openssl', [
+            'enc',
+            '-aes-256-cbc',
+            '-pbkdf2',
+            '-pass',
+            'pass:$passphrase',
+            '-in',
+            plainFile.path,
+            '-out',
+            osslPbkdf2File.path,
+          ]).exitCode,
+          0,
+        );
+        final matchCipher = FastlaneMatchCipher();
+        expect(
+          matchCipher.decrypt(osslPbkdf2File.readAsBytesSync(), passphrase),
+          plaintext,
+        );
+
+        // 2. Dart encrypt -> OpenSSL PBKDF2 decrypt
+        final dartEncFile = File(p.join(tmp.path, 'dart_pbkdf2.enc'))
+          ..writeAsBytesSync(matchCipher.encrypt(plaintext, passphrase));
+        final osslDecFile = File(p.join(tmp.path, 'ossl_dec.bin'));
+        final decRes = Process.runSync('openssl', [
+          'enc',
+          '-d',
+          '-aes-256-cbc',
+          '-pbkdf2',
+          '-pass',
+          'pass:$passphrase',
+          '-in',
+          dartEncFile.path,
+          '-out',
+          osslDecFile.path,
+        ]);
+        expect(decRes.exitCode, 0, reason: '${decRes.stderr}');
+        expect(osslDecFile.readAsBytesSync(), plaintext);
+
+        // 3. OpenSSL PBKDF2 base64-armored (fastlane match layout) -> Dart
+        final osslB64File = File(p.join(tmp.path, 'ossl_pbkdf2.b64'));
+        expect(
+          Process.runSync('openssl', [
+            'enc',
+            '-aes-256-cbc',
+            '-pbkdf2',
+            '-base64',
+            '-pass',
+            'pass:$passphrase',
+            '-in',
+            plainFile.path,
+            '-out',
+            osslB64File.path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          matchCipher.decrypt(osslB64File.readAsBytesSync(), passphrase),
+          plaintext,
+        );
+
+        // 4. Legacy OpenSSL EVP_BytesToKey (-md md5 and -md sha256)
+        final osslMd5File = File(p.join(tmp.path, 'ossl_md5.enc'));
+        expect(
+          Process.runSync('openssl', [
+            'enc',
+            '-aes-256-cbc',
+            '-md',
+            'md5',
+            '-pass',
+            'pass:$passphrase',
+            '-in',
+            plainFile.path,
+            '-out',
+            osslMd5File.path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          FastlaneMatchCipher(
+            kdf: FastlaneMatchKdf.evpBytesToKeyMd5,
+          ).decrypt(osslMd5File.readAsBytesSync(), passphrase),
+          plaintext,
+        );
+
+        final osslSha256File = File(p.join(tmp.path, 'ossl_sha256.enc'));
+        expect(
+          Process.runSync('openssl', [
+            'enc',
+            '-aes-256-cbc',
+            '-md',
+            'sha256',
+            '-pass',
+            'pass:$passphrase',
+            '-in',
+            plainFile.path,
+            '-out',
+            osslSha256File.path,
+          ]).exitCode,
+          0,
+        );
+        expect(
+          FastlaneMatchCipher(
+            kdf: FastlaneMatchKdf.evpBytesToKeySha256,
+          ).decrypt(osslSha256File.readAsBytesSync(), passphrase),
+          plaintext,
+        );
+      });
+    },
+    skip: openSslAvailable ? false : 'openssl CLI not installed',
+  );
+}

@@ -1,0 +1,492 @@
+/// App Store Connect API key resolution, `.p8` scratch materialization, ES256
+/// JWT minting/caching, and authenticated REST client over [ShipHttpTransport].
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:xtask/xtask.dart';
+
+import 'crypto.dart';
+import 'http_transport.dart';
+import 'platform.dart';
+import 'secret.dart';
+
+final _safeKeyId = RegExp(r'^[A-Za-z0-9_-]+$');
+
+/// Credential specification for an App Store Connect API key.
+final class AscApiKey {
+  /// Creates an [AscApiKey] from explicit [SecretSource]s.
+  const AscApiKey({
+    required SecretSource keyId,
+    required SecretSource issuerId,
+    required SecretSource privateKey,
+  }) : _sources = (keyId: keyId, issuerId: issuerId, privateKey: privateKey),
+       _envSpec = null;
+
+  /// Reads App Store Connect API credentials from environment variables.
+  ///
+  /// Defaults to `ASC_KEY_ID`, `ASC_ISSUER_ID`, and base64-encoded
+  /// `ASC_KEY_P8_BASE64`.
+  const AscApiKey.env({
+    String keyId = 'ASC_KEY_ID',
+    String issuerId = 'ASC_ISSUER_ID',
+    String privateKey = 'ASC_KEY_P8_BASE64',
+    SecretEncoding privateKeyEncoding = SecretEncoding.base64,
+  }) : _sources = null,
+       _envSpec = (
+         keyId: keyId,
+         issuerId: issuerId,
+         privateKey: privateKey,
+         encoding: privateKeyEncoding,
+       );
+
+  final ({SecretSource keyId, SecretSource issuerId, SecretSource privateKey})?
+  _sources;
+  final ({
+    String keyId,
+    String issuerId,
+    String privateKey,
+    SecretEncoding encoding,
+  })?
+  _envSpec;
+
+  /// Source of the App Store Connect API Key ID (10-character identifier).
+  SecretSource get keyId => _sources?.keyId ?? EnvSecret(_envSpec!.keyId);
+
+  /// Source of the App Store Connect Issuer ID (UUID).
+  SecretSource get issuerId =>
+      _sources?.issuerId ?? EnvSecret(_envSpec!.issuerId);
+
+  /// Source of the PKCS#8 ES256 private key (`.p8` PEM text).
+  SecretSource get privateKey =>
+      _sources?.privateKey ??
+      EnvSecret(_envSpec!.privateKey, encoding: _envSpec.encoding);
+}
+
+/// Resolved App Store Connect API key material.
+final class ResolvedAscApiKey {
+  /// Creates a [ResolvedAscApiKey].
+  const ResolvedAscApiKey({
+    required this.keyId,
+    required this.issuerId,
+    required this.privateKeyPem,
+  });
+
+  /// App Store Connect Key ID (`kid` JWT header claim).
+  final String keyId;
+
+  /// App Store Connect Issuer ID (`iss` JWT payload claim).
+  final String issuerId;
+
+  /// PKCS#8 PEM contents of the `.p8` ES256 private key.
+  final String privateKeyPem;
+
+  /// Materializes the private key into `AuthKey_<keyId>.p8` inside [scratchDir]
+  /// with mode `0600` on POSIX hosts via [materializeSecretFile].
+  ///
+  /// Validates that [keyId] is a flat safe identifier (`[A-Za-z0-9_-]+`) so it
+  /// cannot escape [scratchDir].
+  Future<File> materializeP8(
+    VerbContext context,
+    Directory scratchDir, {
+    ShipHost? host,
+  }) => Future.sync(() {
+    final safeId = _validateKeyId(keyId);
+    return materializeSecretFile(
+      context,
+      InlineSecret(privateKeyPem),
+      scratchDir,
+      'AuthKey_$safeId.p8',
+      host: host,
+    );
+  });
+
+  /// Never exposes [privateKeyPem].
+  @override
+  String toString() =>
+      'ResolvedAscApiKey(keyId: $keyId, issuerId: $issuerId, '
+      'privateKeyPem: <redacted>)';
+}
+
+/// Resolves [key] into a [ResolvedAscApiKey], validating that `keyId`,
+/// `issuerId`, and `privateKeyPem` are non-empty and safe.
+Future<ResolvedAscApiKey> resolveAscApiKey(
+  VerbContext context,
+  AscApiKey key, {
+  ShipHost? host,
+}) async {
+  final rawKeyId = await resolveSecretString(context, key.keyId, host: host);
+  final safeKeyId = _validateKeyId(rawKeyId);
+
+  final rawIssuerId = await resolveSecretString(
+    context,
+    key.issuerId,
+    host: host,
+  );
+  final trimmedIssuerId = rawIssuerId.trim();
+  if (trimmedIssuerId.isEmpty ||
+      trimmedIssuerId.contains('\n') ||
+      trimmedIssuerId.contains('\r')) {
+    throw const SecretException(
+      'App Store Connect issuer ID must be a non-empty single-line value',
+    );
+  }
+
+  final rawPem = await resolveSecretString(context, key.privateKey, host: host);
+  if (rawPem.trim().isEmpty) {
+    throw const SecretException(
+      'App Store Connect `.p8` private key is empty',
+    );
+  }
+
+  return ResolvedAscApiKey(
+    keyId: safeKeyId,
+    issuerId: trimmedIssuerId,
+    privateKeyPem: rawPem,
+  );
+}
+
+/// Authenticated App Store Connect REST API v1 client with ES256 JWT caching
+/// and transient retry support over [ShipHttpTransport].
+final class AscApiClient {
+  /// Creates an [AscApiClient] authenticated with [key].
+  ///
+  /// Defaults [signer] to `Es256JwtSigner.fromPem(key.privateKeyPem)` and
+  /// [baseUri] to [defaultBaseUri].
+  AscApiClient({
+    required this.key,
+    required this.transport,
+    JwtSigner? signer,
+    Uri? baseUri,
+    DateTime Function()? now,
+    this.maxAttempts = 4,
+    this.sleep,
+  }) : _signer = _resolveSigner(key, signer),
+       baseUri = _normalizeBaseUri(baseUri ?? defaultBaseUri),
+       _now = now ?? DateTime.now {
+    _validateKeyId(key.keyId);
+    if (key.issuerId.trim().isEmpty) {
+      throw const SecretException(
+        'App Store Connect issuer ID must not be empty',
+      );
+    }
+  }
+
+  /// Default App Store Connect API v1 base URI.
+  static final Uri defaultBaseUri = Uri.parse(
+    'https://api.appstoreconnect.apple.com/v1',
+  );
+
+  /// JWT lifetime in seconds (Apple's maximum is 20 minutes).
+  static const tokenLifetimeSeconds = 1200;
+
+  /// Minimum remaining lifetime in seconds before a cached JWT is refreshed.
+  static const refreshLeewaySeconds = 60;
+
+  /// Resolved API key credentials used to mint JWTs.
+  final ResolvedAscApiKey key;
+
+  /// Underlying HTTP transport seam.
+  final ShipHttpTransport transport;
+
+  /// Base API URI (normalized to end with `/`).
+  final Uri baseUri;
+
+  /// Maximum retry attempts passed to [sendWithRetry].
+  final int maxAttempts;
+
+  /// Optional sleep hook forwarded to [sendWithRetry] for deterministic tests.
+  final Future<void> Function(Duration delay)? sleep;
+
+  final JwtSigner _signer;
+  final DateTime Function() _now;
+
+  String? _cachedToken;
+  int? _cachedTokenIat;
+  int? _cachedTokenExp;
+
+  /// Returns a valid ES256 bearer JWT, minting a new one if none is cached,
+  /// fewer than [refreshLeewaySeconds] remain, or the clock moved backward.
+  String bearerToken() {
+    final nowSeconds = _now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final cached = _cachedToken;
+    final iat = _cachedTokenIat;
+    final exp = _cachedTokenExp;
+    if (cached != null &&
+        iat != null &&
+        exp != null &&
+        nowSeconds >= iat &&
+        exp - nowSeconds >= refreshLeewaySeconds) {
+      return cached;
+    }
+    final nextExp = nowSeconds + tokenLifetimeSeconds;
+    final token = buildJwt(
+      header: {'alg': 'ES256', 'kid': key.keyId, 'typ': 'JWT'},
+      payload: {
+        'iss': key.issuerId,
+        'iat': nowSeconds,
+        'exp': nextExp,
+        'aud': 'appstoreconnect-v1',
+      },
+      signer: _signer,
+    );
+    _cachedToken = token;
+    _cachedTokenIat = nowSeconds;
+    _cachedTokenExp = nextExp;
+    return token;
+  }
+
+  /// Performs an authenticated `GET` request and returns the decoded JSON
+  /// object.
+  Future<Map<String, Object?>> getJson(
+    VerbContext context,
+    String path, {
+    Map<String, String>? query,
+  }) => _sendJson(context, method: 'GET', path: path, query: query);
+
+  /// Performs an authenticated `POST` request with a JSON [body] and returns
+  /// the decoded JSON object.
+  Future<Map<String, Object?>> postJson(
+    VerbContext context,
+    String path,
+    Map<String, Object?> body,
+  ) => _sendJson(context, method: 'POST', path: path, body: body);
+
+  /// Performs an authenticated `PATCH` request with a JSON [body] and returns
+  /// the decoded JSON object.
+  Future<Map<String, Object?>> patchJson(
+    VerbContext context,
+    String path,
+    Map<String, Object?> body,
+  ) => _sendJson(context, method: 'PATCH', path: path, body: body);
+
+  /// Performs an authenticated `DELETE` request.
+  Future<void> delete(VerbContext context, String path) async {
+    await _send(context, method: 'DELETE', path: path);
+  }
+
+  Future<Map<String, Object?>> _sendJson(
+    VerbContext context, {
+    required String method,
+    required String path,
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+  }) async {
+    final response = await _send(
+      context,
+      method: method,
+      path: path,
+      query: query,
+      body: body,
+    );
+    if (response.bodyBytes.isEmpty) {
+      return const <String, Object?>{};
+    }
+    try {
+      return response.jsonMap();
+    } on FormatException {
+      throw ShipHttpException(
+        'App Store Connect API returned invalid JSON (HTTP '
+        '${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
+  Future<ShipHttpResponse> _send(
+    VerbContext context, {
+    required String method,
+    required String path,
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+  }) async {
+    final uri = _resolveUri(path, query);
+    final encodedBody = body == null
+        ? null
+        : Uint8List.fromList(utf8.encode(jsonEncode(body)));
+    String? lastToken;
+
+    final response = await sendWithRetry(
+      context,
+      transport,
+      () {
+        final token = bearerToken();
+        lastToken = token;
+        return ShipHttpRequest(
+          method: method,
+          uri: uri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+            if (encodedBody != null) 'Content-Type': 'application/json',
+          },
+          bodyBytes: encodedBody,
+        );
+      },
+      maxAttempts: maxAttempts,
+      sleep: sleep,
+      now: _now,
+    );
+
+    if (!response.isSuccess) {
+      throw _buildErrorException(
+        method: method,
+        uri: uri,
+        response: response,
+        activeToken: lastToken,
+      );
+    }
+    return response;
+  }
+
+  Uri _resolveUri(String path, Map<String, String>? query) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(path, 'path', 'must not be empty');
+    }
+
+    Uri resolved;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      resolved = Uri.parse(trimmed);
+    } else if (trimmed.startsWith('//')) {
+      throw ShipException(
+        'refusing protocol-relative App Store Connect path `$trimmed`',
+        exitCode: ExitCode.invalidFile,
+      );
+    } else {
+      final relative = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+      resolved = baseUri.resolve(relative);
+    }
+
+    if (resolved.scheme != baseUri.scheme ||
+        resolved.host != baseUri.host ||
+        resolved.port != baseUri.port) {
+      throw ShipException(
+        'refusing to send App Store Connect credentials to foreign host '
+        '`${resolved.host}`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
+    if (query != null && query.isNotEmpty) {
+      final merged = <String, String>{...resolved.queryParameters, ...query};
+      resolved = resolved.replace(queryParameters: merged);
+    }
+    return resolved;
+  }
+
+  ShipHttpException _buildErrorException({
+    required String method,
+    required Uri uri,
+    required ShipHttpResponse response,
+    required String? activeToken,
+  }) {
+    final summary = _parseAppleErrors(response);
+    final pathLabel = uri.path.isEmpty ? '/' : uri.path;
+    var message = summary == null
+        ? 'App Store Connect API $method $pathLabel failed with HTTP '
+              '${response.statusCode}'
+        : 'App Store Connect API $method $pathLabel failed (HTTP '
+              '${response.statusCode}): $summary';
+    if (activeToken != null && activeToken.isNotEmpty) {
+      message = message.replaceAll(activeToken, '<redacted>');
+    }
+    if (key.privateKeyPem.isNotEmpty) {
+      message = message.replaceAll(key.privateKeyPem, '<redacted>');
+    }
+    return ShipHttpException(message, statusCode: response.statusCode);
+  }
+}
+
+JwtSigner _resolveSigner(ResolvedAscApiKey key, JwtSigner? signer) {
+  if (signer != null) {
+    if (signer.algorithm != 'ES256') {
+      throw ArgumentError.value(
+        signer.algorithm,
+        'signer',
+        'App Store Connect requires an ES256 JwtSigner',
+      );
+    }
+    return signer;
+  }
+  try {
+    return Es256JwtSigner.fromPem(key.privateKeyPem);
+  } on CryptoException catch (error) {
+    throw SecretException(
+      'invalid App Store Connect `.p8` private key: ${error.message}',
+    );
+  }
+}
+
+Uri _normalizeBaseUri(Uri uri) {
+  if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+    throw ArgumentError.value(
+      uri,
+      'baseUri',
+      'must be an absolute http or https URI',
+    );
+  }
+  final path = uri.path;
+  if (path.isEmpty) {
+    return uri.replace(path: '/');
+  }
+  if (!path.endsWith('/')) {
+    return uri.replace(path: '$path/');
+  }
+  return uri;
+}
+
+String _validateKeyId(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || !_safeKeyId.hasMatch(trimmed)) {
+    throw const SecretException(
+      'invalid App Store Connect key ID: must be a flat alphanumeric '
+      'identifier (`[A-Za-z0-9_-]+`)',
+    );
+  }
+  return trimmed;
+}
+
+String? _parseAppleErrors(ShipHttpResponse response) {
+  if (response.bodyBytes.isEmpty) {
+    return null;
+  }
+  try {
+    final decoded = response.jsonMap();
+    final errors = decoded['errors'];
+    if (errors is! List<Object?> || errors.isEmpty) {
+      return null;
+    }
+    final parts = <String>[];
+    for (final item in errors) {
+      if (item is! Map<String, Object?>) {
+        continue;
+      }
+      final code = item['code'] is String
+          ? (item['code']! as String).trim()
+          : '';
+      final title = item['title'] is String
+          ? (item['title']! as String).trim()
+          : '';
+      final detail = item['detail'] is String
+          ? (item['detail']! as String).trim()
+          : '';
+      final headline = [
+        if (title.isNotEmpty) title,
+        if (detail.isNotEmpty && detail != title) detail,
+      ].join(': ');
+      if (code.isNotEmpty && headline.isNotEmpty) {
+        parts.add('[$code] $headline');
+      } else if (headline.isNotEmpty) {
+        parts.add(headline);
+      } else if (code.isNotEmpty) {
+        parts.add('[$code]');
+      }
+    }
+    return parts.isEmpty ? null : parts.join('; ');
+  } on FormatException {
+    return null;
+  }
+}

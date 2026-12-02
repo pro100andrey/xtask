@@ -1,0 +1,665 @@
+/// Streaming HTTP transport seam, `dart:io` implementation, and transient
+/// retry logic honoring `Retry-After` and [VerbContext.isInterrupted].
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:xtask/xtask.dart';
+
+import 'polling.dart';
+import 'secret.dart';
+
+/// Default HTTP status codes considered transient by [sendWithRetry].
+const defaultRetryStatusCodes = <int>{429, 500, 502, 503, 504};
+
+/// Exception thrown on transport-level HTTP errors, timeouts, or cancellation.
+final class ShipHttpException extends ShipException {
+  /// Creates a [ShipHttpException].
+  const ShipHttpException(
+    super.message, {
+    this.statusCode,
+    this.isTransient = false,
+    super.exitCode = ExitCode.taskFailed,
+    super.cause,
+  });
+
+  /// Optional HTTP status code associated with the failure.
+  final int? statusCode;
+
+  /// Whether retrying the request may succeed.
+  final bool isTransient;
+}
+
+/// An outgoing HTTP request supporting either an in-memory [bodyBytes] payload
+/// or a streaming [bodyStream] for large binary uploads (`.aab`, `.ipa`,
+/// `.msixupload`).
+final class ShipHttpRequest {
+  /// Creates a [ShipHttpRequest].
+  ///
+  /// At most one of [bodyBytes] and [bodyStream] may be supplied.
+  ShipHttpRequest({
+    required this.method,
+    required this.uri,
+    Map<String, String> headers = const {},
+    this.bodyBytes,
+    this.bodyStream,
+    this.contentLength,
+    this.timeout,
+    this.cancel,
+  }) : headers = Map.unmodifiable(headers) {
+    if (method.trim().isEmpty) {
+      throw ArgumentError.value(method, 'method', 'must not be empty');
+    }
+    if (bodyBytes != null && bodyStream != null) {
+      throw ArgumentError('cannot specify both bodyBytes and bodyStream');
+    }
+    if (contentLength != null && contentLength! < 0) {
+      throw ArgumentError.value(
+        contentLength,
+        'contentLength',
+        'must be non-negative',
+      );
+    }
+    if (timeout != null && timeout! <= Duration.zero) {
+      throw ArgumentError.value(timeout, 'timeout', 'must be positive');
+    }
+  }
+
+  /// HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, ...).
+  final String method;
+
+  /// Request target URI.
+  final Uri uri;
+
+  /// Request headers.
+  final Map<String, String> headers;
+
+  /// In-memory request body bytes, mutually exclusive with [bodyStream].
+  final Uint8List? bodyBytes;
+
+  /// Streaming request body, mutually exclusive with [bodyBytes].
+  final Stream<List<int>>? bodyStream;
+
+  /// Explicit `Content-Length` header value, required for streaming uploads to
+  /// endpoints that disallow chunked transfer encoding.
+  final int? contentLength;
+
+  /// Optional per-request total deadline.
+  final Duration? timeout;
+
+  /// Optional cancellation trigger (for example [VerbContext.interrupted])
+  /// that aborts an in-flight request immediately when it completes.
+  final Future<void>? cancel;
+
+  /// Effective content length from [contentLength] or [bodyBytes].
+  int? get resolvedContentLength => contentLength ?? bodyBytes?.length;
+}
+
+/// An HTTP response with normalized header access and JSON/text helpers.
+final class ShipHttpResponse {
+  /// Creates a [ShipHttpResponse].
+  ShipHttpResponse({
+    required this.statusCode,
+    Map<String, String> headers = const {},
+    Uint8List? bodyBytes,
+  }) : headers = Map.unmodifiable({
+         for (final MapEntry(:key, :value) in headers.entries)
+           key.toLowerCase(): value,
+       }),
+       bodyBytes = bodyBytes ?? Uint8List(0);
+
+  /// HTTP status code (for example `200`, `201`, `429`).
+  final int statusCode;
+
+  /// Response headers with lowercase keys.
+  final Map<String, String> headers;
+
+  /// Raw response body bytes.
+  final Uint8List bodyBytes;
+
+  /// Whether [statusCode] is in the `2xx` range.
+  bool get isSuccess => statusCode >= 200 && statusCode < 300;
+
+  /// Decodes [bodyBytes] as UTF-8 text (replacing malformed sequences).
+  String get bodyText => utf8.decode(bodyBytes, allowMalformed: true);
+
+  /// Looks up [name] case-insensitively in [headers].
+  String? header(String name) => headers[name.toLowerCase()];
+
+  /// Decodes [bodyBytes] strictly as UTF-8 JSON and requires a top-level JSON
+  /// object.
+  ///
+  /// Throws a [FormatException] if the body is not valid UTF-8, not valid JSON,
+  /// or not a JSON object.
+  Map<String, Object?> jsonMap() {
+    final text = utf8.decode(bodyBytes);
+    final decoded = jsonDecode(text);
+    if (decoded is Map<String, Object?>) {
+      return decoded;
+    }
+    throw FormatException(
+      'expected JSON object in HTTP $statusCode response, got '
+      '${decoded.runtimeType}',
+    );
+  }
+}
+
+/// Injectable HTTP transport seam so store API clients can be tested without
+/// hitting the network.
+typedef ShipHttpTransport =
+    Future<ShipHttpResponse> Function(ShipHttpRequest request);
+
+/// Streaming [ShipHttpTransport] backed by `dart:io`'s [HttpClient].
+final class DartIoShipHttpClient {
+  /// Creates a client wrapping [client] (or a fresh [HttpClient] owned by this
+  /// instance).
+  DartIoShipHttpClient({
+    HttpClient? client,
+    this.connectionTimeout = const Duration(seconds: 30),
+    this.defaultTimeout = const Duration(minutes: 5),
+    this.followRedirects = true,
+    this.maxRedirects = 5,
+  }) : _ownsClient = client == null,
+       _client =
+           client ?? (HttpClient()..connectionTimeout = connectionTimeout);
+
+  final HttpClient _client;
+  final bool _ownsClient;
+
+  /// TCP/TLS connection timeout used when creating the default [HttpClient].
+  final Duration connectionTimeout;
+
+  /// Default per-request timeout when [ShipHttpRequest.timeout] is omitted.
+  final Duration defaultTimeout;
+
+  /// Whether redirects are followed automatically.
+  final bool followRedirects;
+
+  /// Maximum number of redirects to follow when [followRedirects] is `true`.
+  final int maxRedirects;
+
+  /// Sends [request] and returns its [ShipHttpResponse].
+  ///
+  /// Enforces a single total deadline (`request.timeout ?? defaultTimeout`)
+  /// across connection, request streaming, response headers, and response body
+  /// reading, and aborts the underlying socket immediately if
+  /// [ShipHttpRequest.cancel] completes.
+  Future<ShipHttpResponse> send(ShipHttpRequest request) async {
+    final timeout = request.timeout ?? defaultTimeout;
+    final target = _redactedTarget(request.uri);
+    final outcome = Completer<ShipHttpResponse>();
+
+    HttpClientRequest? ioRequest;
+    StreamSubscription<List<int>>? responseSub;
+    Completer<void>? bodyDone;
+    var aborted = false;
+
+    void failOnce(ShipHttpException error) {
+      if (!aborted) {
+        aborted = true;
+        if (responseSub case final sub?) {
+          unawaited(sub.cancel().catchError((Object _) {}));
+        }
+        if (bodyDone case final pending? when !pending.isCompleted) {
+          pending.complete();
+        }
+        _abortBestEffort(ioRequest);
+      }
+      if (!outcome.isCompleted) {
+        outcome.completeError(error);
+      }
+    }
+
+    final timer = Timer(timeout, () {
+      failOnce(
+        ShipHttpException(
+          'HTTP ${request.method} $target timed out after '
+          '${_formatDelay(timeout)}',
+          isTransient: true,
+        ),
+      );
+    });
+
+    if (request.cancel case final cancelFuture?) {
+      unawaited(
+        cancelFuture.then((_) {
+          failOnce(
+            ShipHttpException('HTTP ${request.method} $target cancelled'),
+          );
+        }),
+      );
+    }
+
+    Future<void> run() async {
+      try {
+        final opened = await _client.openUrl(request.method, request.uri);
+        ioRequest = opened;
+        if (aborted) {
+          _abortBestEffort(opened);
+          return;
+        }
+        opened
+          ..followRedirects = followRedirects
+          ..maxRedirects = maxRedirects;
+        for (final MapEntry(:key, :value) in request.headers.entries) {
+          opened.headers.set(key, value);
+        }
+        if (request.resolvedContentLength case final length?) {
+          opened.contentLength = length;
+        }
+        if (request.bodyBytes case final bytes?) {
+          opened.add(bytes);
+        } else if (request.bodyStream case final stream?) {
+          await opened.addStream(stream);
+          if (aborted) {
+            _abortBestEffort(opened);
+            return;
+          }
+        }
+
+        final ioResponse = await opened.close();
+        if (aborted) {
+          _abortBestEffort(opened);
+          return;
+        }
+
+        final builder = BytesBuilder(copy: false);
+        final done = Completer<void>();
+        bodyDone = done;
+        responseSub = ioResponse.listen(
+          builder.add,
+          onDone: () {
+            if (!done.isCompleted) {
+              done.complete();
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!done.isCompleted) {
+              done.completeError(error, stackTrace);
+            }
+          },
+          cancelOnError: true,
+        );
+        if (aborted) {
+          await responseSub?.cancel();
+          return;
+        }
+        await done.future;
+        if (aborted) {
+          return;
+        }
+
+        final responseHeaders = <String, String>{};
+        ioResponse.headers.forEach((name, values) {
+          responseHeaders[name.toLowerCase()] = values.join(', ');
+        });
+        if (!outcome.isCompleted) {
+          outcome.complete(
+            ShipHttpResponse(
+              statusCode: ioResponse.statusCode,
+              headers: responseHeaders,
+              bodyBytes: builder.takeBytes(),
+            ),
+          );
+        }
+      } on SocketException catch (error) {
+        failOnce(
+          ShipHttpException(
+            'HTTP ${request.method} $target failed: '
+            '${_sanitizeErrorMessage(error.message, request.uri)}',
+            isTransient: true,
+          ),
+        );
+      } on HttpException catch (error) {
+        failOnce(
+          ShipHttpException(
+            'HTTP ${request.method} $target failed: '
+            '${_sanitizeErrorMessage(error.message, request.uri)}',
+            isTransient: true,
+          ),
+        );
+      } on TlsException catch (error) {
+        failOnce(
+          ShipHttpException(
+            'TLS error for $target: '
+            '${_sanitizeErrorMessage(error.message, request.uri)}',
+          ),
+        );
+      } on IOException catch (error) {
+        failOnce(
+          ShipHttpException(
+            'HTTP ${request.method} $target I/O error (${error.runtimeType})',
+            isTransient: true,
+          ),
+        );
+      } on Object catch (error, stackTrace) {
+        if (!aborted && !outcome.isCompleted) {
+          aborted = true;
+          _abortBestEffort(ioRequest);
+          outcome.completeError(error, stackTrace);
+        }
+      }
+    }
+
+    unawaited(run());
+    try {
+      return await outcome.future;
+    } finally {
+      aborted = true;
+      timer.cancel();
+    }
+  }
+
+  /// Callable alias for [send], matching [ShipHttpTransport].
+  Future<ShipHttpResponse> call(ShipHttpRequest request) => send(request);
+
+  /// Closes the underlying [HttpClient] if owned by this instance.
+  void close({bool force = false}) {
+    if (_ownsClient) {
+      _client.close(force: force);
+    }
+  }
+
+  void _abortBestEffort(HttpClientRequest? request) {
+    if (request == null) {
+      return;
+    }
+    try {
+      request.abort();
+    } on Object {
+      // Best-effort abort of an in-flight socket request.
+    }
+  }
+}
+
+/// Parses an HTTP `Retry-After` header (either integer delta-seconds or an
+/// RFC 9110 HTTP-date) relative to [now].
+///
+/// Returns `null` when [headerValue] is missing or unparseable. Past HTTP-dates
+/// clamp to [Duration.zero].
+Duration? parseRetryAfter(String? headerValue, {DateTime? now}) {
+  final trimmed = headerValue?.trim();
+  if (trimmed == null || trimmed.isEmpty) {
+    return null;
+  }
+  final seconds = int.tryParse(trimmed, radix: 10);
+  if (seconds != null) {
+    return seconds <= 0 ? Duration.zero : Duration(seconds: seconds);
+  }
+  try {
+    final target = HttpDate.parse(trimmed);
+    final diff = target.difference((now ?? DateTime.now()).toUtc());
+    return diff.isNegative ? Duration.zero : diff;
+  } on HttpException {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Executes [buildRequest] through [transport] with bounded retries on
+/// transient HTTP statuses (`429`, `500`, `502`, `503`, `504`) and transient
+/// transport failures.
+///
+/// Rebuilds the request via [buildRequest] before each attempt so single-use
+/// [ShipHttpRequest.bodyStream] uploads can be retried cleanly. Honors
+/// `Retry-After` headers (clamped to [maxBackoff]) and cancels immediately on
+/// [VerbContext.isInterrupted] / [VerbContext.interrupted].
+Future<ShipHttpResponse> sendWithRetry(
+  VerbContext context,
+  ShipHttpTransport transport,
+  ShipHttpRequest Function() buildRequest, {
+  int maxAttempts = 4,
+  Duration initialBackoff = const Duration(seconds: 1),
+  Duration maxBackoff = const Duration(seconds: 30),
+  Set<int> retryStatusCodes = defaultRetryStatusCodes,
+  Future<void> Function(Duration delay)? sleep,
+  DateTime Function()? now,
+}) async {
+  if (maxAttempts < 1) {
+    throw ArgumentError.value(maxAttempts, 'maxAttempts', 'must be >= 1');
+  }
+  if (initialBackoff < Duration.zero) {
+    throw ArgumentError.value(
+      initialBackoff,
+      'initialBackoff',
+      'must not be negative',
+    );
+  }
+  if (maxBackoff < Duration.zero) {
+    throw ArgumentError.value(maxBackoff, 'maxBackoff', 'must not be negative');
+  }
+
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (context.isInterrupted) {
+      throw const ShipHttpException('HTTP request cancelled (interrupted)');
+    }
+    final request = _withInterruptionCancel(
+      buildRequest(),
+      context.interrupted,
+    );
+    final target = _redactedTarget(request.uri);
+
+    try {
+      final response = await _raceTransportWithInterrupt(
+        context,
+        () => transport(request),
+      );
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP request cancelled (interrupted)');
+      }
+      if (!retryStatusCodes.contains(response.statusCode) ||
+          attempt == maxAttempts) {
+        return response;
+      }
+
+      final retryAfter = parseRetryAfter(
+        response.header('retry-after'),
+        now: now?.call(),
+      );
+      final delay = _clampDelay(
+        retryAfter ?? _exponentialBackoff(initialBackoff, attempt),
+        maxBackoff,
+      );
+      context.log(
+        'HTTP ${response.statusCode} on ${request.method} $target; '
+        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
+        '${_formatDelay(delay)}',
+      );
+      await cancellableDelay(context, delay, sleep: sleep);
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+      }
+    } on ShipHttpException catch (error) {
+      if (context.isInterrupted ||
+          !error.isTransient ||
+          attempt == maxAttempts) {
+        rethrow;
+      }
+      final delay = _clampDelay(
+        _exponentialBackoff(initialBackoff, attempt),
+        maxBackoff,
+      );
+      context.log(
+        'transient HTTP error on ${request.method} $target (${error.message}); '
+        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
+        '${_formatDelay(delay)}',
+      );
+      await cancellableDelay(context, delay, sleep: sleep);
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+      }
+    } on SocketException catch (error) {
+      if (context.isInterrupted || attempt == maxAttempts) {
+        throw ShipHttpException(
+          'HTTP ${request.method} $target failed: '
+          '${_sanitizeErrorMessage(error.message, request.uri)}',
+          isTransient: true,
+        );
+      }
+      final delay = _clampDelay(
+        _exponentialBackoff(initialBackoff, attempt),
+        maxBackoff,
+      );
+      context.log(
+        'transient network error on ${request.method} $target; '
+        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
+        '${_formatDelay(delay)}',
+      );
+      await cancellableDelay(context, delay, sleep: sleep);
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+      }
+    } on HttpException catch (error) {
+      if (context.isInterrupted || attempt == maxAttempts) {
+        throw ShipHttpException(
+          'HTTP ${request.method} $target failed: '
+          '${_sanitizeErrorMessage(error.message, request.uri)}',
+          isTransient: true,
+        );
+      }
+      final delay = _clampDelay(
+        _exponentialBackoff(initialBackoff, attempt),
+        maxBackoff,
+      );
+      context.log(
+        'transient HTTP error on ${request.method} $target; '
+        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
+        '${_formatDelay(delay)}',
+      );
+      await cancellableDelay(context, delay, sleep: sleep);
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+      }
+    } on TimeoutException {
+      if (context.isInterrupted || attempt == maxAttempts) {
+        throw ShipHttpException(
+          'HTTP ${request.method} $target timed out',
+          isTransient: true,
+        );
+      }
+      final delay = _clampDelay(
+        _exponentialBackoff(initialBackoff, attempt),
+        maxBackoff,
+      );
+      context.log(
+        'HTTP timeout on ${request.method} $target; '
+        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
+        '${_formatDelay(delay)}',
+      );
+      await cancellableDelay(context, delay, sleep: sleep);
+      if (context.isInterrupted) {
+        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+      }
+    }
+  }
+
+  throw StateError('unreachable');
+}
+
+Duration _exponentialBackoff(Duration initial, int attempt) {
+  if (initial == Duration.zero) {
+    return Duration.zero;
+  }
+  final shift = attempt - 1;
+  if (shift >= 30) {
+    return const Duration(days: 1);
+  }
+  return initial * (1 << shift);
+}
+
+Duration _clampDelay(Duration value, Duration max) {
+  if (value <= Duration.zero) {
+    return Duration.zero;
+  }
+  return value > max ? max : value;
+}
+
+/// Strips query parameters and userinfo so SAS tokens and presigned upload
+/// credentials never appear in logs or exceptions.
+String _redactedTarget(Uri uri) {
+  final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  final path = uri.path.isEmpty ? '/' : uri.path;
+  return '${uri.scheme}://$authority$path';
+}
+
+String _sanitizeErrorMessage(String message, Uri uri) {
+  var sanitized = message;
+  final full = uri.toString();
+  if (full.isNotEmpty && sanitized.contains(full)) {
+    sanitized = sanitized.replaceAll(full, _redactedTarget(uri));
+  }
+  if (uri.hasQuery && uri.query.isNotEmpty && sanitized.contains(uri.query)) {
+    sanitized = sanitized.replaceAll(uri.query, '<redacted>');
+  }
+  return sanitized;
+}
+
+ShipHttpRequest _withInterruptionCancel(
+  ShipHttpRequest request,
+  Future<void> interrupted,
+) {
+  final cancel = request.cancel == null
+      ? interrupted
+      : Future.any<void>([request.cancel!, interrupted]);
+  return ShipHttpRequest(
+    method: request.method,
+    uri: request.uri,
+    headers: request.headers,
+    bodyBytes: request.bodyBytes,
+    bodyStream: request.bodyStream,
+    contentLength: request.contentLength,
+    timeout: request.timeout,
+    cancel: cancel,
+  );
+}
+
+Future<ShipHttpResponse> _raceTransportWithInterrupt(
+  VerbContext context,
+  Future<ShipHttpResponse> Function() invoke,
+) {
+  if (context.isInterrupted) {
+    return Future<ShipHttpResponse>.error(
+      const ShipHttpException('HTTP request cancelled (interrupted)'),
+    );
+  }
+  final completer = Completer<ShipHttpResponse>();
+  final transportFuture = Future<ShipHttpResponse>.sync(invoke);
+  unawaited(
+    transportFuture.then(
+      (response) {
+        if (!completer.isCompleted) {
+          completer.complete(response);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    ),
+  );
+  unawaited(
+    context.interrupted.then((_) {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          const ShipHttpException('HTTP request cancelled (interrupted)'),
+        );
+      }
+    }),
+  );
+  return completer.future;
+}
+
+String _formatDelay(Duration delay) {
+  if (delay.inMilliseconds < 1000) {
+    return '${delay.inMilliseconds}ms';
+  }
+  final seconds = delay.inMilliseconds / 1000;
+  return seconds == seconds.truncateToDouble()
+      ? '${delay.inSeconds}s'
+      : '${seconds.toStringAsFixed(1)}s';
+}
