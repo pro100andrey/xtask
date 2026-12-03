@@ -128,6 +128,21 @@ Future<int> shipDirectRelease(
     return ExitCode.invalidFile;
   }
 
+  String? target;
+  if (config.target case final rawTarget?) {
+    final trimmed = rawTarget.trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('-') ||
+        _whitespaceOrControl.hasMatch(trimmed)) {
+      context.log(
+        'invalid release target `$rawTarget`: must be a branch name or commit '
+        'SHA without whitespace, not starting with `-`',
+      );
+      return ExitCode.invalidFile;
+    }
+    target = trimmed;
+  }
+
   String? repository;
   if (config.repository case final rawRepo?) {
     final trimmed = rawRepo.trim();
@@ -330,6 +345,7 @@ Future<int> shipDirectRelease(
         'create',
         tag,
         ...repoArgs,
+        if (target != null) ...['--target', target],
         '--title',
         effectiveTitle,
         if (config.prerelease) '--prerelease',

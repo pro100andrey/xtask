@@ -692,5 +692,44 @@ void main() {
         expect(calls[1].stdin, '- Extracted prefixed semver.');
       },
     );
+
+    test('passes --target so the tag is created at the built commit', () async {
+      File(p.join(root.path, 'app.exe')).writeAsBytesSync([1]);
+      final calls = <_CapturedCall>[];
+      final ctx = makeContext(
+        tools: {'gh': '/usr/bin/gh'},
+        onCapture: (call) async {
+          calls.add(call);
+          if (call.argv[2] == 'view') {
+            return (exitCode: 1, stdout: '', stderr: 'release not found');
+          }
+          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+        },
+      );
+      final code = await shipDirectRelease(
+        ctx,
+        const DirectReleaseConfig(
+          tag: 'v1.0.0',
+          assets: ['app.exe'],
+          generateChecksums: false,
+          target: 'abc123',
+        ),
+      );
+      expect(code, ExitCode.success);
+      final create = calls.firstWhere((c) => c.argv[2] == 'create').argv;
+      expect(create, containsAllInOrder(['--target', 'abc123']));
+
+      expect(
+        await shipDirectRelease(
+          ctx,
+          const DirectReleaseConfig(
+            tag: 'v1.0.0',
+            assets: ['app.exe'],
+            target: '--evil',
+          ),
+        ),
+        ExitCode.invalidFile,
+      );
+    });
   });
 }

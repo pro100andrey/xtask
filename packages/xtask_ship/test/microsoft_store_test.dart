@@ -795,7 +795,7 @@ void main() {
           ),
           throwsA(
             isA<ShipException>()
-                .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
                 .having((e) => e.message, 'pending id', contains('pending-99')),
           ),
         );
@@ -1013,8 +1013,8 @@ void main() {
     });
 
     test(
-      'passes -i for Store packages, allows HTTPS URLs, and normalizes '
-      'non-zero msstore exit codes to ExitCode.taskFailed',
+      'passes the package positionally (never -i), allows HTTPS URLs, and '
+      'normalizes non-zero msstore exit codes to ExitCode.taskFailed',
       () async {
         final msix = writeSampleMsix('app.msix');
         final uploadZip = File(p.join(root.path, 'app.msixupload'))
@@ -1036,7 +1036,6 @@ void main() {
         expect(ran.last, [
           r'C:\Tools\msstore.exe',
           'publish',
-          '-i',
           msix.path,
           '-id',
           '9APP',
@@ -1049,7 +1048,6 @@ void main() {
         expect(ran.last, [
           r'C:\Tools\msstore.exe',
           'publish',
-          '-i',
           uploadZip.path,
         ]);
 
@@ -1119,6 +1117,240 @@ void main() {
           ),
           ExitCode.invalidFile,
         );
+      },
+    );
+  });
+
+  group('uploadToMicrosoftStore failure handling', () {
+    File writeVersionedMsix(String version) {
+      final file = File(p.join(root.path, 'app.msix'));
+      ZipWriter.writeFile(file, [
+        ZipEntry(
+          name: 'AppxManifest.xml',
+          bytes: Uint8List.fromList(
+            utf8.encode(
+              '<Package><Identity Name="A" Version="$version" '
+              'ProcessorArchitecture="x64" /></Package>',
+            ),
+          ),
+        ),
+      ]);
+      return file;
+    }
+
+    /// A Partner Center double. [calls] holds `METHOD path` per request.
+    ({
+      Future<ShipHttpResponse> Function(ShipHttpRequest) transport,
+      List<String> calls,
+    })
+    fakeStore({
+      List<Object?> packages = const [],
+      int blobStatus = 201,
+      ShipHttpResponse Function()? commit,
+      List<String> statuses = const [],
+      int deleteStatus = 204,
+    }) {
+      final calls = <String>[];
+      var statusIndex = 0;
+      Future<ShipHttpResponse> transport(ShipHttpRequest req) async {
+        calls.add('${req.method} ${req.uri.host}${req.uri.path}');
+        if (req.uri.host == 'login.microsoftonline.com') {
+          return _jsonResponse(200, {'access_token': 'tok'});
+        }
+        if (req.uri.host == 'blob.core.windows.net') {
+          await _readRequestBody(req);
+          return ShipHttpResponse(statusCode: blobStatus);
+        }
+        final path = req.uri.path;
+        if (req.method == 'GET' && path == '/v1.0/my/applications/9APP') {
+          return _jsonResponse(200, {'id': '9APP'});
+        }
+        if (req.method == 'POST' &&
+            path == '/v1.0/my/applications/9APP/submissions') {
+          return _jsonResponse(201, {
+            'id': 'sub-100',
+            'fileUploadUrl': 'https://blob.core.windows.net/u.zip?sig=x',
+            'applicationPackages': packages,
+          });
+        }
+        if (req.method == 'DELETE') {
+          return ShipHttpResponse(statusCode: deleteStatus);
+        }
+        if (req.method == 'PUT') {
+          return _jsonResponse(200, {});
+        }
+        if (path.endsWith('/commit')) {
+          return commit?.call() ?? _jsonResponse(202, {});
+        }
+        if (path.endsWith('/status')) {
+          final status =
+              statuses[statusIndex < statuses.length
+                  ? statusIndex++
+                  : statuses.length - 1];
+          return _jsonResponse(200, {'status': status});
+        }
+        fail('unexpected ${req.method} ${req.uri}');
+      }
+
+      return (transport: transport, calls: calls);
+    }
+
+    Future<Object?> upload(
+      File msix,
+      Future<ShipHttpResponse> Function(ShipHttpRequest) transport, {
+      bool wait = false,
+    }) async {
+      try {
+        return await uploadToMicrosoftStore(
+          makeContext(),
+          target: MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: wait,
+            waits: const [Duration.zero, Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: transport,
+          sleep: (_) async {},
+        );
+      } on ShipException catch (error) {
+        return error;
+      }
+    }
+
+    const deleteCall =
+        'DELETE manage.devcenter.microsoft.com/v1.0/my/'
+        'applications/9APP/submissions/sub-100';
+
+    test('deletes its own submission when the blob upload fails', () async {
+      final store = fakeStore(blobStatus: 403);
+      final result = await upload(writeSampleMsix('app.msix'), store.transport);
+      expect(result, isA<ShipException>());
+      expect((result! as ShipException).exitCode, ExitCode.taskFailed);
+      expect(store.calls, contains(deleteCall));
+      expect(store.calls.where((c) => c.contains('/commit')), isEmpty);
+    });
+
+    test('names the submission when deleting it fails too', () async {
+      final store = fakeStore(blobStatus: 403, deleteStatus: 500);
+      final result = await upload(writeSampleMsix('app.msix'), store.transport);
+      final error = result! as ShipException;
+      expect(error.exitCode, ExitCode.taskFailed);
+      expect(error.message, contains('sub-100'));
+      expect(error.message, contains('remove it in Partner Center'));
+    });
+
+    test('deletes the submission and exits 1 when commit is refused', () async {
+      final store = fakeStore(commit: () => _jsonResponse(400, {'code': 'x'}));
+      final result = await upload(writeSampleMsix('app.msix'), store.transport);
+      expect((result! as ShipException).exitCode, ExitCode.taskFailed);
+      expect(store.calls, contains(deleteCall));
+    });
+
+    test('commit 5xx with status PendingCommit is exit 1 and deleted, '
+        'commit sent once', () async {
+      final store = fakeStore(
+        commit: () => _jsonResponse(503, {}),
+        statuses: const ['PendingCommit'],
+      );
+      final result = await upload(writeSampleMsix('app.msix'), store.transport);
+      expect((result! as ShipException).exitCode, ExitCode.taskFailed);
+      expect(store.calls.where((c) => c.contains('/commit')), hasLength(1));
+      expect(store.calls, contains(deleteCall));
+    });
+
+    test('commit 5xx with status CommitStarted counts as committed', () async {
+      final store = fakeStore(
+        commit: () => _jsonResponse(504, {}),
+        statuses: const ['CommitStarted'],
+      );
+      final result = await upload(writeSampleMsix('app.msix'), store.transport);
+      expect(result, isA<MicrosoftStoreUploadResult>());
+      expect(store.calls, isNot(contains(deleteCall)));
+    });
+
+    for (final failed in ['CommitFailed', 'PreProcessingFailed']) {
+      test('$failed after commit is exit 1, not 4', () async {
+        final store = fakeStore(statuses: [failed]);
+        final result = await upload(
+          writeSampleMsix('app.msix'),
+          store.transport,
+          wait: true,
+        );
+        expect((result! as ShipException).exitCode, ExitCode.taskFailed);
+      });
+    }
+
+    test('other terminal failures after commit stay exit 4', () async {
+      final store = fakeStore(statuses: const ['CertificationFailed']);
+      final result = await upload(
+        writeSampleMsix('app.msix'),
+        store.transport,
+        wait: true,
+      );
+      expect(
+        (result! as ShipException).exitCode,
+        ExitCode.continuationFailed,
+      );
+    });
+
+    test('refuses a version not above the cloned packages before upload, '
+        'exit 2', () async {
+      final store = fakeStore(
+        packages: [
+          {'version': '1.2.3.0', 'architecture': 'X64', 'fileName': 'a.msix'},
+        ],
+      );
+      final result = await upload(
+        writeVersionedMsix('1.2.3.0'),
+        store.transport,
+      );
+      final error = result! as ShipException;
+      expect(error.exitCode, ExitCode.invalidFile);
+      expect(error.message, contains('raise the version'));
+      expect(
+        store.calls.where((c) => c.contains('blob.core.windows.net')),
+        isEmpty,
+      );
+      expect(store.calls, contains(deleteCall));
+    });
+
+    test('accepts a higher version and ignores other architectures', () async {
+      final store = fakeStore(
+        packages: [
+          {'version': '1.2.3.0', 'architecture': 'Arm64'},
+          {'version': '1.2.2.0', 'architecture': 'X64'},
+        ],
+      );
+      final result = await upload(
+        writeVersionedMsix('1.2.3.0'),
+        store.transport,
+      );
+      expect(result, isA<MicrosoftStoreUploadResult>());
+    });
+
+    test(
+      'token exchange is repeated after 503, submission create is not',
+      () async {
+        var tokenCalls = 0;
+        var createCalls = 0;
+        Future<ShipHttpResponse> transport(ShipHttpRequest req) async {
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return ++tokenCalls == 1
+                ? ShipHttpResponse(statusCode: 503)
+                : _jsonResponse(200, {'access_token': 'tok'});
+          }
+          if (req.method == 'GET') {
+            return _jsonResponse(200, {'id': '9APP'});
+          }
+          createCalls++;
+          return ShipHttpResponse(statusCode: 503);
+        }
+
+        final result = await upload(writeSampleMsix('app.msix'), transport);
+        expect(result, isA<ShipException>());
+        expect(tokenCalls, 2);
+        expect(createCalls, 1);
       },
     );
   });

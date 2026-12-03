@@ -11,6 +11,7 @@ import 'package:xtask/xtask.dart';
 
 import '_internal.dart';
 import 'platform.dart';
+import 'polling.dart';
 import 'secret.dart';
 import 'windows_config.dart';
 
@@ -184,7 +185,7 @@ String? locateWindowsSdkTool(
 /// [body] with the active [WindowsSigningSession], and guarantees cleanup of
 /// scratch artifacts and any ephemerally imported `CurrentUser\My` certificate.
 ///
-/// Refuses non-Windows hosts with [ShipException] ([ExitCode.taskFailed]).
+/// Refuses non-Windows hosts with [ShipException] ([ExitCode.invalidFile]).
 /// Missing `signtool.exe` (or PowerShell when importing an ephemeral PFX)
 /// throws [ShipException] with [ExitCode.missingTool].
 Future<T> withWindowsSigning<T>(
@@ -367,6 +368,7 @@ Future<void> signWindowsBinary(
   ShipHost? host,
   Directory? kitsRoot,
   InterruptTeardownRunner? interruptTeardown,
+  Future<void> Function(Duration delay)? sleep,
 }) async {
   if ((session == null) == (signer == null)) {
     throw ArgumentError('provide exactly one of `session` or `signer`');
@@ -384,6 +386,7 @@ Future<void> signWindowsBinary(
         session: activeSession,
         host: effectiveHost,
         kitsRoot: kitsRoot,
+        sleep: sleep,
       ),
       host: host,
       kitsRoot: kitsRoot,
@@ -507,9 +510,33 @@ Future<void> signWindowsBinary(
       }
   }
 
-  final result = await context.capture(argv, workingDirectory: context.root);
-  if (context.isInterrupted) {
-    throw const ShipException('Windows binary signing cancelled (interrupted)');
+  // Public timestamp servers fail intermittently and signtool reports it as
+  // a plain failure; a custom command is the user's own and runs once.
+  final retryTimestamp = active.signer is! CustomSignCommand;
+  late Captured result;
+  for (var attempt = 1; ; attempt++) {
+    result = await context.capture(argv, workingDirectory: context.root);
+    if (context.isInterrupted) {
+      throw const ShipException(
+        'Windows binary signing cancelled (interrupted)',
+      );
+    }
+    if (result.exitCode == ExitCode.success ||
+        !retryTimestamp ||
+        attempt >= _signtoolMaxAttempts ||
+        !_mentionsTimestamp(result)) {
+      break;
+    }
+    context.log(
+      'signtool could not reach the timestamp server (attempt $attempt of '
+      '$_signtoolMaxAttempts); retrying',
+    );
+    await cancellableDelay(context, _signtoolRetryDelay, sleep: sleep);
+    if (context.isInterrupted) {
+      throw const ShipException(
+        'Windows binary signing cancelled (interrupted)',
+      );
+    }
   }
   if (result.exitCode != ExitCode.success) {
     final detail = redactSecrets(summarizeProcessOutput(result), [
@@ -525,10 +552,16 @@ Future<void> signWindowsBinary(
   }
 }
 
+const _signtoolMaxAttempts = 3;
+const _signtoolRetryDelay = Duration(seconds: 5);
+
+bool _mentionsTimestamp(Captured result) =>
+    '${result.stdout}\n${result.stderr}'.toLowerCase().contains('timestamp');
+
 /// Verifies the Authenticode signature on [filePath] using
 /// `signtool verify /pa /v`.
 ///
-/// Refuses non-Windows hosts with [ShipException] ([ExitCode.taskFailed]) and
+/// Refuses non-Windows hosts with [ShipException] ([ExitCode.invalidFile]) and
 /// missing `signtool.exe` with [ExitCode.missingTool].
 Future<void> verifyWindowsSignature(
   VerbContext context,
@@ -711,6 +744,7 @@ void _requireWindowsHost(ShipHost host, {required String operation}) {
     throw ShipException(
       '$operation requires a Windows host (current host: '
       '${host.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
     );
   }
 }

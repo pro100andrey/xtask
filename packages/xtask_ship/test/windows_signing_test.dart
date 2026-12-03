@@ -246,7 +246,7 @@ void main() {
   });
 
   group('Host & missing tool guards', () {
-    test('refuses non-Windows hosts with ExitCode.taskFailed', () async {
+    test('refuses non-Windows hosts with ExitCode.invalidFile', () async {
       final bin = File(p.join(root.path, 'app.exe'))..writeAsBytesSync([1, 2]);
       final ctx = makeContext(tools: {'signtool.exe': '/fake/signtool.exe'});
 
@@ -261,7 +261,7 @@ void main() {
           isA<ShipException>().having(
             (e) => e.exitCode,
             'exitCode',
-            ExitCode.taskFailed,
+            ExitCode.invalidFile,
           ),
         ),
       );
@@ -276,7 +276,7 @@ void main() {
           isA<ShipException>().having(
             (e) => e.exitCode,
             'exitCode',
-            ExitCode.taskFailed,
+            ExitCode.invalidFile,
           ),
         ),
       );
@@ -943,6 +943,74 @@ void main() {
               .having((e) => e.message, 'detail', contains('No signature')),
         ),
       );
+    });
+  });
+
+  group('signtool timestamp retry', () {
+    Future<(int, List<List<String>>, List<Duration>)> run(
+      List<Captured> answers,
+    ) async {
+      final target = File(p.join(root.path, 'app.exe'))
+        ..writeAsBytesSync([1, 2]);
+      final signs = <List<String>>[];
+      final sleeps = <Duration>[];
+      final ctx = makeContext(
+        tools: {'signtool.exe': r'C:\Kits\signtool.exe'},
+        onCapture: (call) async {
+          signs.add(call.argv);
+          return answers[signs.length > answers.length
+              ? answers.length - 1
+              : signs.length - 1];
+        },
+      );
+      var code = ExitCode.success;
+      try {
+        await signWindowsBinary(
+          ctx,
+          target.path,
+          signer: const StoreThumbprintSigner(thumbprint: sampleThumbprint),
+          host: winHost,
+          kitsRoot: kitsRoot,
+          sleep: (d) async => sleeps.add(d),
+        );
+      } on ShipException catch (error) {
+        code = error.exitCode;
+      }
+      return (code, signs, sleeps);
+    }
+
+    test('repeats up to 3 times while the timestamp server fails', () async {
+      final (code, calls, sleeps) = await run([
+        (
+          exitCode: 1,
+          stdout: '',
+          stderr:
+              'SignTool Error: The specified timestamp server could not '
+              'be reached',
+        ),
+        (exitCode: 1, stdout: 'Timestamp server failed', stderr: ''),
+        (exitCode: 0, stdout: '', stderr: ''),
+      ]);
+      expect(code, ExitCode.success);
+      expect(calls, hasLength(3));
+      expect(sleeps, hasLength(2));
+    });
+
+    test('gives up after 3 timestamp failures with exit 1', () async {
+      final (code, calls, _) = await run([
+        (exitCode: 1, stdout: '', stderr: 'timestamp server error'),
+      ]);
+      expect(code, ExitCode.taskFailed);
+      expect(calls, hasLength(3));
+    });
+
+    test('fails at once on any other signtool failure', () async {
+      final (code, calls, sleeps) = await run([
+        (exitCode: 1, stdout: '', stderr: 'No certificates were found'),
+      ]);
+      expect(code, ExitCode.taskFailed);
+      expect(calls, hasLength(1));
+      expect(sleeps, isEmpty);
     });
   });
 }

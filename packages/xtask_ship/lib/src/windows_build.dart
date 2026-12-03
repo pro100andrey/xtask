@@ -334,6 +334,7 @@ Future<File> buildWindowsMsix(
     throw ShipException(
       'Windows MSIX packaging requires a Windows host '
       '(current host: ${effectiveHost.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
     );
   }
   if (context.isInterrupted) {
@@ -428,6 +429,11 @@ Future<File> buildWindowsMsix(
       File(
         p.join(stagingDir.path, 'AppxManifest.xml'),
       ).writeAsStringSync(manifestXml, flush: true);
+      _requireManifestFiles(
+        config: config,
+        stagingDir: stagingDir,
+        projectDir: resolvedProjectDir,
+      );
 
       final outFile = File(resolvedOutputPath);
       outFile.parent.createSync(recursive: true);
@@ -638,6 +644,7 @@ Future<File> buildWindowsInstaller(
     throw ShipException(
       'Windows installer packaging requires a Windows host '
       '(current host: ${effectiveHost.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
     );
   }
   if (context.isInterrupted) {
@@ -1481,6 +1488,40 @@ void _copyLogoIfPresent({
       FileSystemEntityType.file) {
     File(stagedLogoPath).parent.createSync(recursive: true);
     File(sourceLogoPath).copySync(stagedLogoPath);
+  }
+}
+
+/// Refuses before MakeAppx when a file the manifest names is not staged.
+///
+/// MakeAppx reports the same gap late and without the config field. The
+/// default logo `Assets\StoreLogo.png` is not part of a stock Flutter
+/// project, so this is the usual first failure.
+void _requireManifestFiles({
+  required MsixConfig config,
+  required Directory stagingDir,
+  required String projectDir,
+}) {
+  final logo = (config.logoPath?.trim().isNotEmpty ?? false)
+      ? config.logoPath!.trim()
+      : r'Assets\StoreLogo.png';
+  final referenced = <({String field, String path})>[
+    (field: 'MsixConfig.executable', path: config.executable),
+    (field: 'MsixConfig.logoPath', path: logo),
+  ];
+  for (final ref in referenced) {
+    final normalized = _validateAndNormalizeMsixRelativePath(
+      ref.path,
+      fieldName: ref.field,
+    );
+    final staged = p.joinAll([stagingDir.path, ...normalized.split(r'\')]);
+    if (!File(staged).existsSync()) {
+      throw ShipException(
+        'the MSIX manifest references `$normalized`, which is not in the '
+        'staged package (bundle or `$projectDir`); add the file or point '
+        '`${ref.field}` at one that exists',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
   }
 }
 

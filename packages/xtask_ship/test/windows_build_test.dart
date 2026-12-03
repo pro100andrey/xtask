@@ -724,6 +724,9 @@ void main() {
             File(
               p.join(releaseDir.path, 'my_app.exe'),
             ).writeAsBytesSync([0x4d, 0x5a]);
+            File(p.join(releaseDir.path, 'Assets', 'StoreLogo.png'))
+              ..parent.createSync(recursive: true)
+              ..writeAsBytesSync([1]);
             return ExitCode.success;
           },
           onCapture: (call) async {
@@ -834,7 +837,49 @@ void main() {
       expect(await verb(ctx), ExitCode.missingTool);
     });
 
-    test('refuses non-Windows host with ExitCode.taskFailed', () async {
+    test(
+      'refuses before MakeAppx when the manifest logo is not staged, naming '
+      'the file and config field',
+      () async {
+        final bundle = Directory(p.join(root.path, 'bundle'))..createSync();
+        File(p.join(bundle.path, 'my_app.exe')).writeAsBytesSync([0x4d]);
+        var packed = false;
+        final ctx = makeContext(
+          tools: {'MakeAppx.exe': r'C:\Kits\MakeAppx.exe'},
+          onCapture: (call) async {
+            packed = true;
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+        await expectLater(
+          buildWindowsMsix(
+            ctx,
+            config: baseStoreConfig,
+            outputPath: p.join(root.path, 'out.msix'),
+            version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+            bundleDir: bundle.path,
+            runFlutterBuild: false,
+            host: winHost,
+            kitsRoot: kitsRoot,
+          ),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(
+                    contains(r'Assets\StoreLogo.png'),
+                    contains('MsixConfig.logoPath'),
+                  ),
+                ),
+          ),
+        );
+        expect(packed, isFalse);
+      },
+    );
+
+    test('refuses non-Windows host with ExitCode.invalidFile', () async {
       final ctx = makeContext();
       final verb = windowsBuildMsix(
         config: baseStoreConfig,
@@ -843,7 +888,7 @@ void main() {
         bundleDir: root.path,
         host: linuxHost,
       );
-      expect(await verb(ctx), ExitCode.taskFailed);
+      expect(await verb(ctx), ExitCode.invalidFile);
     });
 
     test(

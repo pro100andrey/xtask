@@ -81,6 +81,14 @@ final class MicrosoftStoreSubmissionStatus {
   /// publication or a scheduled publish date (`PendingPublication`).
   bool get isPendingPublication => status == 'PendingPublication';
 
+  /// Whether Partner Center refused the commit itself (`CommitFailed`,
+  /// `PreProcessingFailed`): nothing was accepted for certification.
+  bool get isCommitRejected =>
+      status == 'CommitFailed' || status == 'PreProcessingFailed';
+
+  /// Whether the commit has not been accepted yet (`PendingCommit`).
+  bool get isPendingCommit => status == 'PendingCommit';
+
   /// Whether the submission reached a terminal failure state.
   bool get isFailed =>
       status == 'PublishFailed' ||
@@ -287,6 +295,8 @@ final class MicrosoftStoreClient {
         bodyBytes: bodyBytes,
       ),
       maxAttempts: maxAttempts,
+      // Issuing a client-credentials token again has no side effect.
+      retryNonIdempotent: true,
       sleep: sleep,
       now: _now,
     );
@@ -382,7 +392,6 @@ final class MicrosoftStoreClient {
       context,
       method: 'POST',
       path: 'applications/$safeAppId/submissions',
-      maxAttempts: 1,
     );
   }
 
@@ -602,7 +611,6 @@ final class MicrosoftStoreClient {
       context,
       method: 'POST',
       path: 'applications/$safeAppId/submissions/$safeSubId/commit',
-      maxAttempts: 1,
     );
   }
 
@@ -836,7 +844,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       );
 
   try {
-    // Step 1: Check for any existing pending submission.
+    // A pending submission blocks creating a new one.
     final app = await activeClient.getApplication(context, safeAppId);
     final pending = app['pendingApplicationSubmission'];
     if (pending is Map<String, Object?>) {
@@ -847,6 +855,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
             'Microsoft Store application `$safeAppId` already has a pending '
             'submission (`${pendingId.trim()}`); complete or delete it in '
             'Partner Center, or set `deletePendingSubmission: true`',
+            exitCode: ExitCode.invalidFile,
           );
         }
         context.log(
@@ -861,7 +870,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       }
     }
 
-    // Step 2: Create a new cloned submission.
+    // The clone carries the listings and the existing packages.
     final created = await activeClient.createSubmission(context, safeAppId);
     final rawSubId = created['id'];
     if (rawSubId is! String || rawSubId.trim().isEmpty) {
@@ -871,68 +880,148 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
     }
     final submissionId = rawSubId.trim();
 
-    final rawUploadUrl = created['fileUploadUrl'];
-    if (rawUploadUrl is! String || rawUploadUrl.trim().isEmpty) {
-      throw ShipException(
-        'Microsoft Store submission `$submissionId` is missing `fileUploadUrl`',
-      );
-    }
-    final parsedUploadUri = Uri.tryParse(rawUploadUrl.trim());
-    if (parsedUploadUri == null ||
-        parsedUploadUri.scheme != 'https' ||
-        parsedUploadUri.host.isEmpty) {
-      throw const ShipException(
-        'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final uploadUri = _normalizeAzureSasUri(parsedUploadUri);
+    // From here to the commit this run owns a pending submission; leaving it
+    // behind blocks the next run, so every failure deletes it.
+    try {
+      final rawUploadUrl = created['fileUploadUrl'];
+      if (rawUploadUrl is! String || rawUploadUrl.trim().isEmpty) {
+        throw ShipException(
+          'Microsoft Store submission `$submissionId` is missing '
+          '`fileUploadUrl`',
+        );
+      }
+      final parsedUploadUri = Uri.tryParse(rawUploadUrl.trim());
+      if (parsedUploadUri == null ||
+          parsedUploadUri.scheme != 'https' ||
+          parsedUploadUri.host.isEmpty) {
+        throw const ShipException(
+          'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      final uploadUri = _normalizeAzureSasUri(parsedUploadUri);
 
-    // Step 3: Patch cloned submission metadata, packages, listings, rollout.
-    final updatedPayload = _buildUpdatedSubmissionPayload(
-      created,
-      packageFileName: packageFileName,
-      target: target,
-      releaseNotes: loadedNotes,
-      log: context.log,
-    );
-    await activeClient.updateSubmission(
-      context,
-      safeAppId,
-      submissionId,
-      updatedPayload,
-    );
+      // The Store rejects a package whose version is not above the published
+      // one only after the upload; the clone already lists those versions.
+      _requireNewerPackageVersion(
+        created,
+        ownVersion: _readPackageVersion(packageFile, ext),
+      );
 
-    // Step 4: Pack into `.msixupload` (if needed) and stream to Azure Blob SAS.
-    if (ext == '.msixupload') {
-      await activeClient.uploadPackageBlob(context, uploadUri, packageFile);
-    } else {
-      await context.withScratchDir((scratchDir) async {
-        final uploadZip = File(
-          p.join(
-            scratchDir.path,
-            '${p.basenameWithoutExtension(packageFileName)}.msixupload',
+      final updatedPayload = _buildUpdatedSubmissionPayload(
+        created,
+        packageFileName: packageFileName,
+        target: target,
+        releaseNotes: loadedNotes,
+        log: context.log,
+      );
+      await activeClient.updateSubmission(
+        context,
+        safeAppId,
+        submissionId,
+        updatedPayload,
+      );
+
+      // The Store takes `.msixupload`; a bare package is wrapped first.
+      if (ext == '.msixupload') {
+        await activeClient.uploadPackageBlob(context, uploadUri, packageFile);
+      } else {
+        await context.withScratchDir((scratchDir) async {
+          final uploadZip = File(
+            p.join(
+              scratchDir.path,
+              '${p.basenameWithoutExtension(packageFileName)}.msixupload',
+            ),
+          );
+          try {
+            ZipWriter.writeSingleStoredFile(
+              packageFile,
+              packageFileName,
+              uploadZip,
+            );
+          } on ZipException catch (error) {
+            throw ShipException(
+              'failed to package `$packagePath` into `.msixupload`: '
+              '${error.message}',
+              exitCode: ExitCode.invalidFile,
+            );
+          }
+          await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
+        }, prefix: 'xtask_msstore_');
+      }
+    } on ShipException catch (error) {
+      throw await _abandonSubmission(
+        context,
+        activeClient,
+        safeAppId,
+        submissionId,
+        error,
+      );
+    } on Object catch (error) {
+      await _abandonSubmission(
+        context,
+        activeClient,
+        safeAppId,
+        submissionId,
+        error,
+      );
+      rethrow;
+    }
+
+    // Commit is the point of no return. A commit that fails without an
+    // answer may still have gone through, so the status decides.
+    try {
+      await activeClient.commitSubmission(context, safeAppId, submissionId);
+    } on ShipHttpException catch (error) {
+      if (context.isInterrupted) {
+        throw ShipException(
+          'Microsoft Store submission `$submissionId` commit was interrupted; '
+          'it may or may not have been accepted, check Partner Center',
+        );
+      }
+      final status = error.statusCode;
+      if (status != null && status < 500) {
+        throw await _abandonSubmission(
+          context,
+          activeClient,
+          safeAppId,
+          submissionId,
+          error,
+        );
+      }
+      final MicrosoftStoreSubmissionStatus current;
+      try {
+        current = await activeClient.getSubmissionStatus(
+          context,
+          safeAppId,
+          submissionId,
+        );
+      } on ShipException catch (statusError) {
+        throw ShipException(
+          'committing Microsoft Store submission `$submissionId` failed '
+          '(${error.message}) and its status could not be read '
+          '(${statusError.message}); check Partner Center, the submission was '
+          'not deleted',
+        );
+      }
+      if (current.isPendingCommit || current.isFailed) {
+        throw await _abandonSubmission(
+          context,
+          activeClient,
+          safeAppId,
+          submissionId,
+          ShipException(
+            'committing Microsoft Store submission `$submissionId` failed '
+            '(${error.message}) and it was not accepted (status '
+            '`${current.status}`)',
           ),
         );
-        try {
-          ZipWriter.writeSingleStoredFile(
-            packageFile,
-            packageFileName,
-            uploadZip,
-          );
-        } on ZipException catch (error) {
-          throw ShipException(
-            'failed to package `$packagePath` into `.msixupload`: '
-            '${error.message}',
-            exitCode: ExitCode.invalidFile,
-          );
-        }
-        await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
-      }, prefix: 'xtask_msstore_');
+      }
+      context.log(
+        'commit of Microsoft Store submission `$submissionId` gave no answer '
+        'but its status is `${current.status}`; treating it as committed',
+      );
     }
-
-    // Step 5: Commit submission (irreversible transition).
-    await activeClient.commitSubmission(context, safeAppId, submissionId);
     context.log(
       '✓ committed Microsoft Store submission `$submissionId` for `$safeAppId`',
     );
@@ -946,7 +1035,9 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       );
     }
 
-    // Step 6: Bounded post-commit polling; any failure here returns exit 4.
+    // The commit was accepted, so a failure from here on is exit 4, except
+    // a commit the Store refuses afterwards.
+    var commitRejected = false;
     final PollResult<MicrosoftStoreSubmissionStatus> pollResult;
     try {
       pollResult = await pollUntil<MicrosoftStoreSubmissionStatus>(
@@ -965,6 +1056,14 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
                   target.publishMode != MicrosoftStorePublishMode.immediate)) {
             return PollResult.succeeded(status, message: status.status);
           }
+          if (status.isCommitRejected) {
+            commitRejected = true;
+            return PollResult.failed(
+              message: status.errors.isEmpty
+                  ? status.status
+                  : '${status.status}: ${status.errors.join('; ')}',
+            );
+          }
           if (status.isFailed) {
             final details = status.errors.isEmpty
                 ? status.status
@@ -979,6 +1078,19 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
         'Microsoft Store submission `$submissionId` was committed, but status '
         'polling failed: ${error.message}',
         exitCode: ExitCode.continuationFailed,
+      );
+    }
+
+    if (commitRejected) {
+      throw await _abandonSubmission(
+        context,
+        activeClient,
+        safeAppId,
+        submissionId,
+        ShipException(
+          'Microsoft Store refused the commit of submission `$submissionId`: '
+          '${pollResult.message ?? 'unknown failure'}',
+        ),
       );
     }
 
@@ -1053,9 +1165,9 @@ Verb microsoftStoreUpload({
 /// project directory, HTTPS download URL, or flight via the official Microsoft
 /// Store Developer CLI (`msstore publish`).
 ///
-/// Local `.msix`, `.msixbundle`, `.msixupload`, `.appx`, and `.appxbundle`
-/// files are passed via `-i <path>`; HTTPS URLs (for developer-hosted
-/// Win32/PWA listings) and other paths are passed positionally.
+/// The package file, project directory, or HTTPS URL is passed as the
+/// positional `pathOrUrl` argument; `-i/--inputDirectory` takes a directory
+/// and is not used.
 ///
 /// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`,
 /// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath],
@@ -1108,14 +1220,10 @@ Future<int> msstoreCliUpload(
       context.log('msstore publish input does not exist: `$inputPath`');
       return ExitCode.invalidFile;
     }
-    final isStorePackage =
-        isFile &&
-        _supportedPackageExtensions.contains(
-          p.extension(resolvedInput).toLowerCase(),
-        );
-    inputArgs = isStorePackage
-        ? <String>['-i', resolvedInput]
-        : <String>[resolvedInput];
+    // `-i` is the directory holding the package, never the package: the
+    // CLI takes the package (or project) as the positional `pathOrUrl` and
+    // derives the directory from it.
+    inputArgs = <String>[resolvedInput];
   }
 
   if (appId != null) {
@@ -1502,6 +1610,162 @@ String? _findKeyCaseInsensitive(Map<String, Object?> map, String target) {
     }
   }
   return null;
+}
+
+/// Deletes the submission this run created and returns the error to throw.
+///
+/// Best effort: when the delete fails too, the message names the submission
+/// so the person can remove it in Partner Center. The exit code of [error] is
+/// kept for a [ShipException].
+Future<ShipException> _abandonSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  String applicationId,
+  String submissionId,
+  Object error,
+) async {
+  final reason = error is ShipException ? error.message : '$error';
+  final code = error is ShipException ? error.exitCode : ExitCode.taskFailed;
+  try {
+    await client.deleteSubmission(context, applicationId, submissionId);
+    context.log(
+      'deleted unfinished Microsoft Store submission `$submissionId`',
+    );
+    return ShipException(reason, exitCode: code);
+  } on Object catch (deleteError) {
+    final detail = deleteError is ShipException
+        ? deleteError.message
+        : '$deleteError';
+    return ShipException(
+      '$reason; deleting the unfinished submission `$submissionId` also '
+      'failed ($detail), remove it in Partner Center before the next run',
+      exitCode: code,
+    );
+  }
+}
+
+final _manifestIdentityVersion = RegExp(
+  r'<(?:\w+:)?Identity\b[^>]*?\bVersion="(\d+(?:\.\d+){1,3})"',
+  caseSensitive: false,
+);
+final _manifestIdentityArch = RegExp(
+  r'<(?:\w+:)?Identity\b[^>]*?\bProcessorArchitecture="([^"]+)"',
+  caseSensitive: false,
+);
+
+/// Reads `Identity/@Version` and architecture from the manifest of
+/// [packageFile], or `null` when it cannot be read (the check is then
+/// skipped, the Store still enforces it).
+({String version, String? architecture})? _readPackageVersion(
+  File packageFile,
+  String ext,
+) {
+  try {
+    var reader = ZipReader.fromFile(packageFile);
+    if (ext == '.msixupload') {
+      final inner = reader.listEntries().where((header) {
+        final lower = header.name.toLowerCase();
+        return !header.isDirectory &&
+            (lower.endsWith('.msix') ||
+                lower.endsWith('.msixbundle') ||
+                lower.endsWith('.appx') ||
+                lower.endsWith('.appxbundle'));
+      });
+      if (inner.isEmpty) {
+        return null;
+      }
+      final bytes = reader.readEntry(inner.first.name)?.bytes;
+      if (bytes == null) {
+        return null;
+      }
+      reader = ZipReader.fromBytes(bytes);
+    }
+    for (final name in const ['AppxManifest.xml', 'AppxBundleManifest.xml']) {
+      final manifest = reader.readEntry(name)?.bytes;
+      if (manifest == null) {
+        continue;
+      }
+      final text = utf8.decode(manifest, allowMalformed: true);
+      final version = _manifestIdentityVersion.firstMatch(text)?.group(1);
+      if (version != null) {
+        return (
+          version: version,
+          architecture: _manifestIdentityArch.firstMatch(text)?.group(1),
+        );
+      }
+    }
+  } on Object {
+    return null;
+  }
+  return null;
+}
+
+List<int>? _parseDottedVersion(String? text) {
+  if (text == null) {
+    return null;
+  }
+  final parts = text.trim().split('.');
+  final out = <int>[];
+  for (final part in parts) {
+    final value = int.tryParse(part);
+    if (value == null || value < 0) {
+      return null;
+    }
+    out.add(value);
+  }
+  return out.isEmpty ? null : out;
+}
+
+int _compareVersions(List<int> a, List<int> b) {
+  for (var i = 0; i < 4; i++) {
+    final x = i < a.length ? a[i] : 0;
+    final y = i < b.length ? b[i] : 0;
+    if (x != y) {
+      return x.compareTo(y);
+    }
+  }
+  return 0;
+}
+
+/// Refuses with [ExitCode.invalidFile] when [ownVersion] is not above every
+/// package version already in the cloned submission [created] for the same
+/// architecture. Skips the check when either side has no readable version.
+void _requireNewerPackageVersion(
+  Map<String, Object?> created, {
+  required ({String version, String? architecture})? ownVersion,
+}) {
+  final existing = created['applicationPackages'];
+  final own = _parseDottedVersion(ownVersion?.version);
+  if (ownVersion == null || own == null || existing is! List<Object?>) {
+    return;
+  }
+  final ownArch = ownVersion.architecture?.trim().toLowerCase();
+  bool comparable(String? other) =>
+      ownArch == null ||
+      other == null ||
+      ownArch == 'neutral' ||
+      other.trim().toLowerCase() == 'neutral' ||
+      other.trim().toLowerCase() == ownArch;
+  for (final item in existing) {
+    if (item is! Map<String, Object?>) {
+      continue;
+    }
+    final raw = item['version'];
+    final other = _parseDottedVersion(raw is String ? raw : null);
+    final arch = item['architecture'];
+    if (other == null || !comparable(arch is String ? arch : null)) {
+      continue;
+    }
+    if (_compareVersions(own, other) <= 0) {
+      throw ShipException(
+        'package version ${ownVersion.version} is not greater than version '
+        '$raw already in the Microsoft Store submission; raise the version '
+        '(the Store requires the 4th part to be 0, so bump major.minor.patch, '
+        'a new build number is not enough)',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
 }
 
 Map<String, Object?> _deepCloneMap(Map<String, Object?> source) => {

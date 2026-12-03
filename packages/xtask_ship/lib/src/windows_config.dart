@@ -433,6 +433,7 @@ final class DirectReleaseConfig {
     this.latest,
     this.clobber = true,
     this.repository,
+    this.target,
   });
 
   /// Git tag of the GitHub Release (for example `v1.2.3`).
@@ -476,4 +477,11 @@ final class DirectReleaseConfig {
   /// Optional GitHub repository override (`[HOST/]OWNER/REPO`) passed to
   /// `--repo`.
   final String? repository;
+
+  /// Optional commitish (branch name or full SHA) the tag is created at,
+  /// passed as `--target` to `gh release create`.
+  ///
+  /// Without it `gh` tags the head of the repository's default branch when
+  /// the tag does not exist yet, which is not the commit that was built.
+  final String? target;
 }
