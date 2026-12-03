@@ -14,6 +14,8 @@ import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'contracts/play/play_contract.dart';
+
 /// Builds a real 513-bit RSA PKCS#8 PEM key deterministically in pure Dart
 /// (using two verified 257-bit primes) so RS256 signing & verification run
 /// offline in milliseconds with zero external tools.
@@ -123,8 +125,10 @@ void main() {
   final rsaKey = _makeTestRsaKey();
   late Directory root;
   late List<String> logs;
+  late PlayContract contract;
 
   setUp(() {
+    contract = PlayContract.load();
     root = Directory.systemTemp.createTempSync('xtask_google_play_test_');
     logs = [];
   });
@@ -172,7 +176,7 @@ void main() {
       final client = GooglePlayClient(
         now: () => clock,
         sleep: (_) async {},
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           expect(request.method, 'POST');
           expect(request.uri.toString(), 'https://oauth2.googleapis.com/token');
           expect(
@@ -189,7 +193,7 @@ void main() {
             'expires_in': 3600,
             'token_type': 'Bearer',
           });
-        },
+        }),
       );
 
       final ctx = makeContext(env: const {'GITHUB_ACTIONS': 'true'});
@@ -272,13 +276,13 @@ void main() {
 
       final client = GooglePlayClient(
         signerFactory: (_) => fakeSigner,
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           httpCalls++;
           return _jsonResponse(200, {
             'access_token': 'ya29.from-fake-signer',
             'expires_in': 3600,
           });
-        },
+        }),
       );
 
       final ctx = makeContext(
@@ -317,10 +321,10 @@ void main() {
       () async {
         var httpCalls = 0;
         final client = GooglePlayClient(
-          transport: (_) async {
+          transport: contract.wrap((_) async {
             httpCalls++;
             return _jsonResponse(200, {});
-          },
+          }),
         );
         final ctx = makeContext();
 
@@ -390,10 +394,14 @@ void main() {
         ]) {
           final badTokenClient = GooglePlayClient(
             signerFactory: (_) => _FakeRs256Signer(),
-            transport: (_) async => _jsonResponse(200, {
-              'access_token': badToken,
-              'expires_in': 3600,
-            }),
+            // The token is malformed on purpose: Google never sends one.
+            transport: contract.wrap(
+              (_) async => _jsonResponse(200, {
+                'access_token': badToken,
+                'expires_in': 3600,
+              }),
+              lenientResponses: true,
+            ),
           );
           await expectLater(
             badTokenClient.resolveAccessToken(
@@ -442,7 +450,7 @@ void main() {
       final client = GooglePlayClient(
         allowedTokenHosts: const {'oauth2.example'},
         sleep: (_) async {},
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
 
           if (request.method == 'POST' && path == '/token') {
@@ -605,7 +613,7 @@ void main() {
           }
 
           fail('unexpected HTTP ${request.method} ${request.uri}');
-        },
+        }),
       );
 
       final target = GooglePlayTarget(
@@ -695,7 +703,7 @@ void main() {
           var deletedEdit = false;
           var putAttempted = false;
           final client = GooglePlayClient(
-            transport: (request) async {
+            transport: contract.wrap((request) async {
               if (request.method == 'POST' &&
                   request.uri.path.endsWith('/edits')) {
                 return _jsonResponse(200, {'id': 'edit-bad-loc'});
@@ -717,7 +725,7 @@ void main() {
                 return ShipHttpResponse(statusCode: 204);
               }
               fail('unexpected ${request.method} ${request.uri}');
-            },
+            }),
           );
 
           await expectLater(
@@ -740,7 +748,7 @@ void main() {
         //    leaking Authorization header.
         String? googleCrossOriginAuth;
         final googleUploadClient = GooglePlayClient(
-          transport: (request) async {
+          transport: contract.wrap((request) async {
             if (request.method == 'POST' &&
                 request.uri.path.endsWith('/edits')) {
               return _jsonResponse(200, {'id': 'edit-g'});
@@ -770,7 +778,7 @@ void main() {
               return _jsonResponse(200, {'id': 'edit-g'});
             }
             fail('unexpected ${request.method} ${request.uri}');
-          },
+          }),
         );
         final googleRes = await googleUploadClient.upload(
           makeContext(),
@@ -788,7 +796,7 @@ void main() {
         String? optedInAuthHeader;
         final optedInClient = GooglePlayClient(
           allowedUploadHosts: const {'storage.foreign.example'},
-          transport: (request) async {
+          transport: contract.wrap((request) async {
             if (request.method == 'POST' &&
                 request.uri.path.endsWith('/edits')) {
               return _jsonResponse(200, {'id': 'edit-f'});
@@ -818,7 +826,7 @@ void main() {
               return _jsonResponse(200, {'id': 'edit-f'});
             }
             fail('unexpected ${request.method} ${request.uri}');
-          },
+          }),
         );
 
         final res = await optedInClient.upload(
@@ -849,7 +857,7 @@ void main() {
       final client = GooglePlayClient(
         now: () => clock,
         signerFactory: (_) => _FakeRs256Signer(),
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path == '/token') {
             tokenCount++;
@@ -907,7 +915,7 @@ void main() {
             return _jsonResponse(200, {'id': 'edit-refresh'});
           }
           fail('unexpected ${request.method} ${request.uri}');
-        },
+        }),
       );
 
       final res = await client.upload(
@@ -939,7 +947,7 @@ void main() {
       final failAfterUploadClient = GooglePlayClient(
         now: () => clock,
         signerFactory: (_) => _FakeRs256Signer(),
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path == '/token') {
             tokenCount++;
@@ -972,7 +980,7 @@ void main() {
             return ShipHttpResponse(statusCode: 204);
           }
           fail('unexpected ${request.method} ${request.uri}');
-        },
+        }),
       );
       await expectLater(
         failAfterUploadClient.upload(
@@ -1000,7 +1008,7 @@ void main() {
 
         // Case A: :commit?changesNotSentForReview=true failure keeps `true`.
         final commitErrClient = GooglePlayClient(
-          transport: (request) async {
+          transport: contract.wrap((request) async {
             final path = request.uri.path;
             if (request.method == 'POST' && path.endsWith('/edits')) {
               return _jsonResponse(200, {'id': 'edit-redact'});
@@ -1036,7 +1044,7 @@ void main() {
               return ShipHttpResponse(statusCode: 204);
             }
             fail('unexpected ${request.method} $path');
-          },
+          }),
         );
 
         await expectLater(
@@ -1067,7 +1075,7 @@ void main() {
         // Case B: sensitive query params (`upload_id`, `sig`) ARE redacted
         // while `resumable` is preserved.
         final uploadErrClient = GooglePlayClient(
-          transport: (request) async {
+          transport: contract.wrap((request) async {
             final path = request.uri.path;
             if (request.method == 'POST' && path.endsWith('/edits')) {
               return _jsonResponse(200, {'id': 'edit-up-err'});
@@ -1097,7 +1105,7 @@ void main() {
               return ShipHttpResponse(statusCode: 204);
             }
             fail('unexpected ${request.method} $path');
-          },
+          }),
         );
 
         await expectLater(
@@ -1139,7 +1147,7 @@ void main() {
       var onCommittedCalled = false;
 
       final client = GooglePlayClient(
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path.endsWith('/edits')) {
             steps.add('open');
@@ -1157,7 +1165,7 @@ void main() {
           if (request.method == 'PUT' && path == '/up/val') {
             steps.add('put');
             await _drainRequest(request);
-            return _jsonResponse(200, {'versionCode': '77'});
+            return _jsonResponse(200, {'versionCode': 77});
           }
           if (request.method == 'PUT' && path.contains('/tracks/')) {
             steps.add('track');
@@ -1172,7 +1180,7 @@ void main() {
             return ShipHttpResponse(statusCode: 204);
           }
           fail('unexpected ${request.method} $path');
-        },
+        }),
       );
 
       final result = await uploadToGooglePlay(
@@ -1202,10 +1210,10 @@ void main() {
       var httpCalls = 0;
 
       final client = GooglePlayClient(
-        transport: (_) async {
+        transport: contract.wrap((_) async {
           httpCalls++;
           return _jsonResponse(200, {});
-        },
+        }),
       );
 
       // Release notes > 500 chars.
@@ -1279,7 +1287,7 @@ void main() {
       // Case 1: Draft app rejecting completed status during track update.
       var deleteCalled = false;
       final draftErrorClient = GooglePlayClient(
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path.endsWith('/edits')) {
             return _jsonResponse(200, {'id': 'edit-draft'});
@@ -1315,7 +1323,7 @@ void main() {
             return ShipHttpResponse(statusCode: 204);
           }
           fail('unexpected ${request.method} $path');
-        },
+        }),
       );
 
       await expectLater(
@@ -1348,7 +1356,7 @@ void main() {
       // (original error still propagates).
       var dupDeleteAttempted = false;
       final dupClient = GooglePlayClient(
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path.endsWith('/edits')) {
             return _jsonResponse(200, {'id': 'edit-dup'});
@@ -1378,7 +1386,7 @@ void main() {
             });
           }
           fail('unexpected ${request.method} $path');
-        },
+        }),
       );
 
       await expectLater(
@@ -1402,13 +1410,15 @@ void main() {
 
       // Case 3: First manual upload required (404 on /edits).
       final firstUploadClient = GooglePlayClient(
-        transport: (request) async => _jsonResponse(404, {
-          'error': {
-            'code': 404,
-            'status': 'NOT_FOUND',
-            'message': 'Package not found: com.example.brandnew.',
-          },
-        }),
+        transport: contract.wrap(
+          (request) async => _jsonResponse(404, {
+            'error': {
+              'code': 404,
+              'status': 'NOT_FOUND',
+              'message': 'Package not found: com.example.brandnew.',
+            },
+          }),
+        ),
       );
       await expectLater(
         firstUploadClient.upload(
@@ -1444,7 +1454,7 @@ void main() {
       List<String> liveVersionCodes = const [],
     }) => GooglePlayClient(
       sleep: (_) async {},
-      transport: (request) async {
+      transport: contract.wrap((request) async {
         final path = request.uri.path;
         calls.add('${request.method} $path');
         if (request.method == 'POST' && path.endsWith('/edits')) {
@@ -1483,7 +1493,7 @@ void main() {
           return ShipHttpResponse(statusCode: 204);
         }
         fail('unexpected ${request.method} $path');
-      },
+      }),
     );
 
     test('sends :commit once, and answers 4 without deleting the edit when '
@@ -1560,6 +1570,45 @@ void main() {
       expect(refusedCalls.last, startsWith('DELETE'));
     });
 
+    test(
+      'tells which way to set changesNotSentForReview when Play refuses '
+      'the commit for it (messages as fastlane supply matches them)',
+      () async {
+        final aab = File(p.join(root.path, 'c.aab'));
+        _writeFakeAab(aab);
+        final cases = <String, String>{
+          'Please set the query parameter changesNotSentForReview to true':
+              'true',
+          'The query parameter changesNotSentForReview must not be set':
+              'false',
+        };
+        for (final MapEntry(key: message, value: setting) in cases.entries) {
+          final calls = <String>[];
+          final client = commitClient(
+            calls,
+            () async => _jsonResponse(400, {
+              'error': {'code': 400, 'message': message},
+            }),
+          );
+          await expectLater(
+            client.upload(makeContext(), target: target, bundlePath: aab.path),
+            throwsA(
+              isA<ShipHttpException>().having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('Hint:'),
+                  contains('changesNotSentForReview: $setting'),
+                ),
+              ),
+            ),
+          );
+          // A refusal is never repeated by the client.
+          expect(calls.where((c) => c.endsWith(':commit')), hasLength(1));
+        }
+      },
+    );
+
     test('refuses a releaseName over the Play limit before opening an edit, '
         'and streams the bundle with no total timeout', () async {
       final aab = File(p.join(root.path, 'c.aab'));
@@ -1591,7 +1640,7 @@ void main() {
 
       final timeouts = <String, Duration?>{};
       final recording = GooglePlayClient(
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           timeouts['${request.method} ${request.uri.path}'] = request.timeout;
           final path = request.uri.path;
           if (path.endsWith('/bundles')) {
@@ -1606,8 +1655,14 @@ void main() {
             await _drainRequest(request);
             return _jsonResponse(200, {'versionCode': 1});
           }
+          if (request.method == 'DELETE') {
+            return ShipHttpResponse(statusCode: 204);
+          }
+          if (path.contains('/tracks/')) {
+            return _jsonResponse(200, {});
+          }
           return _jsonResponse(200, {'id': 'e'});
-        },
+        }),
       );
       await recording.upload(
         makeContext(),
@@ -1623,7 +1678,7 @@ void main() {
       final client = GooglePlayClient(
         sleep: (_) async {},
         signerFactory: (_) => _FakeRs256Signer(),
-        transport: (request) async {
+        transport: contract.wrap((request) async {
           tokenCalls++;
           return tokenCalls == 1
               ? ShipHttpResponse(statusCode: 503)
@@ -1631,7 +1686,7 @@ void main() {
                   'access_token': 'ya29.t',
                   'expires_in': 3600,
                 });
-        },
+        }),
       );
       final token = await client.resolveAccessToken(
         makeContext(),
@@ -1645,7 +1700,7 @@ void main() {
   group('uploadToGooglePlay & googlePlayUpload verb', () {
     GooglePlayClient makeOkClient({required List<String> logSteps}) =>
         GooglePlayClient(
-          transport: (request) async {
+          transport: contract.wrap((request) async {
             final path = request.uri.path;
             if (request.method == 'POST' && path.endsWith('/edits')) {
               logSteps.add('open');
@@ -1678,7 +1733,7 @@ void main() {
               return ShipHttpResponse(statusCode: 204);
             }
             fail('unexpected ${request.method} $path');
-          },
+          }),
         );
 
     test(

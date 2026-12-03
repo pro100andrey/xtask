@@ -1551,6 +1551,16 @@ String? _diagnoseGooglePlayError({
 }) {
   final lower = (errorMessage ?? '').toLowerCase();
 
+  // Google Play's own wording for a commit it refuses over the parameter, as
+  // matched by fastlane supply (`supply/lib/supply/client.rb`).
+  if (lower.contains('changesnotsentforreview')) {
+    final mustBeUnset = lower.contains('must not be set');
+    return 'Google Play refuses this commit with `changesNotSentForReview` '
+        '${mustBeUnset ? 'set' : 'unset'}. Set `changesNotSentForReview: '
+        '${mustBeUnset ? 'false' : 'true'}` in the `GooglePlayTarget` and run '
+        'again; the release is not committed, so nothing is live yet.';
+  }
+
   if (lower.contains('only releases with status draft') ||
       (lower.contains('draft app') && lower.contains('draft'))) {
     return 'This app is still in draft state in Google Play Console. Use '
