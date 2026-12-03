@@ -1218,9 +1218,9 @@ void main() {
       }
     }
 
+    const apiHost = 'manage.devcenter.microsoft.com';
     const deleteCall =
-        'DELETE manage.devcenter.microsoft.com/v1.0/my/'
-        'applications/9APP/submissions/sub-100';
+        'DELETE $apiHost/v1.0/my/applications/9APP/submissions/sub-100';
 
     test('deletes its own submission when the blob upload fails', () async {
       final store = fakeStore(blobStatus: 403);
