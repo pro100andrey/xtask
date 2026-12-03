@@ -254,6 +254,64 @@ void main() {
     );
 
     test(
+      'declares graphicsCapture as uap6:Capability and the borderless and '
+      'programmatic variants as uap11:Capability, with their namespaces',
+      () {
+        // Source: learn.microsoft.com "App capability declarations" (the
+        // graphicsCapture row names uap6:Capability; the
+        // graphicsCaptureWithoutBorder and graphicsCaptureProgrammatic rows
+        // name uap11:Capability) and the uap6 / uap11 Capability element
+        // pages. None of them is a DeviceCapability.
+        const version = AppVersion(versionName: '1.0.0', buildNumber: 1);
+        const config = MsixConfig(
+          identityName: 'Acme.Cap',
+          publisher: 'CN=Acme',
+          displayName: 'Cap',
+          publisherDisplayName: 'Acme',
+          executable: 'cap.exe',
+          capabilities: [
+            'humanPresence',
+            'graphicsCapture',
+            'graphicsCaptureProgrammatic',
+            'graphicsCaptureWithoutBorder',
+            'runFullTrust',
+          ],
+        );
+        final xml = generateAppxManifestXml(config, version);
+        expect(
+          xml,
+          contains(
+            '    <uap6:Capability Name="graphicsCapture" />\n'
+            '    <uap11:Capability Name="graphicsCaptureProgrammatic" />\n'
+            '    <uap11:Capability Name="graphicsCaptureWithoutBorder" />\n'
+            '    <rescap:Capability Name="runFullTrust" />\n'
+            '    <DeviceCapability Name="humanPresence" />\n',
+          ),
+        );
+        expect(
+          xml,
+          contains(
+            'xmlns:uap6="http://schemas.microsoft.com/appx/manifest/uap/'
+            'windows10/6"',
+          ),
+        );
+        expect(
+          xml,
+          contains(
+            'xmlns:uap11="http://schemas.microsoft.com/appx/manifest/uap/'
+            'windows10/11"',
+          ),
+        );
+        expect(xml, contains('IgnorableNamespaces="uap rescap uap6 uap11"'));
+
+        // Without them the namespaces are not declared at all.
+        final plain = generateAppxManifestXml(baseStoreConfig, version);
+        expect(plain, isNot(contains('uap6')));
+        expect(plain, contains('IgnorableNamespaces="uap rescap"'));
+      },
+    );
+
+    test(
       'rejects illegal XML 1.0 control chars and unsafe executable/logoPath',
       () {
         const version = AppVersion(versionName: '1.0.0', buildNumber: 1);
@@ -1096,6 +1154,11 @@ void main() {
           r'C:\Inno\ISCC.exe',
           '/DMyAppVersion=1.2.3',
           '/O${p.join(root.path, 'dist')}',
+          // ISCC has no way to name the output except /F (overrides
+          // OutputBaseFilename); without it the file lands where the script
+          // says, not at InnoSetupConfig.outputPath. Source: jrsoftware.org
+          // ishelp "Compiler Command-Line Parameters".
+          '/FMyAppSetup',
           issScript.path,
         ]);
         expect(calls[3].argv.first, r'C:\Kits\signtool.exe');
@@ -1108,6 +1171,72 @@ void main() {
           '/v',
           outExe,
         ]);
+      },
+    );
+
+    test(
+      'Inno Setup derives /O and /F from outputPath so the file lands there, '
+      'and refuses an outputDir or extension that cannot produce it',
+      () async {
+        final issScript = File(p.join(root.path, 'installer.iss'))
+          ..writeAsStringSync('[Setup]\nAppName=MyApp\n');
+        final outExe = p.join(root.path, 'dist', 'Custom Name.exe');
+        final calls = <_CapturedCall>[];
+        final ctx = makeContext(
+          tools: {'ISCC.exe': r'C:\Inno\ISCC.exe'},
+          onCapture: (call) async {
+            calls.add(call);
+            File(outExe)
+              ..createSync(recursive: true)
+              ..writeAsBytesSync([0x4d, 0x5a]);
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+
+        await buildWindowsInstaller(
+          ctx,
+          installer: InnoSetupConfig(
+            scriptPath: issScript.path,
+            outputPath: outExe,
+          ),
+          host: winHost,
+          kitsRoot: kitsRoot,
+        );
+        expect(calls.single.argv, [
+          r'C:\Inno\ISCC.exe',
+          '/O${p.join(root.path, 'dist')}',
+          '/FCustom Name',
+          issScript.path,
+        ]);
+
+        for (final bad in [
+          InnoSetupConfig(
+            scriptPath: issScript.path,
+            outputPath: outExe,
+            outputDir: p.join(root.path, 'elsewhere'),
+          ),
+          InnoSetupConfig(
+            scriptPath: issScript.path,
+            outputPath: p.join(root.path, 'dist', 'Setup.msi'),
+          ),
+        ]) {
+          await expectLater(
+            buildWindowsInstaller(
+              ctx,
+              installer: bad,
+              host: winHost,
+              kitsRoot: kitsRoot,
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+          );
+        }
+        expect(calls, hasLength(1));
       },
     );
 

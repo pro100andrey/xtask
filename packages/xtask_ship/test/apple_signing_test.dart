@@ -403,8 +403,11 @@ void main() {
         'destination=export, and strictly escapes XML entities', () {
       final expectedMethods = {
         AppleExportMethod.appStoreConnect: 'app-store-connect',
-        AppleExportMethod.adHoc: 'ad-hoc',
-        AppleExportMethod.development: 'development',
+        // Xcode 15.4 renamed ad-hoc -> release-testing and development ->
+        // debugging; flutter_tools applies the same mapping for Xcode >= 15.4
+        // (build_ios.dart `_getVersionAppropriateExportMethod`).
+        AppleExportMethod.adHoc: 'release-testing',
+        AppleExportMethod.development: 'debugging',
         AppleExportMethod.enterprise: 'enterprise',
         AppleExportMethod.developerId: 'developer-id',
         AppleExportMethod.macApplication: 'mac-application',

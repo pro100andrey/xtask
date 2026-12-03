@@ -1337,7 +1337,6 @@ void main() {
               stdout: jsonEncode({
                 'id': 'bad-sub-999',
                 'status': 'Invalid',
-                'statusSummary': 'Archive contains critical validation errors',
                 'message': 'Processing complete',
               }),
               stderr: '',
@@ -1348,7 +1347,12 @@ void main() {
               argv[2] == 'log') {
             return (
               exitCode: 0,
+              // Shape per Apple "Customizing the notarization workflow":
+              // `notarytool log` prints archiveFilename, issues[] (message,
+              // path, severity), jobId, logFormatVersion, status,
+              // statusSummary, ticketContents, uploadDate.
               stdout: jsonEncode({
+                'archiveFilename': 'MyApp.dmg',
                 'issues': [
                   {
                     'severity': 'error',
@@ -1356,6 +1360,12 @@ void main() {
                     'message': 'The executable does not have hardened runtime.',
                   },
                 ],
+                'jobId': 'BAD-SUB-999',
+                'logFormatVersion': 1,
+                'status': 'Invalid',
+                'statusSummary': 'Archive contains critical validation errors',
+                'ticketContents': null,
+                'uploadDate': '2021-04-19T16:56:17Z',
               }),
               stderr: '',
             );

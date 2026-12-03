@@ -2424,6 +2424,13 @@ Future<void> _logNotaryDiagnostics(
     return;
   }
   final decoded = _tryDecodeJsonMap(logResult.stdout);
+  // `statusSummary` is a field of the notary log, not of the `submit` output
+  // (Apple "Customizing the notarization workflow").
+  if (decoded?['statusSummary'] case final String summary
+      when summary.trim().isNotEmpty) {
+    final text = redactSecrets(summary.trim(), secretsToRedact);
+    context.log('notarytool log for `$submissionId`: $text');
+  }
   final issues = decoded?['issues'];
   if (issues is List<Object?> && issues.isNotEmpty) {
     context.log('notarytool issues for `$submissionId`:');

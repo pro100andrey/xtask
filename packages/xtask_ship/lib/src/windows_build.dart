@@ -80,13 +80,27 @@ const _uapCapabilities = <String>{
   'voipCall',
 };
 
+// Capabilities whose element lives in a versioned uap namespace instead of
+// `uap:` or `DeviceCapability`. Source: learn.microsoft.com "App capability
+// declarations": graphicsCapture is defined in `uap6:Capability`;
+// graphicsCaptureWithoutBorder and graphicsCaptureProgrammatic in
+// `uap11:Capability`.
+const _versionedUapCapabilities = <String, String>{
+  'graphicsCapture': 'uap6',
+  'graphicsCaptureProgrammatic': 'uap11',
+  'graphicsCaptureWithoutBorder': 'uap11',
+};
+
+const _versionedUapNamespaces = <String, String>{
+  'uap6': 'http://schemas.microsoft.com/appx/manifest/uap/windows10/6',
+  'uap11': 'http://schemas.microsoft.com/appx/manifest/uap/windows10/11',
+};
+
 const _deviceCapabilities = <String>{
   'activity',
   'bluetooth',
   'gazeInput',
-  'graphicsCapture',
-  'graphicsCaptureProgrammatic',
-  'graphicsCaptureWithoutBorder',
+  'humanPresence',
   'humaninterfacedevice',
   'location',
   'lowLevel',
@@ -210,7 +224,8 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
   // tier 1: <uap:Capability>
   // tier 2: <rescap:Capability>
   // tier 3: <DeviceCapability>
-  final resolvedCapabilities = <({int tier, int index, String element})>[];
+  final resolvedCapabilities =
+      <({int tier, int index, String element, String? namespace})>[];
   final seenCapabilities = <String>{};
   for (var i = 0; i < config.capabilities.length; i++) {
     final cap = config.capabilities[i].trim();
@@ -223,6 +238,7 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
         tier: resolved.tier,
         index: i,
         element: resolved.element,
+        namespace: resolved.namespace,
       ));
     }
   }
@@ -231,6 +247,20 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
     return tierCmp != 0 ? tierCmp : a.index.compareTo(b.index);
   });
 
+  final extraNamespaces =
+      <String>{
+        for (final cap in resolvedCapabilities) ?cap.namespace,
+      }.toList()..sort(
+        (a, b) => int.parse(a.substring(3)).compareTo(
+          int.parse(b.substring(3)),
+        ),
+      );
+  final extraXmlns = [
+    for (final prefix in extraNamespaces)
+      ' xmlns:$prefix="${_versionedUapNamespaces[prefix]}"',
+  ].join();
+  final ignorable = ['uap', 'rescap', ...extraNamespaces].join(' ');
+
   final buf = StringBuffer()
     ..writeln('<?xml version="1.0" encoding="utf-8"?>')
     ..writeln(
@@ -238,7 +268,8 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
       ' xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"'
       ' xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"'
       ' xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"'
-      ' IgnorableNamespaces="uap rescap">',
+      '$extraXmlns'
+      ' IgnorableNamespaces="$ignorable">',
     )
     ..writeln(
       '  <Identity'
@@ -692,15 +723,37 @@ Future<File> buildWindowsInstaller(
         candidates: const ['ISCC.exe', 'iscc'],
         missingMessage: 'Inno Setup compiler (`ISCC.exe`) not found on PATH',
       );
-      final resolvedOutDir = outputDir == null
-          ? null
-          : _resolveFilePath(context.root, outputDir);
+      // ISCC names its output only through the script's OutputDir and
+      // OutputBaseFilename, and `/O` and `/F` override them. Pass both so the
+      // installer lands at `outputPath` (jrsoftware.org ishelp, "Compiler
+      // Command-Line Parameters"); Inno Setup always writes an `.exe`.
+      if (!resolvedOutputPath.toLowerCase().endsWith('.exe')) {
+        throw ShipException(
+          'Inno Setup always produces an `.exe`; InnoSetupConfig.outputPath '
+          'must end with `.exe`, got `${installer.outputPath}`',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      final outputDirectory = p.dirname(resolvedOutputPath);
+      if (outputDir != null &&
+          !p.equals(
+            _resolveFilePath(context.root, outputDir),
+            outputDirectory,
+          )) {
+        throw ShipException(
+          'InnoSetupConfig.outputDir `$outputDir` is not the directory of '
+          'outputPath `${installer.outputPath}`; ISCC would write the '
+          'installer elsewhere',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
       toolLabel = 'ISCC.exe';
       buildArgv = <String>[
         executable,
         for (final MapEntry(:key, :value) in defines.entries)
           '/D${_validateDefineKey(key)}=$value',
-        if (resolvedOutDir != null) '/O$resolvedOutDir',
+        '/O$outputDirectory',
+        '/F${p.basenameWithoutExtension(resolvedOutputPath)}',
         resolvedScript,
       ];
 
@@ -1321,7 +1374,9 @@ String _validateAndNormalizeMsixRelativePath(
   return segments.join(r'\');
 }
 
-({int tier, String element}) _resolveCapabilityXml(String raw) {
+({int tier, String element, String? namespace}) _resolveCapabilityXml(
+  String raw,
+) {
   if (raw.startsWith('rescap:')) {
     final name = raw.substring('rescap:'.length).trim();
     if (name.isEmpty) {
@@ -1332,7 +1387,11 @@ String _validateAndNormalizeMsixRelativePath(
       );
     }
     final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
-    return (tier: 2, element: '<rescap:Capability Name="$escaped" />');
+    return (
+      tier: 2,
+      element: '<rescap:Capability Name="$escaped" />',
+      namespace: null,
+    );
   }
   if (raw.startsWith('uap:')) {
     final name = raw.substring('uap:'.length).trim();
@@ -1343,7 +1402,11 @@ String _validateAndNormalizeMsixRelativePath(
       );
     }
     final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
-    return (tier: 1, element: '<uap:Capability Name="$escaped" />');
+    return (
+      tier: 1,
+      element: '<uap:Capability Name="$escaped" />',
+      namespace: null,
+    );
   }
   if (raw.startsWith('device:')) {
     final name = raw.substring('device:'.length).trim();
@@ -1355,19 +1418,42 @@ String _validateAndNormalizeMsixRelativePath(
       );
     }
     final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
-    return (tier: 3, element: '<DeviceCapability Name="$escaped" />');
+    return (
+      tier: 3,
+      element: '<DeviceCapability Name="$escaped" />',
+      namespace: null,
+    );
   }
   final escaped = escapeXmlStrict(raw, fieldName: 'MsixConfig.capabilities');
   if (_restrictedCapabilities.contains(raw)) {
-    return (tier: 2, element: '<rescap:Capability Name="$escaped" />');
+    return (
+      tier: 2,
+      element: '<rescap:Capability Name="$escaped" />',
+      namespace: null,
+    );
+  }
+  if (_versionedUapCapabilities[raw] case final prefix?) {
+    return (
+      tier: 1,
+      element: '<$prefix:Capability Name="$escaped" />',
+      namespace: prefix,
+    );
   }
   if (_uapCapabilities.contains(raw)) {
-    return (tier: 1, element: '<uap:Capability Name="$escaped" />');
+    return (
+      tier: 1,
+      element: '<uap:Capability Name="$escaped" />',
+      namespace: null,
+    );
   }
   if (_deviceCapabilities.contains(raw)) {
-    return (tier: 3, element: '<DeviceCapability Name="$escaped" />');
+    return (
+      tier: 3,
+      element: '<DeviceCapability Name="$escaped" />',
+      namespace: null,
+    );
   }
-  return (tier: 0, element: '<Capability Name="$escaped" />');
+  return (tier: 0, element: '<Capability Name="$escaped" />', namespace: null);
 }
 
 Map<String, String> _parseIdentityAttributes(

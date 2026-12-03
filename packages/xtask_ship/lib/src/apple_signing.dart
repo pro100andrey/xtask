@@ -790,7 +790,10 @@ String buildExportOptionsPlist({
     );
   }
 
-  final escapedMethod = escapeXmlStrict(method.plistValue, fieldName: 'method');
+  final escapedMethod = escapeXmlStrict(
+    _xcode154ExportMethod(method),
+    fieldName: 'method',
+  );
   final escapedStyle = escapeXmlStrict(trimmedStyle, fieldName: 'signingStyle');
   final escapedTeamId = escapeXmlStrict(trimmedTeamId, fieldName: 'teamId');
 
@@ -857,6 +860,19 @@ String buildExportOptionsPlist({
 
   return buf.toString();
 }
+
+/// `method` value for Xcode 15.4+, where `ad-hoc` is `release-testing` and
+/// `development` is `debugging` (the old names are deprecated aliases).
+///
+/// Source: `flutter_tools` `build_ios.dart`
+/// (`_getVersionAppropriateExportMethod`) applies this mapping for Xcode >=
+/// 15.4; Apple's distribution UI names the same options "Release Testing" and
+/// "Debugging".
+String _xcode154ExportMethod(AppleExportMethod method) => switch (method) {
+  AppleExportMethod.adHoc => 'release-testing',
+  AppleExportMethod.development => 'debugging',
+  _ => method.plistValue,
+};
 
 String _requireNonEmptyString(Map<String, Object?> map, String key) {
   final value = map[key];
