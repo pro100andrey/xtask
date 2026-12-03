@@ -901,9 +901,10 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       }
       final uploadUri = _normalizeAzureSasUri(parsedUploadUri);
 
-      // The Store rejects a package whose version is not above the published
-      // one only after the upload; the clone already lists those versions.
-      _requireNewerPackageVersion(
+      // The Store rejects a package whose version and architecture are
+      // already in the submission only after the upload; the clone already
+      // lists those versions.
+      _requireUnusedPackageVersion(
         created,
         ownVersion: _readPackageVersion(packageFile, ext),
       );
@@ -1727,10 +1728,13 @@ int _compareVersions(List<int> a, List<int> b) {
   return 0;
 }
 
-/// Refuses with [ExitCode.invalidFile] when [ownVersion] is not above every
-/// package version already in the cloned submission [created] for the same
-/// architecture. Skips the check when either side has no readable version.
-void _requireNewerPackageVersion(
+/// Refuses with [ExitCode.invalidFile] when the cloned submission [created]
+/// already holds a package with [ownVersion] and the same architecture: the
+/// Store identifies a package by name, version and architecture, which must be
+/// unique. A lower or higher version is fine; the Store accepts packages in any
+/// order (Package version numbering, "you can submit these packages in any
+/// order"). Skips the check when either side has no readable version.
+void _requireUnusedPackageVersion(
   Map<String, Object?> created, {
   required ({String version, String? architecture})? ownVersion,
 }) {
@@ -1756,12 +1760,12 @@ void _requireNewerPackageVersion(
     if (other == null || !comparable(arch is String ? arch : null)) {
       continue;
     }
-    if (_compareVersions(own, other) <= 0) {
+    if (_compareVersions(own, other) == 0) {
       throw ShipException(
-        'package version ${ownVersion.version} is not greater than version '
-        '$raw already in the Microsoft Store submission; raise the version '
-        '(the Store requires the 4th part to be 0, so bump major.minor.patch, '
-        'a new build number is not enough)',
+        'package version ${ownVersion.version} is already in the Microsoft '
+        'Store submission (version $raw, same architecture); raise the '
+        'version (the Store requires the 4th part to be 0, so bump '
+        'major.minor.patch, a new build number is not enough)',
         exitCode: ExitCode.invalidFile,
       );
     }

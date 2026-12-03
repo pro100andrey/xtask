@@ -1,0 +1,353 @@
+{
+  "_comment": [
+    "Hand-written excerpt of the Microsoft Store submission API, Entra ID token endpoint and Azure Blob REST operations that xtask_ship uses.",
+    "It is NOT machine generated: Microsoft publishes no machine-readable spec for the Store submission API.",
+    "Every entry carries `source` (documentation URL). Retrieval date below. Re-read the pages and update this file when the Store API changes.",
+    "Field types: string, boolean, number, any, string-number (a JSON string holding an integer), string@<enum>, resource:<name>, array<T>, map<T>.",
+    "Every field may also be JSON null (the API returns null for unset values).",
+    "Checked by test/contracts/msstore/msstore_contract.dart."
+  ],
+  "retrieved": "2026-12-03",
+  "sources": {
+    "overview": "https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services",
+    "manage": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions",
+    "get": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-an-app-submission",
+    "create": "https://learn.microsoft.com/en-us/windows/uwp/monetize/create-an-app-submission",
+    "update": "https://learn.microsoft.com/en-us/windows/uwp/monetize/update-an-app-submission",
+    "commit": "https://learn.microsoft.com/en-us/windows/uwp/monetize/commit-an-app-submission",
+    "delete": "https://learn.microsoft.com/en-us/windows/uwp/monetize/delete-an-app-submission",
+    "status": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-status-for-an-app-submission",
+    "app": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-app-data",
+    "token": "https://learn.microsoft.com/en-us/previous-versions/azure/active-directory/azuread-dev/v1-oauth2-client-creds-grant-flow",
+    "putBlob": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob",
+    "putBlock": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-block",
+    "putBlockList": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list",
+    "blobVersioning": "https://learn.microsoft.com/en-us/rest/api/storageservices/versioning-for-the-azure-storage-services",
+    "msstoreCli": "https://github.com/microsoft/msstore-cli (MSStore.CLI/Helpers/IStorePackagedAPIExtensions.cs, MSStore.API/Packaged/StorePackagedAPI.cs)"
+  },
+
+  "enums": {
+    "submissionStatus": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-status-for-an-app-submission (Response body, status)",
+      "values": ["None", "Canceled", "PendingCommit", "CommitStarted", "CommitFailed", "PendingPublication", "Publishing", "Published", "PublishFailed", "PreProcessing", "PreProcessingFailed", "Certification", "CertificationFailed", "Release", "ReleaseFailed"]
+    },
+    "fileStatus": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Application package resource, fileStatus)",
+      "values": ["None", "PendingUpload", "Uploaded", "PendingDelete"]
+    },
+    "publishMode": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (App submission resource, targetPublishMode)",
+      "values": ["Immediate", "Manual", "SpecificDate"]
+    },
+    "visibility": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (App submission resource, visibility)",
+      "values": ["Hidden", "Public", "Private", "NotSet"]
+    },
+    "hardwarePreference": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (App submission resource, hardwarePreferences)",
+      "values": ["Touch", "Keyboard", "Mouse", "Camera", "NfcHce", "Nfc", "BluetoothLE", "Telephony"]
+    },
+    "minimumDirectXVersion": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Application package resource)",
+      "values": ["None", "DirectX93", "DirectX100"]
+    },
+    "minimumSystemRam": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Application package resource)",
+      "values": ["None", "Memory2GB"]
+    },
+    "packageRolloutStatus": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Package rollout resource)",
+      "values": ["PackageRolloutNotStarted", "PackageRolloutInProgress", "PackageRolloutComplete", "PackageRolloutStopped"]
+    }
+  },
+
+  "resources": {
+    "tokenResponse": {
+      "source": "https://learn.microsoft.com/en-us/previous-versions/azure/active-directory/azuread-dev/v1-oauth2-client-creds-grant-flow (Service to service access token response; the sample shows expires_in as the string \"3599\")",
+      "fields": {
+        "token_type": "string",
+        "expires_in": "string-number",
+        "ext_expires_in": "string-number",
+        "expires_on": "string-number",
+        "not_before": "string-number",
+        "resource": "string",
+        "access_token": "string"
+      }
+    },
+    "application": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-app-data (Application resource)",
+      "fields": {
+        "id": "string",
+        "primaryName": "string",
+        "packageFamilyName": "string",
+        "packageIdentityName": "string",
+        "publisherName": "string",
+        "firstPublishedDate": "string",
+        "lastPublishedApplicationSubmission": "resource:submissionInfo",
+        "pendingApplicationSubmission": "resource:submissionInfo",
+        "hasAdvancedListingPermission": "boolean"
+      }
+    },
+    "submissionInfo": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-app-data (Submission resource)",
+      "fields": {"id": "string", "resourceLocation": "string"}
+    },
+    "submission": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (App submission resource)",
+      "fields": {
+        "id": "string",
+        "applicationCategory": "string",
+        "pricing": "resource:pricing",
+        "visibility": "string@visibility",
+        "targetPublishMode": "string@publishMode",
+        "targetPublishDate": "string",
+        "listings": "map<resource:listing>",
+        "hardwarePreferences": "array<string@hardwarePreference>",
+        "automaticBackupEnabled": "boolean",
+        "canInstallOnRemovableMedia": "boolean",
+        "isGameDvrEnabled": "boolean",
+        "gamingOptions": "array<any>",
+        "hasExternalInAppProducts": "boolean",
+        "meetAccessibilityGuidelines": "boolean",
+        "notesForCertification": "string",
+        "status": "string@submissionStatus",
+        "statusDetails": "resource:statusDetails",
+        "fileUploadUrl": "string",
+        "applicationPackages": "array<resource:applicationPackage>",
+        "packageDeliveryOptions": "resource:packageDeliveryOptions",
+        "enterpriseLicensing": "string",
+        "allowMicrosoftDecideAppAvailabilityToFutureDeviceFamilies": "boolean",
+        "allowTargetFutureDeviceFamilies": "map<boolean>",
+        "friendlyName": "string",
+        "trailers": "array<any>"
+      }
+    },
+    "submissionUpdateRequest": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/update-an-app-submission (Request body). The documented request lists every submission field except the response-only ones in `toleratedResponseOnly`; msstore-cli PUTs the whole DevCenterSubmission object it read, including those fields (StorePackagedAPI.UpdateSubmissionAsync), so the Store accepts them.",
+      "extends": "submission",
+      "toleratedResponseOnly": ["id", "status", "statusDetails", "fileUploadUrl", "friendlyName"]
+    },
+    "pricing": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Pricing resource)",
+      "fields": {
+        "trialPeriod": "string",
+        "marketSpecificPricings": "map<string>",
+        "sales": "array<any>",
+        "priceId": "string",
+        "isAdvancedPricingModel": "boolean"
+      }
+    },
+    "listing": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Listing resource)",
+      "fields": {"baseListing": "resource:baseListing", "platformOverrides": "map<any>"}
+    },
+    "baseListing": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Base listing resource)",
+      "fields": {
+        "copyrightAndTrademarkInfo": "string",
+        "keywords": "array<string>",
+        "licenseTerms": "string",
+        "privacyPolicy": "string",
+        "supportContact": "string",
+        "websiteUrl": "string",
+        "description": "string",
+        "features": "array<string>",
+        "releaseNotes": "string",
+        "images": "array<resource:image>",
+        "recommendedHardware": "array<string>",
+        "minimumHardware": "any",
+        "title": "string",
+        "shortDescription": "string",
+        "shortTitle": "string",
+        "sortTitle": "string",
+        "voiceTitle": "string",
+        "devStudio": "string"
+      }
+    },
+    "image": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Image resource)",
+      "fields": {
+        "fileName": "string",
+        "fileStatus": "string@fileStatus",
+        "id": "string",
+        "description": "string",
+        "imageType": "string"
+      }
+    },
+    "statusDetails": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Status details resource)",
+      "fields": {
+        "errors": "array<resource:statusDetail>",
+        "warnings": "array<resource:statusDetail>",
+        "certificationReports": "array<resource:certificationReport>"
+      }
+    },
+    "statusDetail": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Status detail resource)",
+      "fields": {"code": "string", "details": "string"}
+    },
+    "certificationReport": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Certification report resource)",
+      "fields": {"date": "string", "reportUrl": "string"}
+    },
+    "applicationPackage": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Application package resource). Update request: only fileName, fileStatus, minimumDirectXVersion and minimumSystemRam are required (update-an-app-submission, applicationPackages).",
+      "fields": {
+        "fileName": "string",
+        "fileStatus": "string@fileStatus",
+        "id": "string",
+        "version": "string",
+        "architecture": "string",
+        "languages": "array<string>",
+        "capabilities": "array<string>",
+        "minimumDirectXVersion": "string@minimumDirectXVersion",
+        "minimumSystemRam": "string@minimumSystemRam",
+        "targetDeviceFamilies": "array<string>"
+      },
+      "requiredInRequest": ["fileName", "fileStatus", "minimumDirectXVersion", "minimumSystemRam"]
+    },
+    "packageDeliveryOptions": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Package delivery options resource)",
+      "fields": {
+        "packageRollout": "resource:packageRollout",
+        "isMandatoryUpdate": "boolean",
+        "mandatoryUpdateEffectiveDate": "string"
+      }
+    },
+    "packageRollout": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions (Package rollout resource). packageRolloutStatus and fallbackSubmissionId are assigned by Partner Center and ignored in requests.",
+      "fields": {
+        "isPackageRollout": "boolean",
+        "packageRolloutPercentage": "number",
+        "packageRolloutStatus": "string@packageRolloutStatus",
+        "fallbackSubmissionId": "string"
+      }
+    },
+    "statusResponse": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-status-for-an-app-submission (Response body)",
+      "fields": {"status": "string@submissionStatus", "statusDetails": "resource:statusDetails"}
+    },
+    "commitResponse": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/commit-an-app-submission (Response body)",
+      "fields": {"status": "string@submissionStatus"}
+    }
+  },
+
+  "operations": {
+    "token": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services (Step 2) and the v1 client credentials page",
+      "method": "POST",
+      "host": "login.microsoftonline.com",
+      "path": "/{tenant}/oauth2/token",
+      "requiredHeaders": {"Content-Type": "application/x-www-form-urlencoded"},
+      "allowedHeaders": ["Accept"],
+      "form": {
+        "required": ["grant_type", "client_id", "client_secret", "resource"],
+        "values": {"grant_type": "client_credentials", "resource": "https://manage.devcenter.microsoft.com"}
+      },
+      "response": "tokenResponse",
+      "documentedStatus": [200]
+    },
+    "getApplication": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-app-data",
+      "method": "GET",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}",
+      "response": "application"
+    },
+    "createSubmission": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/create-an-app-submission (no request body)",
+      "method": "POST",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}/submissions",
+      "response": "submission",
+      "errorStatus": [400, 404, 409]
+    },
+    "updateSubmission": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/update-an-app-submission",
+      "method": "PUT",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}/submissions/{submissionId}",
+      "requestBody": "submissionUpdateRequest",
+      "response": "submission",
+      "errorStatus": [400, 409]
+    },
+    "commitSubmission": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/commit-an-app-submission (no request body)",
+      "method": "POST",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}/submissions/{submissionId}/commit",
+      "response": "commitResponse",
+      "errorStatus": [400, 404, 409]
+    },
+    "getSubmissionStatus": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/get-status-for-an-app-submission",
+      "method": "GET",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}/submissions/{submissionId}/status",
+      "response": "statusResponse",
+      "errorStatus": [404, 409]
+    },
+    "deleteSubmission": {
+      "source": "https://learn.microsoft.com/en-us/windows/uwp/monetize/delete-an-app-submission (empty response body)",
+      "method": "DELETE",
+      "host": "manage.devcenter.microsoft.com",
+      "path": "/v1.0/my/applications/{applicationId}/submissions/{submissionId}",
+      "response": null,
+      "errorStatus": [400, 404, 409]
+    },
+    "putBlob": {
+      "source": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob",
+      "method": "PUT",
+      "blob": true,
+      "query": {"forbidden": ["comp"]},
+      "requiredHeaders": {"x-ms-blob-type": "BlockBlob"},
+      "allowedHeaders": ["Content-Type", "Content-Length", "x-ms-version"],
+      "requiresContentLength": true,
+      "documentedStatus": [201]
+    },
+    "putBlock": {
+      "source": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-block",
+      "method": "PUT",
+      "blob": true,
+      "query": {"comp": "block", "required": ["blockid"]},
+      "allowedHeaders": ["Content-Type", "Content-Length", "x-ms-version"],
+      "forbiddenHeaders": ["x-ms-blob-type"],
+      "requiresContentLength": true,
+      "blockId": {"base64": true, "maxDecodedBytes": 64, "sameLengthPerBlob": true},
+      "maxBlockBytes": 4194304,
+      "maxBlockBytesNote": "4,000 MiB for service version 2019-12-12 and later, but only 4 MiB for versions before 2016-05-31; the SAS in the Store docs has sv=2014-02-14, so 4 MiB is the safe limit.",
+      "documentedStatus": [201]
+    },
+    "putBlockList": {
+      "source": "https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list",
+      "method": "PUT",
+      "blob": true,
+      "query": {"comp": "blocklist"},
+      "allowedHeaders": ["Content-Type", "Content-Length", "x-ms-version", "x-ms-blob-content-type"],
+      "forbiddenHeaders": ["x-ms-blob-type"],
+      "requiresContentLength": true,
+      "xmlRoot": "BlockList",
+      "xmlElements": ["Committed", "Uncommitted", "Latest"],
+      "maxBlocks": 50000,
+      "documentedStatus": [201]
+    }
+  },
+
+  "blob": {
+    "source": "https://learn.microsoft.com/en-us/rest/api/storageservices/versioning-for-the-azure-storage-services (Authorize requests by using a shared access signature)",
+    "note": "A request authorised by a SAS does not need x-ms-version (the SAS sv parameter selects the version) and must not carry the Partner Center Authorization header.",
+    "requiredQuery": ["sig"],
+    "forbiddenHeaders": ["Authorization"],
+    "putBlobMaxBytesNote": "Put Blob single write: 5,000 MiB for 2019-12-12 and later, 256 MiB for 2016-05-31..2019-07-07, 64 MiB before 2016-05-31 (put-block page, Remarks table).",
+    "putBlobMaxBytes": 67108864
+  },
+
+  "store": {
+    "requiredHeaders": ["Authorization"],
+    "authorizationPattern": "^Bearer \\S+$",
+    "noQuery": true,
+    "genericErrorStatus": [401, 403, 408, 429, 500, 502, 503, 504],
+    "successStatusNote": "The Store pages document error codes only, not the success code; any 2xx is accepted."
+  }
+}

@@ -14,6 +14,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'contracts/msstore/msstore_contract.dart';
+
 Future<Uint8List> _readRequestBody(ShipHttpRequest request) async {
   if (request.bodyBytes case final bytes?) {
     return bytes;
@@ -37,9 +39,34 @@ ShipHttpResponse _jsonResponse(
   bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
 );
 
+/// An `applicationPackages` item as the Store returns it for an uploaded
+/// package: every field of the Application package resource, not a subset.
+Map<String, Object?> _storePackage({
+  required String fileName,
+  String id = 'pkg-1',
+  String version = '1.0.0.0',
+  String architecture = 'X64',
+}) => {
+  'fileName': fileName,
+  'fileStatus': 'Uploaded',
+  'id': id,
+  'version': version,
+  'architecture': architecture,
+  'languages': ['en-US'],
+  'capabilities': <String>[],
+  'minimumDirectXVersion': 'None',
+  'minimumSystemRam': 'None',
+  'targetDeviceFamilies': ['Windows.Desktop min version 10.0.17763.0'],
+};
+
 void main() {
   late Directory root;
   late List<String> logs;
+
+  // Every request the code sends and every response a fake returns is checked
+  // against the Store/Entra/Blob contract excerpt (see msstore_contract.dart).
+  final contract = MsStoreContract.load();
+  ShipHttpTransport checked(ShipHttpTransport inner) => contract.wrap(inner);
 
   const testAuth = MicrosoftStoreAuth(
     tenantId: InlineSecret('tenant-1234'),
@@ -50,9 +77,22 @@ void main() {
   setUp(() {
     root = Directory.systemTemp.createTempSync('xtask_ship_msstore_root_');
     logs = <String>[];
+    contract.reset();
+  });
+
+  tearDownAll(() {
+    // The fakes must cover every operation of the contract, or the fixture
+    // describes calls nothing checks.
+    expect(
+      contract.operationIds.toSet().difference(contract.seenOperations),
+      isEmpty,
+      reason: 'operations in the contract that no test exercised',
+    );
   });
 
   tearDown(() {
+    // A violation thrown inside production code may have been caught there.
+    expect(contract.violations, isEmpty);
     if (root.existsSync()) {
       root.deleteSync(recursive: true);
     }
@@ -122,7 +162,7 @@ void main() {
           now: () => now,
           sleep: (_) async {},
           host: ShipHost.fake(isLinux: true),
-          transport: (request) async {
+          transport: checked((request) async {
             if (request.uri.host == 'login.microsoftonline.com') {
               tokenCalls++;
               expect(request.method, 'POST');
@@ -134,11 +174,11 @@ void main() {
               capturedForm = utf8.decode(await _readRequestBody(request));
               return _jsonResponse(200, {
                 'access_token': 'token-v$tokenCalls-secret',
-                'expires_in': 3600,
+                'expires_in': '3600',
               });
             }
             return _jsonResponse(200, {'id': 'app-1'});
-          },
+          }),
         );
 
         final ctx = makeContext(env: const {'GITHUB_ACTIONS': 'true'});
@@ -181,10 +221,12 @@ void main() {
         final client = MicrosoftStoreClient(
           auth: testAuth,
           sleep: (_) async {},
-          transport: (_) async => ShipHttpResponse(
-            statusCode: 403,
-            bodyBytes: Uint8List.fromList(
-              utf8.encode('Signature SUPERSECRETSIG123 invalid'),
+          transport: checked(
+            (_) async => ShipHttpResponse(
+              statusCode: 403,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode('Signature SUPERSECRETSIG123 invalid'),
+              ),
             ),
           ),
         );
@@ -236,11 +278,11 @@ void main() {
         final client = MicrosoftStoreClient(
           auth: testAuth,
           sleep: (_) async {},
-          transport: (req) async {
+          transport: checked((req) async {
             observedUri = req.uri;
             await _readRequestBody(req);
             return ShipHttpResponse(statusCode: 201);
-          },
+          }),
         );
         final ctx = makeContext();
 
@@ -281,7 +323,7 @@ void main() {
           sleep: (_) async {},
           chunkThresholdBytes: 1000,
           chunkSizeBytes: 1000,
-          transport: (req) async {
+          transport: checked((req) async {
             requestUris.add(req.uri.toString());
             expect(req.method, 'PUT');
             expect(
@@ -308,7 +350,7 @@ void main() {
               return ShipHttpResponse(statusCode: 201);
             }
             fail('unexpected Azure Blob request: ${req.uri}');
-          },
+          }),
         );
 
         await client.uploadPackageBlob(
@@ -354,11 +396,11 @@ void main() {
         final client = MicrosoftStoreClient(
           auth: testAuth,
           sleep: (_) async {},
-          transport: (req) async {
+          transport: checked((req) async {
             if (req.uri.host == 'login.microsoftonline.com') {
               return _jsonResponse(200, {
                 'access_token': 'tok-1234',
-                'expires_in': 3600,
+                'expires_in': '3600',
               });
             }
             if (req.method == 'POST' && req.uri.path.endsWith('/submissions')) {
@@ -372,7 +414,7 @@ void main() {
               return ShipHttpResponse(statusCode: 500);
             }
             fail('unexpected ${req.method} ${req.uri}');
-          },
+          }),
         );
 
         final ctx = makeContext();
@@ -415,7 +457,7 @@ void main() {
           if (req.uri.host == 'login.microsoftonline.com') {
             return _jsonResponse(200, {
               'access_token': 'partner-center-bearer-999',
-              'expires_in': 3600,
+              'expires_in': '3600',
             });
           }
 
@@ -454,11 +496,11 @@ void main() {
                   '?sig=SAS+KEY==',
               'packageDeliveryOptions': {'isMandatoryUpdate': false},
               'applicationPackages': [
-                {
-                  'id': 'old-pkg-1',
-                  'fileName': 'MyApp_1.3.0.0_x64.msix',
-                  'fileStatus': 'Uploaded',
-                },
+                _storePackage(
+                  id: 'old-pkg-1',
+                  fileName: 'MyApp_1.3.0.0_x64.msix',
+                  version: '1.3.0.0',
+                ),
               ],
               'listings': {
                 'en-us': {
@@ -518,7 +560,7 @@ void main() {
             waits: const [Duration.zero, Duration.zero, Duration.zero],
           ),
           packagePath: msix.path,
-          transport: transport,
+          transport: checked(transport),
           sleep: (_) async {},
         );
 
@@ -624,7 +666,7 @@ void main() {
           if (req.uri.host == 'login.microsoftonline.com') {
             return _jsonResponse(200, {
               'access_token': 'tok-1234',
-              'expires_in': 3600,
+              'expires_in': '3600',
             });
           }
           if (req.uri.host == 'blob.core.windows.net') {
@@ -670,7 +712,7 @@ void main() {
             waits: [Duration.zero],
           ),
           packagePath: msix.path,
-          transport: makeTransport(finalStatus: 'PendingPublication'),
+          transport: checked(makeTransport(finalStatus: 'PendingPublication')),
           sleep: (_) async {},
         );
         expect(capturedPut!['targetPublishMode'], 'Manual');
@@ -690,7 +732,7 @@ void main() {
             waits: [Duration.zero],
           ),
           packagePath: msix.path,
-          transport: makeTransport(finalStatus: 'PendingPublication'),
+          transport: checked(makeTransport(finalStatus: 'PendingPublication')),
           sleep: (_) async {},
         );
         expect(
@@ -710,13 +752,15 @@ void main() {
               releaseNotes: InlineReleaseNotes({'fr-FR': 'Notes'}),
             ),
             packagePath: msix.path,
-            transport: makeTransport(
-              finalStatus: 'Published',
-              listings: {
-                'en-us': {
-                  'baseListing': {'title': 'App'},
+            transport: checked(
+              makeTransport(
+                finalStatus: 'Published',
+                listings: {
+                  'en-us': {
+                    'baseListing': {'title': 'App'},
+                  },
                 },
-              },
+              ),
             ),
             sleep: (_) async {},
           ),
@@ -743,7 +787,7 @@ void main() {
           if (req.uri.host == 'login.microsoftonline.com') {
             return _jsonResponse(200, {
               'access_token': 'tok',
-              'expires_in': 3600,
+              'expires_in': '3600',
             });
           }
           if (req.uri.host == 'blob.core.windows.net') {
@@ -791,7 +835,7 @@ void main() {
               auth: testAuth,
             ),
             packagePath: msix.path,
-            transport: transport,
+            transport: checked(transport),
           ),
           throwsA(
             isA<ShipException>()
@@ -811,7 +855,7 @@ void main() {
             deletePendingSubmission: true,
           ),
           packagePath: msix.path,
-          transport: transport,
+          transport: checked(transport),
         );
         expect(deletedId, 'pending-99');
         expect(res.submissionId, 'sub-100');
@@ -833,10 +877,10 @@ void main() {
             }),
           ),
           packagePath: msix.path,
-          transport: (_) async {
+          transport: checked((_) async {
             httpCalls++;
             return _jsonResponse(200, {});
-          },
+          }),
         );
 
         final ctx = makeContext();
@@ -858,7 +902,7 @@ void main() {
           if (req.uri.host == 'login.microsoftonline.com') {
             return _jsonResponse(200, {
               'access_token': 'tok',
-              'expires_in': 3600,
+              'expires_in': '3600',
             });
           }
           if (req.uri.host == 'blob.core.windows.net') {
@@ -895,14 +939,16 @@ void main() {
             waits: [Duration.zero],
           ),
           packagePath: msix.path,
-          transport: makeTransport({
-            'status': 'PublishFailed',
-            'statusDetails': {
-              'errors': [
-                {'code': 'InvalidPackage', 'details': 'Cert check failed'},
-              ],
-            },
-          }),
+          transport: checked(
+            makeTransport({
+              'status': 'PublishFailed',
+              'statusDetails': {
+                'errors': [
+                  {'code': 'InvalidPackage', 'details': 'Cert check failed'},
+                ],
+              },
+            }),
+          ),
           sleep: (_) async {},
         );
         expect(await failVerb(makeContext()), ExitCode.continuationFailed);
@@ -916,7 +962,7 @@ void main() {
             waits: [Duration.zero, Duration.zero],
           ),
           packagePath: msix.path,
-          transport: makeTransport({'status': 'Certification'}),
+          transport: checked(makeTransport({'status': 'Certification'})),
           sleep: (_) async {},
         );
         expect(await timeoutVerb(makeContext()), ExitCode.continuationFailed);
@@ -936,7 +982,7 @@ void main() {
             waits: [Duration.zero, Duration(seconds: 10)],
           ),
           packagePath: msix.path,
-          transport: (req) async {
+          transport: checked((req) async {
             final res = await makeTransport({'status': 'PreProcessing'})(req);
             if (req.uri.path.endsWith('/status')) {
               interrupted = true;
@@ -945,7 +991,7 @@ void main() {
               }
             }
             return res;
-          },
+          }),
           sleep: (_) async {},
         );
         expect(await interruptVerb(interruptCtx), ExitCode.continuationFailed);
@@ -959,9 +1005,11 @@ void main() {
             waits: [Duration.zero],
           ),
           packagePath: msix.path,
-          transport: makeTransport({
-            'message': 'server error',
-          }, statusCode: 400),
+          transport: checked(
+            makeTransport({
+              'message': 'submission not found',
+            }, statusCode: 404),
+          ),
           sleep: (_) async {},
         );
         expect(await httpErrVerb(makeContext()), ExitCode.continuationFailed);
@@ -1210,7 +1258,7 @@ void main() {
             waits: const [Duration.zero, Duration.zero],
           ),
           packagePath: msix.path,
-          transport: transport,
+          transport: checked(transport),
           sleep: (_) async {},
         );
       } on ShipException catch (error) {
@@ -1294,11 +1342,14 @@ void main() {
       );
     });
 
-    test('refuses a version not above the cloned packages before upload, '
+    test('refuses a version already in the cloned packages before upload, '
         'exit 2', () async {
       final store = fakeStore(
         packages: [
-          {'version': '1.2.3.0', 'architecture': 'X64', 'fileName': 'a.msix'},
+          _storePackage(
+            fileName: 'a.msix',
+            version: '1.2.3.0',
+          ),
         ],
       );
       final result = await upload(
@@ -1315,11 +1366,33 @@ void main() {
       expect(store.calls, contains(deleteCall));
     });
 
+    test('accepts a version below the cloned package: the Store takes '
+        'packages in any order (package-version-numbering)', () async {
+      final store = fakeStore(
+        packages: [
+          _storePackage(fileName: 'a.msix', version: '1.2.3.0'),
+        ],
+      );
+      final result = await upload(
+        writeVersionedMsix('1.2.2.0'),
+        store.transport,
+      );
+      expect(result, isA<MicrosoftStoreUploadResult>());
+    });
+
     test('accepts a higher version and ignores other architectures', () async {
       final store = fakeStore(
         packages: [
-          {'version': '1.2.3.0', 'architecture': 'Arm64'},
-          {'version': '1.2.2.0', 'architecture': 'X64'},
+          _storePackage(
+            fileName: 'a_arm64.msix',
+            version: '1.2.3.0',
+            architecture: 'Arm64',
+          ),
+          _storePackage(
+            id: 'pkg-2',
+            fileName: 'a_x64.msix',
+            version: '1.2.2.0',
+          ),
         ],
       );
       final result = await upload(
