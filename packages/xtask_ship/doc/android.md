@@ -119,14 +119,21 @@ const playTarget = GooglePlayTarget(
 - **`validateOnly: true`** has Google Play check the whole release and
   discards it.
 - **`changesNotSentForReview: true`** is for an app whose changes Play
-  Console sends for review by hand.
+  Console sends for review by hand. When Google Play refuses a commit over
+  this setting, the error says which way to set it.
+- **`cancelChangesInReview`** decides what happens to changes of the app that
+  are already in review — a store listing update, say. By default the commit
+  does what Google Play does by default: takes them out of review and sends
+  them again with this release. `cancelChangesInReview: false` makes the
+  commit fail instead and leaves them alone.
 
 Everything that can be checked locally — the options, the bundle, the notes —
 is checked before Google Play is called, and refuses with `2`.
 
 The upload happens in a Play "edit": the bundle, the symbols and the track
 change are collected in it, and nothing is public until the edit is
-committed. A failure before the commit deletes the edit, and the run answers
+committed. The track is set to this one release, as fastlane `supply` does;
+there is no option yet to keep other version codes in it. A failure before the commit deletes the edit, and the run answers
 `1`; running it again is safe.
 
 The commit is sent once. If its answer is lost, the verb reads the track to

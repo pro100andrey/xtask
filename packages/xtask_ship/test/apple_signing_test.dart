@@ -415,6 +415,8 @@ void main() {
 
       for (final MapEntry(key: method, value: expected)
           in expectedMethods.entries) {
+        // One name per method: the enum is what the plist writes.
+        expect(method.plistValue, expected);
         final plist = buildExportOptionsPlist(
           method: method,
           teamId: 'TEAM&1<2>"3\'',

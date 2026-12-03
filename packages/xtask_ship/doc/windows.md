@@ -65,6 +65,10 @@ compiles the installer — an Inno Setup script (`InnoSetupConfig`, with
 `ISCC.exe`) or WiX sources (`WixInstallerConfig`, with `wix build`) — then
 signs the installer and checks its signature.
 
+Inno Setup always writes an `.exe`, named by the script unless told
+otherwise; the verb tells it, so the installer lands at `outputPath`, which
+has to end in `.exe`.
+
 ## Microsoft Store
 
 ### Before the first run
@@ -95,7 +99,9 @@ Submits an `.msix` (or `.msixbundle`, `.appx`, `.appxbundle`,
    one somebody is editing in Partner Center. `deletePendingSubmission: true`
    deletes it instead.
 2. Creates a submission from the last published one, and refuses with `2`
-   when the package's version is not higher than a version already in it.
+   when it already holds a package of the same version and architecture. A
+   lower version is allowed: the Store offers each device the highest
+   version that fits it, whatever order they were submitted in.
 3. Uploads the package, replacing the previous submission's packages
    (`deleteOldPackages: false` keeps them, for a listing with one package per
    architecture), sets the release notes in the listing's languages, and the
@@ -104,11 +110,13 @@ Submits an `.msix` (or `.msixbundle`, `.appx`, `.appxbundle`,
 4. Commits the submission.
 
 If anything fails before the commit, the verb deletes the submission it
-created, and the run answers `1`; running it again is safe. Once the Store
-has accepted the commit, the submission is with Microsoft: with
-`waitForCertification: true` the verb waits for it to be certified, and a
-failure from then on answers `4`. A commit the Store refuses outright answers
-`1`.
+created, and the run answers `1`; running it again is safe.
+
+The commit call answers before the Store has taken the commit, so the verb
+waits until it has. A commit the Store refuses (`CommitFailed`) is deleted
+too and answers `1`. Once the commit is taken, the submission is with
+Microsoft: with `waitForCertification: true` the verb goes on waiting until
+it is certified, and a failure from then on answers `4`.
 
 ### `microsoftStoreCliUpload`
 
@@ -132,8 +140,10 @@ CLI, from any machine, and is not limited to Windows: a `.dmg`, an
 ),
 ```
 
-It writes a `SHA256SUMS.txt` of the assets and attaches it too. When the
-release exists, the assets are added to it, replacing ones of the same name
+It writes a `SHA256SUMS.txt` of the assets and attaches it too. `gh` reads
+`#` in an asset name as the start of a label and `*`, `?` and `[` as a
+pattern, so names with those characters refuse with `2`. When the release
+exists, the assets are added to it, replacing ones of the same name
 (with `clobber: false`, `gh` fails instead); when it does not, it is created, at
 `target` if the tag does not exist yet. On CI, `gh` needs a token with write
 access to the repository in `GH_TOKEN`.

@@ -80,16 +80,6 @@ void main() {
     contract.reset();
   });
 
-  tearDownAll(() {
-    // The fakes must cover every operation of the contract, or the fixture
-    // describes calls nothing checks.
-    expect(
-      contract.operationIds.toSet().difference(contract.seenOperations),
-      isEmpty,
-      reason: 'operations in the contract that no test exercised',
-    );
-  });
-
   tearDown(() {
     // A violation thrown inside production code may have been caught there.
     expect(contract.violations, isEmpty);
@@ -821,6 +811,9 @@ void main() {
           if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
             return _jsonResponse(202, {});
           }
+          if (req.method == 'GET' && req.uri.path.endsWith('/status')) {
+            return _jsonResponse(200, {'status': 'PreProcessing'});
+          }
           fail('unexpected ${req.method} ${req.uri}');
         }
 
@@ -1231,10 +1224,13 @@ void main() {
           return commit?.call() ?? _jsonResponse(202, {});
         }
         if (path.endsWith('/status')) {
-          final status =
-              statuses[statusIndex < statuses.length
-                  ? statusIndex++
-                  : statuses.length - 1];
+          // Past the list, the Store has taken the commit and is checking
+          // the package.
+          final status = statuses.isEmpty
+              ? 'PreProcessing'
+              : statuses[statusIndex < statuses.length
+                    ? statusIndex++
+                    : statuses.length - 1];
           return _jsonResponse(200, {'status': status});
         }
         fail('unexpected ${req.method} ${req.uri}');
@@ -1310,11 +1306,49 @@ void main() {
     test('commit 5xx with status CommitStarted counts as committed', () async {
       final store = fakeStore(
         commit: () => _jsonResponse(504, {}),
-        statuses: const ['CommitStarted'],
+        statuses: const ['CommitStarted', 'PreProcessing'],
       );
       final result = await upload(writeSampleMsix('app.msix'), store.transport);
       expect(result, isA<MicrosoftStoreUploadResult>());
       expect(store.calls, isNot(contains(deleteCall)));
+    });
+
+    test('without waiting for certification, still waits until the Store '
+        'has taken the commit, and deletes a commit it refused', () async {
+      // The commit call answers with CommitStarted; CommitFailed can follow
+      // (submission status docs, msstore-cli polls out of CommitStarted).
+      final refused = fakeStore(
+        statuses: const ['CommitStarted', 'CommitFailed'],
+      );
+      final refusedResult = await upload(
+        writeSampleMsix('app.msix'),
+        refused.transport,
+      );
+      expect((refusedResult! as ShipException).exitCode, ExitCode.taskFailed);
+      expect(refused.calls, contains(deleteCall));
+
+      final taken = fakeStore(
+        statuses: const ['CommitStarted', 'PreProcessing'],
+      );
+      final takenResult = await upload(
+        writeSampleMsix('app.msix'),
+        taken.transport,
+      );
+      expect(
+        (takenResult! as MicrosoftStoreUploadResult).finalStatus?.status,
+        'PreProcessing',
+      );
+      expect(taken.calls, isNot(contains(deleteCall)));
+
+      final stuck = fakeStore(statuses: const ['CommitStarted']);
+      final stuckResult = await upload(
+        writeSampleMsix('app.msix'),
+        stuck.transport,
+      );
+      final stuckError = stuckResult! as ShipException;
+      expect(stuckError.exitCode, ExitCode.continuationFailed);
+      expect(stuckError.message, contains('did not finish taking the commit'));
+      expect(stuck.calls, isNot(contains(deleteCall)));
     });
 
     for (final failed in ['CommitFailed', 'PreProcessingFailed']) {
@@ -1425,6 +1459,17 @@ void main() {
         expect(tokenCalls, 2);
         expect(createCalls, 1);
       },
+    );
+  });
+
+  // Last in the file, so it sees every test above; a run narrowed with
+  // `--name` skips it rather than failing on the tests it left out.
+  test('the tests above exercise every operation of the contract', () {
+    // Otherwise the fixture describes calls nothing checks.
+    expect(
+      contract.operationIds.toSet().difference(contract.seenOperations),
+      isEmpty,
+      reason: 'operations in the contract that no test exercised',
     );
   });
 }

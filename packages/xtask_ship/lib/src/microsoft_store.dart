@@ -89,6 +89,11 @@ final class MicrosoftStoreSubmissionStatus {
   /// Whether the commit has not been accepted yet (`PendingCommit`).
   bool get isPendingCommit => status == 'PendingCommit';
 
+  /// Whether the Store is still taking the commit (`PendingCommit`,
+  /// `CommitStarted`); `CommitFailed` can only follow from here.
+  bool get isCommitInProgress =>
+      status == 'PendingCommit' || status == 'CommitStarted';
+
   /// Whether the submission reached a terminal failure state.
   bool get isFailed =>
       status == 'PublishFailed' ||
@@ -126,7 +131,9 @@ final class MicrosoftStoreUploadResult {
   /// Whether `POST /submissions/{id}/commit` completed.
   final bool committed;
 
-  /// Final polled status when `waitForCertification` was `true`.
+  /// The last status read after the commit: the certification outcome when
+  /// `waitForCertification` was `true`, otherwise the first status after the
+  /// Store finished taking the commit.
   final MicrosoftStoreSubmissionStatus? finalStatus;
 }
 
@@ -1027,14 +1034,11 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       '✓ committed Microsoft Store submission `$submissionId` for `$safeAppId`',
     );
 
-    if (!target.waitForCertification) {
-      return MicrosoftStoreUploadResult(
-        applicationId: safeAppId,
-        submissionId: submissionId,
-        packageFileName: packageFileName,
-        committed: true,
-      );
-    }
+    // The commit call answers before the Store has taken the commit:
+    // `CommitFailed` comes later, from `CommitStarted` (submission status
+    // docs; msstore-cli polls out of `CommitStarted` the same way). Without
+    // waiting for certification, the poll ends once the commit is taken.
+    final commitOnly = !target.waitForCertification;
 
     // The commit was accepted, so a failure from here on is exit 4, except
     // a commit the Store refuses afterwards.
@@ -1070,6 +1074,9 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
                 ? status.status
                 : '${status.status}: ${status.errors.join('; ')}';
             return PollResult.failed(message: details);
+          }
+          if (commitOnly && !status.isCommitInProgress) {
+            return PollResult.succeeded(status, message: status.status);
           }
           return PollResult.pending(message: 'status: ${status.status}');
         },
@@ -1113,9 +1120,12 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       );
     }
     if (pollResult.timedOut) {
+      final unfinished = commitOnly
+          ? 'the Store did not finish taking the commit'
+          : 'certification did not finish';
       throw ShipException(
         'Microsoft Store submission `$submissionId` was committed, but '
-        'certification did not finish within the polling budget '
+        '$unfinished within the polling budget '
         '(${pollResult.message ?? 'pending'})',
         exitCode: ExitCode.continuationFailed,
       );

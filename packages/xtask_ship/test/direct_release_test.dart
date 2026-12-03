@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/direct_release.dart';
+import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/windows_config.dart';
@@ -603,6 +604,45 @@ void main() {
         }
       },
     );
+
+    test('treats a backslash as a glob character only on a host that is '
+        'not Windows', () async {
+      // Go's hasMeta counts `\\` as a pattern character everywhere but
+      // Windows, where it is the path separator; the host passed in decides.
+      final calls = <_CapturedCall>[];
+      final ctx = makeContext(
+        tools: {'gh': '/usr/bin/gh'},
+        onCapture: (call) async {
+          calls.add(call);
+          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+        },
+      );
+      final asset = File(p.join(root.path, r'app\1.zip'))
+        ..writeAsStringSync('x');
+      final config = DirectReleaseConfig(
+        tag: 'v1.0.0',
+        assets: [asset.path],
+        generateChecksums: false,
+      );
+      expect(
+        await shipDirectRelease(
+          ctx,
+          config,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(calls, isEmpty);
+      expect(
+        await shipDirectRelease(
+          ctx,
+          config,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        ExitCode.success,
+      );
+      expect(calls, isNotEmpty);
+    });
 
     test(
       'refuses asset paths that `gh release upload` would expand as globs '

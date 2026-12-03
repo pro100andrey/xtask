@@ -357,6 +357,7 @@ final class GooglePlayTarget {
     this.nativeDebugSymbols,
     this.validateOnly = false,
     this.changesNotSentForReview = false,
+    this.cancelChangesInReview = true,
     this.releaseName,
   });
 
@@ -397,6 +398,14 @@ final class GooglePlayTarget {
 
   /// When `true`, appends `changesNotSentForReview=true` to `:commit`.
   final bool changesNotSentForReview;
+
+  /// What the commit does when the app already has changes in review.
+  ///
+  /// `true` is Google Play's own default: those changes are taken out of
+  /// review and sent again together with this release. `false` sends
+  /// `changesInReviewBehavior=ERROR_IF_IN_REVIEW`, so the commit fails instead
+  /// and the changes in review are left alone.
+  final bool cancelChangesInReview;
 
   /// Optional human-readable release name shown in Google Play Console.
   final String? releaseName;

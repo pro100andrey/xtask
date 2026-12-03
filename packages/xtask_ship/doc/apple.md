@@ -56,7 +56,10 @@ const iosApp = AppleApp(
 
 `AppleApp.exportMethod` is the distribution the build is for:
 `appStoreConnect` (the default), `adHoc`, `development`, `enterprise`, or, on
-macOS, `developerId` and `macApplication`.
+macOS, `developerId` and `macApplication`. They are written to
+`ExportOptions.plist` under the names Xcode 15.4 introduced —
+`app-store-connect`, `release-testing` for ad hoc, `debugging` for
+development — so the build needs Xcode 15.4 or later.
 
 ## iOS
 

@@ -516,9 +516,12 @@ final class GooglePlayClient {
           apiPath:
               '/androidpublisher/v3/applications/$encodedPkg/edits/'
               '$encodedEditId:commit',
-          query: target.changesNotSentForReview
-              ? const {'changesNotSentForReview': 'true'}
-              : null,
+          query: {
+            if (target.changesNotSentForReview)
+              'changesNotSentForReview': 'true',
+            if (!target.cancelChangesInReview)
+              'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+          },
           getToken: getToken,
         );
       } on ShipHttpException catch (error) {

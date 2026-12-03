@@ -1452,6 +1452,7 @@ void main() {
       List<String> calls,
       Future<ShipHttpResponse> Function() commitAnswer, {
       List<String> liveVersionCodes = const [],
+      List<Uri>? commitUris,
     }) => GooglePlayClient(
       sleep: (_) async {},
       transport: contract.wrap((request) async {
@@ -1487,6 +1488,7 @@ void main() {
           return _jsonResponse(200, {});
         }
         if (request.method == 'POST' && path.endsWith(':commit')) {
+          commitUris?.add(request.uri);
           return commitAnswer();
         }
         if (request.method == 'DELETE') {
@@ -1495,6 +1497,35 @@ void main() {
         fail('unexpected ${request.method} $path');
       }),
     );
+
+    test('leaves changes already in review alone only when asked', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final commitUris = <Uri>[];
+      final client = commitClient(
+        [],
+        () async => _jsonResponse(200, {'id': 'edit-1'}),
+        commitUris: commitUris,
+      );
+      await client.upload(makeContext(), target: target, bundlePath: aab.path);
+      // Google Play's default is CANCEL_IN_REVIEW_AND_SUBMIT
+      // (androidpublisher v3 `edits.commit`, `changesInReviewBehavior`).
+      expect(commitUris.single.queryParameters, isEmpty);
+
+      commitUris.clear();
+      await client.upload(
+        makeContext(),
+        target: const GooglePlayTarget(
+          packageName: 'com.example.app',
+          auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+          cancelChangesInReview: false,
+        ),
+        bundlePath: aab.path,
+      );
+      expect(commitUris.single.queryParameters, {
+        'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+      });
+    });
 
     test('sends :commit once, and answers 4 without deleting the edit when '
         'the lost answer hid a commit that landed', () async {

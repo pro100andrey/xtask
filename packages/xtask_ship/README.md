@@ -169,15 +169,30 @@ here: an upload cannot be taken back.
 | --- | --- | --- |
 | `0` | Everything asked for happened. | |
 | `1` | A step failed and nothing irreversible had happened. Re-running is safe. | a build error, a store API refusing the request, a failed signature check |
-| `2` | Refused before anything ran. The configuration or the machine is wrong. | a missing secret, a secret file tracked by git, an expired profile, release notes over the store's limit, a store version that is not higher than the last, an Apple verb on Linux |
+| `2` | Refused before anything ran. The configuration or the machine is wrong. | a missing secret, a secret file tracked by git, an expired profile, release notes over the store's limit, a package version the Microsoft Store already has, an Apple verb on Linux |
 | `3` | A tool the verb needs is not installed. | `xcrun`, `keytool`, `signtool`, `gh`, `git`, `openssl` |
 | `4` | The irreversible step happened, and something after it failed. **Do not re-run the upload.** | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
 
 ## Status
 
-0.1.0 is tested against recorded tool invocations and API responses, not yet
-against the live stores and Apple's tools. Before relying on a path in a
-release, run it once on a project you can afford to experiment with.
+0.1.0 has not yet been run against the live stores and Apple's tools. What
+could be checked without them has been:
+
+- Every request the tests send to App Store Connect, Google Play and the
+  Microsoft Store, and every answer they fake, is checked against the
+  service's own description of its API: Apple's OpenAPI specification, Google's
+  discovery document, and Microsoft's submission API documentation. An
+  endpoint, parameter, field or value the service does not define fails the
+  test.
+- The command lines, exit codes and output the verbs expect from `jarsigner`,
+  `apksigner`, `keytool`, `flutter`, `gh`, `notarytool`, `codesign`,
+  `signtool`, `MakeAppx` and the other tools were checked against their source
+  code where it is open, and their documentation where it is not.
+
+What only a live run can show — how a store behaves beyond what it documents,
+and Apple's and Microsoft's tools on their own systems — has not been seen.
+Before relying on a path in a release, run it once on a project you can afford
+to experiment with.
 
 ## Guides
 

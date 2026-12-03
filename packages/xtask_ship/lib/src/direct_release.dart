@@ -24,9 +24,9 @@ final _leadingVersionVPattern = RegExp('^[vV](?=[0-9])');
 /// argument without `#` through `cmdutil.GlobPaths`, which fails with `no
 /// matches found` when `filepath.Glob` finds nothing. Go's `hasMeta`
 /// (`path/filepath/match.go`) is `*?[`, plus `\` everywhere but Windows.
-bool _hasGlobMeta(String path) =>
+bool _hasGlobMeta(String path, ShipHost host) =>
     path.contains(RegExp(r'[*?\[]')) ||
-    (!Platform.isWindows && path.contains(r'\'));
+    (!host.isWindows && path.contains(r'\'));
 
 /// Computes a GNU `sha256sum`-compatible manifest (`<hex>  <basename>\n`) for
 /// [files], sorted deterministically by basename.
@@ -109,8 +109,7 @@ Future<int> shipDirectRelease(
   DirectReleaseConfig config, {
   ShipHost? host,
 }) async {
-  // Suppress unused warning while keeping host available for future extensions.
-  final _ = host;
+  final effectiveHost = host ?? ShipHost.current();
 
   final tag = config.tag.trim();
   if (tag.isEmpty ||
@@ -187,7 +186,7 @@ Future<int> shipDirectRelease(
       );
       return ExitCode.invalidFile;
     }
-    if (_hasGlobMeta(checksumName)) {
+    if (_hasGlobMeta(checksumName, effectiveHost)) {
       context.log(
         'invalid checksumFileName `$checksumName`: must not contain glob '
         'characters (`gh release upload` expands them as a pattern)',
@@ -244,6 +243,7 @@ Future<int> shipDirectRelease(
     final uploadArg = _formatGhUploadPath(
       resolved,
       normalizedRoot: normalizedRoot,
+      host: effectiveHost,
     );
     if (uploadArg.contains('#')) {
       context.log(
@@ -252,7 +252,7 @@ Future<int> shipDirectRelease(
       );
       return ExitCode.invalidFile;
     }
-    if (_hasGlobMeta(uploadArg)) {
+    if (_hasGlobMeta(uploadArg, effectiveHost)) {
       context.log(
         'direct release asset path `$uploadArg` contains glob characters, '
         'which `gh release upload` expands as a pattern',
@@ -325,6 +325,7 @@ Future<int> shipDirectRelease(
       final sumsUploadArg = _formatGhUploadPath(
         sumsFile.path,
         normalizedRoot: normalizedRoot,
+        host: effectiveHost,
       );
       if (sumsUploadArg.contains('#')) {
         context.log(
@@ -333,7 +334,7 @@ Future<int> shipDirectRelease(
         );
         return ExitCode.invalidFile;
       }
-      if (_hasGlobMeta(sumsUploadArg)) {
+      if (_hasGlobMeta(sumsUploadArg, effectiveHost)) {
         context.log(
           'generated checksum file path `$sumsUploadArg` contains glob '
           'characters, which `gh release upload` expands as a pattern',
@@ -474,9 +475,13 @@ bool _isReleaseNotFound(Captured result) {
   return stderrLower.contains('release not found');
 }
 
-String _formatGhUploadPath(String filePath, {required String normalizedRoot}) {
+String _formatGhUploadPath(
+  String filePath, {
+  required String normalizedRoot,
+  required ShipHost host,
+}) {
   final normalizedFile = p.normalize(p.absolute(filePath));
-  if ((normalizedRoot.contains('#') || _hasGlobMeta(normalizedRoot)) &&
+  if ((normalizedRoot.contains('#') || _hasGlobMeta(normalizedRoot, host)) &&
       p.isWithin(normalizedRoot, normalizedFile)) {
     return p.relative(normalizedFile, from: normalizedRoot);
   }

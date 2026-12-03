@@ -54,11 +54,13 @@ enum AppleExportMethod {
   /// App Store Connect / TestFlight distribution (`app-store-connect`).
   appStoreConnect('app-store-connect'),
 
-  /// Ad Hoc distribution (`ad-hoc`).
-  adHoc('ad-hoc'),
+  /// Ad Hoc distribution (`release-testing`, called `ad-hoc` before Xcode
+  /// 15.4).
+  adHoc('release-testing'),
 
-  /// Development signing (`development`).
-  development('development'),
+  /// Development signing (`debugging`, called `development` before Xcode
+  /// 15.4).
+  development('debugging'),
 
   /// Enterprise in-house distribution (`enterprise`).
   enterprise('enterprise'),
@@ -72,6 +74,10 @@ enum AppleExportMethod {
   const AppleExportMethod(this.plistValue);
 
   /// Xcode 15.4+ `ExportOptions.plist` `<string>` value for `<key>method</key>`.
+  ///
+  /// The names are the ones `flutter_tools` writes for Xcode 15.4 and later
+  /// (`build_ios.dart`, `_getVersionAppropriateExportMethod`); Xcode still
+  /// reads the older `ad-hoc` and `development` as aliases.
   final String plistValue;
 }
 
