@@ -226,6 +226,173 @@ void main() {
         );
       },
     );
+
+    test(
+      'normalizes literal + in Azure SAS query string to %2B without '
+      'double-encoding',
+      () async {
+        final zipFile = writeSampleMsix('app.msix');
+        Uri? observedUri;
+        final client = MicrosoftStoreClient(
+          auth: testAuth,
+          sleep: (_) async {},
+          transport: (req) async {
+            observedUri = req.uri;
+            await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          },
+        );
+        final ctx = makeContext();
+
+        await client.uploadPackageBlob(
+          ctx,
+          Uri.parse(
+            'https://storage.blob.core.windows.net/uploads/app.zip'
+            '?sv=2024-01-01&sig=abc+def%2Fghi%3D%3D&sp=rw',
+          ),
+          zipFile,
+        );
+
+        expect(
+          observedUri.toString(),
+          'https://storage.blob.core.windows.net/uploads/app.zip'
+          '?sv=2024-01-01&sig=abc%2Bdef%2Fghi%3D%3D&sp=rw',
+        );
+      },
+    );
+
+    test(
+      'streams large blobs via Azure Put Block + Put Block List above '
+      'chunkThresholdBytes with zero Authorization header',
+      () async {
+        final bigPayload = Uint8List.fromList(
+          List<int>.generate(2500, (i) => (i * 31) & 0xff),
+        );
+        final bigFile = File(p.join(root.path, 'large.msixupload'))
+          ..writeAsBytesSync(bigPayload);
+
+        final uploadedBlocks = <String, Uint8List>{};
+        final blockOrder = <String>[];
+        String? blockListXml;
+        final requestUris = <String>[];
+
+        final client = MicrosoftStoreClient(
+          auth: testAuth,
+          sleep: (_) async {},
+          chunkThresholdBytes: 1000,
+          chunkSizeBytes: 1000,
+          transport: (req) async {
+            requestUris.add(req.uri.toString());
+            expect(req.method, 'PUT');
+            expect(
+              req.headers.keys.map((k) => k.toLowerCase()),
+              isNot(contains('authorization')),
+            );
+            expect(req.uri.query, contains('sig=tok%2Bplus'));
+            expect(req.uri.query, isNot(contains('+')));
+
+            final comp = req.uri.queryParameters['comp'];
+            if (comp == 'block') {
+              expect(req.bodyStream, isNotNull);
+              expect(req.bodyBytes, isNull);
+              final blockId = req.uri.queryParameters['blockid']!;
+              final body = await _readRequestBody(req);
+              expect(req.contentLength, body.length);
+              uploadedBlocks[blockId] = body;
+              blockOrder.add(blockId);
+              return ShipHttpResponse(statusCode: 201);
+            }
+            if (comp == 'blocklist') {
+              expect(req.headers['Content-Type'], contains('application/xml'));
+              blockListXml = utf8.decode(await _readRequestBody(req));
+              return ShipHttpResponse(statusCode: 201);
+            }
+            fail('unexpected Azure Blob request: ${req.uri}');
+          },
+        );
+
+        await client.uploadPackageBlob(
+          makeContext(),
+          Uri.parse(
+            'https://blob.core.windows.net/uploads/big.msixupload'
+            '?sv=2024-01-01&sig=tok+plus',
+          ),
+          bigFile,
+        );
+
+        // 2500 bytes at 1000-byte chunks = 3 Put Block calls + 1 Put Block List
+        expect(requestUris, hasLength(4));
+        expect(blockOrder, hasLength(3));
+        // All decoded block IDs must have identical byte length (Azure rule).
+        final decodedLens = blockOrder
+            .map((id) => base64.decode(id).length)
+            .toSet();
+        expect(decodedLens, hasLength(1));
+
+        // Verify XML BlockList and exact byte reassembly.
+        expect(
+          blockListXml,
+          '<?xml version="1.0" encoding="utf-8"?><BlockList>'
+          '${blockOrder.map((id) => '<Latest>$id</Latest>').join()}'
+          '</BlockList>',
+        );
+        final reassembled = BytesBuilder(copy: false);
+        for (final id in blockOrder) {
+          reassembled.add(uploadedBlocks[id]!);
+        }
+        expect(reassembled.takeBytes(), bigPayload);
+      },
+    );
+
+    test(
+      'uses contentLength: 0 and maxAttempts: 1 for non-idempotent POST '
+      'submissions and commit calls',
+      () async {
+        var createCalls = 0;
+        var commitCalls = 0;
+
+        final client = MicrosoftStoreClient(
+          auth: testAuth,
+          sleep: (_) async {},
+          transport: (req) async {
+            if (req.uri.host == 'login.microsoftonline.com') {
+              return _jsonResponse(200, {
+                'access_token': 'tok-1234',
+                'expires_in': 3600,
+              });
+            }
+            if (req.method == 'POST' && req.uri.path.endsWith('/submissions')) {
+              createCalls++;
+              expect(req.resolvedContentLength, 0);
+              return ShipHttpResponse(statusCode: 503);
+            }
+            if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
+              commitCalls++;
+              expect(req.resolvedContentLength, 0);
+              return ShipHttpResponse(statusCode: 500);
+            }
+            fail('unexpected ${req.method} ${req.uri}');
+          },
+        );
+
+        final ctx = makeContext();
+        await expectLater(
+          client.createSubmission(ctx, '9APP'),
+          throwsA(
+            isA<ShipHttpException>().having((e) => e.statusCode, 'code', 503),
+          ),
+        );
+        expect(createCalls, 1);
+
+        await expectLater(
+          client.commitSubmission(ctx, '9APP', 'sub-1'),
+          throwsA(
+            isA<ShipHttpException>().having((e) => e.statusCode, 'code', 500),
+          ),
+        );
+        expect(commitCalls, 1);
+      },
+    );
   });
 
   group('uploadToMicrosoftStore full Partner Center flow', () {
@@ -237,6 +404,7 @@ void main() {
         final requests = <String>[];
         Map<String, Object?>? putSubmissionPayload;
         Map<String, String>? sasHeaders;
+        Uri? sasRequestUri;
         Uint8List? uploadedBlobBytes;
         int? uploadedContentLength;
         var statusPollCount = 0;
@@ -254,6 +422,7 @@ void main() {
           if (req.uri.host == 'blob.core.windows.net') {
             // CRITICAL: Bearer token must NEVER leak to Azure Blob SAS URL!
             sasHeaders = Map<String, String>.from(req.headers);
+            sasRequestUri = req.uri;
             expect(req.bodyStream, isNotNull);
             expect(req.bodyBytes, isNull);
             uploadedContentLength = req.contentLength;
@@ -277,10 +446,13 @@ void main() {
           if (req.method == 'POST' &&
               req.uri.path ==
                   '/v1.0/my/applications/9NBLGGH4R315/submissions') {
+            expect(req.resolvedContentLength, 0);
             return _jsonResponse(201, {
               'id': 'sub-42',
               'fileUploadUrl':
-                  'https://blob.core.windows.net/uploads/sub42.zip?sig=SASKEY',
+                  'https://blob.core.windows.net/uploads/sub42.zip'
+                  '?sig=SAS+KEY==',
+              'packageDeliveryOptions': {'isMandatoryUpdate': false},
               'applicationPackages': [
                 {
                   'id': 'old-pkg-1',
@@ -310,6 +482,7 @@ void main() {
           if (req.method == 'POST' &&
               req.uri.path ==
                   '/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/commit') {
+            expect(req.resolvedContentLength, 0);
             return _jsonResponse(202, {'status': 'CommitStarted'});
           }
 
@@ -368,7 +541,9 @@ void main() {
           'GET manage.devcenter.microsoft.com/v1.0/my/applications/9NBLGGH4R315/submissions/sub-42/status',
         ]);
 
-        // Verify SAS upload headers had BlockBlob and NO Authorization header.
+        // Verify SAS upload headers had BlockBlob, normalized + -> %2B, and NO
+        // Authorization header.
+        expect(sasRequestUri?.query, 'sig=SAS%2BKEY==');
         expect(sasHeaders?['x-ms-blob-type'], 'BlockBlob');
         expect(
           sasHeaders?.keys.map((k) => k.toLowerCase()),
@@ -385,7 +560,7 @@ void main() {
         );
 
         // Verify PUT payload updated packages, release notes, publish mode &
-        // rollout.
+        // rollout nested under packageDeliveryOptions.
         final pkgs =
             putSubmissionPayload!['applicationPackages']! as List<Object?>;
         expect(pkgs, hasLength(2));
@@ -402,6 +577,8 @@ void main() {
           'PendingUpload',
         );
 
+        // Only existing listing `en-us` is patched; unmatched `de-DE` is
+        // skipped with a warning (never synthesized as an invalid skeleton).
         final listings =
             putSubmissionPayload!['listings']! as Map<String, Object?>;
         expect(
@@ -409,20 +586,149 @@ void main() {
               as Map<String, Object?>)['releaseNotes'],
           'Bug fixes and speed improvements.',
         );
+        expect(listings.containsKey('de-de'), isFalse);
         expect(
-          ((listings['de-de']! as Map<String, Object?>)['baseListing']!
-              as Map<String, Object?>)['releaseNotes'],
-          'Fehlerbehebungen.',
+          logs.any((l) => l.contains('de-DE') && l.contains('warning')),
+          isTrue,
         );
+
         expect(putSubmissionPayload!['targetPublishMode'], 'SpecificDate');
         expect(
           putSubmissionPayload!['targetPublishDate'],
           publishDate.toIso8601String(),
         );
-        expect(putSubmissionPayload!['packageRollout'], {
-          'isPackageRollout': true,
-          'packageRolloutPercentage': 25.0,
+        expect(putSubmissionPayload!.containsKey('packageRollout'), isFalse);
+        expect(putSubmissionPayload!['packageDeliveryOptions'], {
+          'isMandatoryUpdate': false,
+          'packageRollout': {
+            'isPackageRollout': true,
+            'packageRolloutPercentage': 25.0,
+          },
         });
+      },
+    );
+
+    test(
+      'clears targetPublishDate for non-specificDate modes, treats '
+      'PendingPublication as success for Manual/SpecificDate, and rejects '
+      'zero-match release notes locales',
+      () async {
+        final msix = writeSampleMsix('app.msix');
+        Map<String, Object?>? capturedPut;
+        var putCalled = false;
+
+        ShipHttpTransport makeTransport({
+          required String finalStatus,
+          Map<String, Object?>? listings,
+        }) => (req) async {
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return _jsonResponse(200, {
+              'access_token': 'tok-1234',
+              'expires_in': 3600,
+            });
+          }
+          if (req.uri.host == 'blob.core.windows.net') {
+            await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          }
+          if (req.method == 'GET' && req.uri.path.endsWith('/9APP')) {
+            return _jsonResponse(200, {'id': '9APP'});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/submissions')) {
+            return _jsonResponse(201, {
+              'id': 'sub-9',
+              'fileUploadUrl': 'https://blob.core.windows.net/u.zip?sig=x',
+              'targetPublishDate': '2020-01-01T00:00:00Z',
+              'listings': ?listings,
+            });
+          }
+          if (req.method == 'PUT') {
+            putCalled = true;
+            capturedPut =
+                jsonDecode(utf8.decode(await _readRequestBody(req)))
+                    as Map<String, Object?>;
+            return _jsonResponse(200, capturedPut!);
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
+            return _jsonResponse(202, {});
+          }
+          if (req.method == 'GET' && req.uri.path.endsWith('/status')) {
+            return _jsonResponse(200, {'status': finalStatus});
+          }
+          fail('unexpected ${req.method} ${req.uri}');
+        };
+
+        // 1. Manual publishMode: clears stale targetPublishDate to null and
+        // succeeds when status reaches PendingPublication.
+        final manualResult = await uploadToMicrosoftStore(
+          makeContext(),
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            publishMode: MicrosoftStorePublishMode.manual,
+            waitForCertification: true,
+            waits: [Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: makeTransport(finalStatus: 'PendingPublication'),
+          sleep: (_) async {},
+        );
+        expect(capturedPut!['targetPublishMode'], 'Manual');
+        expect(capturedPut!.containsKey('targetPublishDate'), isTrue);
+        expect(capturedPut!['targetPublishDate'], isNull);
+        expect(manualResult.finalStatus?.isPendingPublication, isTrue);
+        expect(manualResult.finalStatus?.isPublished, isFalse);
+
+        // 2. Immediate publishMode: PendingPublication is still pending, so
+        // polling times out with ExitCode.continuationFailed rather than
+        // claiming Published.
+        final immediateVerb = microsoftStoreUpload(
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            waitForCertification: true,
+            waits: [Duration.zero],
+          ),
+          packagePath: msix.path,
+          transport: makeTransport(finalStatus: 'PendingPublication'),
+          sleep: (_) async {},
+        );
+        expect(
+          await immediateVerb(makeContext()),
+          ExitCode.continuationFailed,
+        );
+
+        // 3. Zero provided locales matching non-empty created['listings']
+        // throws ShipException(invalidFile) before PUT.
+        putCalled = false;
+        await expectLater(
+          uploadToMicrosoftStore(
+            makeContext(),
+            target: const MicrosoftStoreTarget(
+              applicationId: '9APP',
+              auth: testAuth,
+              releaseNotes: InlineReleaseNotes({'fr-FR': 'Notes'}),
+            ),
+            packagePath: msix.path,
+            transport: makeTransport(
+              finalStatus: 'Published',
+              listings: {
+                'en-us': {
+                  'baseListing': {'title': 'App'},
+                },
+              },
+            ),
+            sleep: (_) async {},
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+        expect(putCalled, isFalse);
       },
     );
 
@@ -701,14 +1007,86 @@ void main() {
         '-f',
         'flight-beta',
         '-prp',
-        '15.0',
+        '15',
         '--noCommit',
       ]);
     });
 
     test(
-      'returns ExitCode.invalidFile (2) on missing input or flag-like arg',
+      'passes -i for Store packages, allows HTTPS URLs, and normalizes '
+      'non-zero msstore exit codes to ExitCode.taskFailed',
       () async {
+        final msix = writeSampleMsix('app.msix');
+        final uploadZip = File(p.join(root.path, 'app.msixupload'))
+          ..writeAsBytesSync([1, 2, 3]);
+        final ran = <List<String>>[];
+        var nextExitCode = ExitCode.success;
+        final ctx = makeContext(
+          tools: {'msstore': r'C:\Tools\msstore.exe'},
+          onRun: (argv, cwd) async {
+            ran.add(argv);
+            return nextExitCode;
+          },
+        );
+
+        expect(
+          await msstoreCliUpload(ctx, inputPath: msix.path, appId: '9APP'),
+          ExitCode.success,
+        );
+        expect(ran.last, [
+          r'C:\Tools\msstore.exe',
+          'publish',
+          '-i',
+          msix.path,
+          '-id',
+          '9APP',
+        ]);
+
+        expect(
+          await msstoreCliUpload(ctx, inputPath: uploadZip.path),
+          ExitCode.success,
+        );
+        expect(ran.last, [
+          r'C:\Tools\msstore.exe',
+          'publish',
+          '-i',
+          uploadZip.path,
+        ]);
+
+        // Developer-hosted HTTPS URL is accepted without local file lookup.
+        const httpsUrl = 'https://downloads.example.com/myapp-setup.exe';
+        expect(
+          await msstoreCliUpload(ctx, inputPath: httpsUrl, appId: '9WIN32'),
+          ExitCode.success,
+        );
+        expect(ran.last, [
+          r'C:\Tools\msstore.exe',
+          'publish',
+          httpsUrl,
+          '-id',
+          '9WIN32',
+        ]);
+
+        // Non-zero exit codes (including 3, which collides with missingTool!)
+        // normalize to ExitCode.taskFailed.
+        nextExitCode = 3;
+        expect(
+          await msstoreCliUpload(ctx, inputPath: msix.path),
+          ExitCode.taskFailed,
+        );
+        nextExitCode = 42;
+        expect(
+          await msstoreCliUpload(ctx, inputPath: msix.path),
+          ExitCode.taskFailed,
+        );
+      },
+    );
+
+    test(
+      'returns ExitCode.invalidFile (2) on missing input, insecure HTTP URL, '
+      'flag-like arg, or out-of-range rollout percentage',
+      () async {
+        final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
         final ctx = makeContext(tools: {'msstore': '/usr/bin/msstore'});
         expect(
           await msstoreCliUpload(ctx, inputPath: 'does-not-exist.exe'),
@@ -716,6 +1094,29 @@ void main() {
         );
         expect(
           await msstoreCliUpload(ctx, inputPath: '--evil-flag'),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await msstoreCliUpload(
+            ctx,
+            inputPath: 'http://insecure.example.com/setup.exe',
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await msstoreCliUpload(
+            ctx,
+            inputPath: exe.path,
+            packageRolloutPercentage: 0,
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await msstoreCliUpload(
+            ctx,
+            inputPath: exe.path,
+            packageRolloutPercentage: 101,
+          ),
           ExitCode.invalidFile,
         );
       },

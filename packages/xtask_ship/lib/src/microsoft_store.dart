@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'http_transport.dart';
 import 'platform.dart';
 import 'polling.dart';
@@ -24,7 +25,9 @@ import 'zip.dart';
 const int microsoftStoreMaxReleaseNotesLength =
     microsoftStoreReleaseNotesMaxChars;
 
-final _safeSegmentPattern = RegExp(r'^[A-Za-z0-9._-]+$');
+final _controlOrWhitespace = RegExp(r'[\s\x00-\x1F\x7F]');
+
+const _maxAzureBlockCount = 50000;
 
 const _supportedPackageExtensions = <String>{
   '.msix',
@@ -78,6 +81,10 @@ final class MicrosoftStoreSubmissionStatus {
 
   /// Whether the submission reached `Published`.
   bool get isPublished => status == 'Published';
+
+  /// Whether the submission passed certification and is waiting for manual
+  /// publication or a scheduled publish date (`PendingPublication`).
+  bool get isPendingPublication => status == 'PendingPublication';
 
   /// Whether the submission reached a terminal failure state.
   bool get isFailed =>
@@ -134,9 +141,26 @@ final class MicrosoftStoreClient {
     this.sleep,
     this.maxAttempts = 4,
     this.host,
+    this.chunkThresholdBytes = defaultChunkThresholdBytes,
+    this.chunkSizeBytes = defaultChunkSizeBytes,
   }) : apiBaseUri = _normalizeBaseUri(apiBaseUri ?? defaultApiBaseUri),
        tokenBaseUri = _normalizeBaseUri(tokenBaseUri ?? defaultTokenBaseUri),
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now {
+    if (chunkThresholdBytes <= 0) {
+      throw ArgumentError.value(
+        chunkThresholdBytes,
+        'chunkThresholdBytes',
+        'must be positive',
+      );
+    }
+    if (chunkSizeBytes <= 0) {
+      throw ArgumentError.value(
+        chunkSizeBytes,
+        'chunkSizeBytes',
+        'must be positive',
+      );
+    }
+  }
 
   /// Default Partner Center Submission API v1.0 base URI.
   static final Uri defaultApiBaseUri = Uri.parse(
@@ -153,6 +177,15 @@ final class MicrosoftStoreClient {
 
   /// Minimum remaining token lifetime before refreshing a cached access token.
   static const tokenRefreshLeewaySeconds = 60;
+
+  /// Default file-size threshold above which [uploadPackageBlob] switches from
+  /// single-shot `Put Blob` to Azure Blob `Put Block` + `Put Block List`
+  /// chunked uploads (32 MiB).
+  static const int defaultChunkThresholdBytes = 32 * 1024 * 1024;
+
+  /// Default block size used by [uploadPackageBlob] during chunked `Put Block`
+  /// uploads (4 MiB).
+  static const int defaultChunkSizeBytes = 4 * 1024 * 1024;
 
   /// Azure AD client credentials source.
   final MicrosoftStoreAuth auth;
@@ -174,6 +207,12 @@ final class MicrosoftStoreClient {
 
   /// Optional host override used for environment secret lookup and CI masking.
   final ShipHost? host;
+
+  /// Default file-size threshold for switching to Azure Blob chunked uploads.
+  final int chunkThresholdBytes;
+
+  /// Default block size for Azure Blob `Put Block` uploads.
+  final int chunkSizeBytes;
 
   final DateTime Function() _now;
 
@@ -200,7 +239,7 @@ final class MicrosoftStoreClient {
       return cached;
     }
 
-    final tenantId = _validateSafeSegment(
+    final tenantId = validateResourceId(
       await resolveSecretString(context, auth.tenantId, host: host),
       'Microsoft Store tenant ID',
     );
@@ -301,7 +340,7 @@ final class MicrosoftStoreClient {
     VerbContext context,
     String applicationId,
   ) {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
@@ -319,11 +358,11 @@ final class MicrosoftStoreClient {
     String applicationId,
     String submissionId,
   ) async {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
-    final safeSubId = _validateSafeSegment(
+    final safeSubId = validateResourceId(
       submissionId,
       'Microsoft Store submissionId',
     );
@@ -340,7 +379,7 @@ final class MicrosoftStoreClient {
     VerbContext context,
     String applicationId,
   ) {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
@@ -348,6 +387,7 @@ final class MicrosoftStoreClient {
       context,
       method: 'POST',
       path: 'applications/$safeAppId/submissions',
+      maxAttempts: 1,
     );
   }
 
@@ -359,11 +399,11 @@ final class MicrosoftStoreClient {
     String submissionId,
     Map<String, Object?> payload,
   ) {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
-    final safeSubId = _validateSafeSegment(
+    final safeSubId = validateResourceId(
       submissionId,
       'Microsoft Store submissionId',
     );
@@ -375,16 +415,40 @@ final class MicrosoftStoreClient {
     );
   }
 
-  /// Streams [archiveFile] (`.msixupload` ZIP) to the Azure Blob SAS [sasUrl]
-  /// with `x-ms-blob-type: BlockBlob`.
+  /// Streams [archiveFile] (`.msixupload` ZIP) to the Azure Blob SAS [sasUrl].
   ///
-  /// Enforces HTTPS and **never** sends the Partner Center `Authorization`
-  /// header to the SAS URL.
+  /// Files at or below [chunkThresholdBytes] (defaults to
+  /// [MicrosoftStoreClient.chunkThresholdBytes], 32 MiB) are uploaded with a
+  /// single streaming `Put Blob` (`x-ms-blob-type: BlockBlob`). Larger files
+  /// are streamed in [chunkSizeBytes] blocks (default 4 MiB) via Azure Blob
+  /// `Put Block` + `Put Block List` to avoid HTTP 413 payload limits.
+  ///
+  /// Enforces HTTPS, normalizes literal `+` in SAS query parameters to `%2B`,
+  /// and **never** sends the Partner Center `Authorization` header to the SAS
+  /// URL.
   Future<void> uploadPackageBlob(
     VerbContext context,
     Uri sasUrl,
-    File archiveFile,
-  ) async {
+    File archiveFile, {
+    int? chunkThresholdBytes,
+    int? chunkSizeBytes,
+  }) async {
+    final effectiveThreshold = chunkThresholdBytes ?? this.chunkThresholdBytes;
+    final effectiveChunkSize = chunkSizeBytes ?? this.chunkSizeBytes;
+    if (effectiveThreshold <= 0) {
+      throw ArgumentError.value(
+        effectiveThreshold,
+        'chunkThresholdBytes',
+        'must be positive',
+      );
+    }
+    if (effectiveChunkSize <= 0) {
+      throw ArgumentError.value(
+        effectiveChunkSize,
+        'chunkSizeBytes',
+        'must be positive',
+      );
+    }
     if (sasUrl.scheme != 'https' || sasUrl.host.isEmpty) {
       throw const ShipException(
         'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
@@ -397,38 +461,129 @@ final class MicrosoftStoreClient {
         exitCode: ExitCode.invalidFile,
       );
     }
-    final length = archiveFile.lengthSync();
 
-    final response = await sendWithRetry(
+    final normalizedSasUrl = _normalizeAzureSasUri(sasUrl);
+    final length = archiveFile.lengthSync();
+    final sasSecrets = _collectSasSecrets(normalizedSasUrl, sasUrl);
+
+    if (length <= effectiveThreshold) {
+      final response = await sendWithRetry(
+        context,
+        transport,
+        () => ShipHttpRequest(
+          method: 'PUT',
+          uri: normalizedSasUrl,
+          headers: const {
+            'x-ms-blob-type': 'BlockBlob',
+            'Content-Type': 'application/zip',
+          },
+          bodyStream: archiveFile.openRead(),
+          contentLength: length,
+        ),
+        maxAttempts: maxAttempts,
+        sleep: sleep,
+        now: _now,
+      );
+
+      if (!response.isSuccess) {
+        throw _buildError(
+          service: 'Azure Blob package upload',
+          method: 'PUT',
+          uri: normalizedSasUrl,
+          response: response,
+          secrets: sasSecrets,
+        );
+      }
+      return;
+    }
+
+    final blockCount = (length + effectiveChunkSize - 1) ~/ effectiveChunkSize;
+    if (blockCount > _maxAzureBlockCount) {
+      throw ShipException(
+        'package archive `${archiveFile.path}` ($length bytes) requires '
+        '$blockCount Azure Blob blocks at chunk size $effectiveChunkSize, '
+        'exceeding Azure limit of $_maxAzureBlockCount blocks',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
+    final blockIds = <String>[];
+    for (var blockIndex = 0; blockIndex < blockCount; blockIndex++) {
+      final offset = blockIndex * effectiveChunkSize;
+      final end = offset + effectiveChunkSize > length
+          ? length
+          : offset + effectiveChunkSize;
+      final blockLen = end - offset;
+      // Fixed 8-byte ASCII ID -> padded 12-char Base64 (all blocks must share
+      // identical pre-encoding length per Azure Blob Storage requirements).
+      final blockId = base64.encode(
+        utf8.encode(blockIndex.toString().padLeft(8, '0')),
+      );
+      blockIds.add(blockId);
+
+      final blockUri = _appendQueryParams(
+        normalizedSasUrl,
+        'comp=block&blockid=${Uri.encodeQueryComponent(blockId)}',
+      );
+      final response = await sendWithRetry(
+        context,
+        transport,
+        () => ShipHttpRequest(
+          method: 'PUT',
+          uri: blockUri,
+          headers: const {'Content-Type': 'application/octet-stream'},
+          bodyStream: archiveFile.openRead(offset, end),
+          contentLength: blockLen,
+        ),
+        maxAttempts: maxAttempts,
+        sleep: sleep,
+        now: _now,
+      );
+
+      if (!response.isSuccess) {
+        throw _buildError(
+          service: 'Azure Blob Put Block ($blockIndex/$blockCount)',
+          method: 'PUT',
+          uri: blockUri,
+          response: response,
+          secrets: sasSecrets,
+        );
+      }
+    }
+
+    final xmlBuf = StringBuffer()
+      ..write('<?xml version="1.0" encoding="utf-8"?><BlockList>');
+    for (final id in blockIds) {
+      xmlBuf.write('<Latest>$id</Latest>');
+    }
+    xmlBuf.write('</BlockList>');
+    final xmlBytes = Uint8List.fromList(utf8.encode(xmlBuf.toString()));
+
+    final blockListUri = _appendQueryParams(normalizedSasUrl, 'comp=blocklist');
+    final commitResponse = await sendWithRetry(
       context,
       transport,
       () => ShipHttpRequest(
         method: 'PUT',
-        uri: sasUrl,
+        uri: blockListUri,
         headers: const {
-          'x-ms-blob-type': 'BlockBlob',
-          'Content-Type': 'application/zip',
+          'Content-Type': 'application/xml; charset=utf-8',
+          'x-ms-blob-content-type': 'application/zip',
         },
-        bodyStream: archiveFile.openRead(),
-        contentLength: length,
+        bodyBytes: xmlBytes,
       ),
       maxAttempts: maxAttempts,
       sleep: sleep,
       now: _now,
     );
 
-    if (!response.isSuccess) {
+    if (!commitResponse.isSuccess) {
       throw _buildError(
-        service: 'Azure Blob package upload',
+        service: 'Azure Blob Put Block List',
         method: 'PUT',
-        uri: sasUrl,
-        response: response,
-        secrets: [
-          if (sasUrl.hasQuery && sasUrl.query.isNotEmpty) sasUrl.query,
-          for (final value in sasUrl.queryParameters.values)
-            if (value.length >= 6) value,
-          ?_cachedToken,
-        ],
+        uri: blockListUri,
+        response: commitResponse,
+        secrets: sasSecrets,
       );
     }
   }
@@ -440,11 +595,11 @@ final class MicrosoftStoreClient {
     String applicationId,
     String submissionId,
   ) async {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
-    final safeSubId = _validateSafeSegment(
+    final safeSubId = validateResourceId(
       submissionId,
       'Microsoft Store submissionId',
     );
@@ -452,6 +607,7 @@ final class MicrosoftStoreClient {
       context,
       method: 'POST',
       path: 'applications/$safeAppId/submissions/$safeSubId/commit',
+      maxAttempts: 1,
     );
   }
 
@@ -462,11 +618,11 @@ final class MicrosoftStoreClient {
     String applicationId,
     String submissionId,
   ) async {
-    final safeAppId = _validateSafeSegment(
+    final safeAppId = validateResourceId(
       applicationId,
       'Microsoft Store applicationId',
     );
-    final safeSubId = _validateSafeSegment(
+    final safeSubId = validateResourceId(
       submissionId,
       'Microsoft Store submissionId',
     );
@@ -483,12 +639,14 @@ final class MicrosoftStoreClient {
     required String method,
     required String path,
     Map<String, Object?>? body,
+    int? maxAttempts,
   }) async {
     final response = await _sendApi(
       context,
       method: method,
       path: path,
       body: body,
+      maxAttempts: maxAttempts,
     );
     if (response.bodyBytes.isEmpty) {
       return const <String, Object?>{};
@@ -509,11 +667,14 @@ final class MicrosoftStoreClient {
     required String method,
     required String path,
     Map<String, Object?>? body,
+    int? maxAttempts,
   }) async {
     final uri = _resolveApiUri(path);
     final encodedBody = body == null
         ? null
         : Uint8List.fromList(utf8.encode(jsonEncode(body)));
+    final needsExplicitZeroLength =
+        encodedBody == null && (method == 'POST' || method == 'PUT');
 
     final token = await acquireAccessToken(context);
     final response = await sendWithRetry(
@@ -528,8 +689,9 @@ final class MicrosoftStoreClient {
           if (encodedBody != null) 'Content-Type': 'application/json',
         },
         bodyBytes: encodedBody,
+        contentLength: needsExplicitZeroLength ? 0 : null,
       ),
-      maxAttempts: maxAttempts,
+      maxAttempts: maxAttempts ?? this.maxAttempts,
       sleep: sleep,
       now: _now,
     );
@@ -544,6 +706,27 @@ final class MicrosoftStoreClient {
       );
     }
     return response;
+  }
+
+  List<String> _collectSasSecrets(Uri normalizedUri, Uri originalUri) {
+    final secrets = <String>[?_cachedToken];
+    for (final uri in [normalizedUri, originalUri]) {
+      if (uri.hasQuery && uri.query.isNotEmpty) {
+        secrets.add(uri.query);
+        for (final part in uri.query.split('&')) {
+          final eq = part.indexOf('=');
+          if (eq >= 0 && eq + 1 < part.length) {
+            secrets.add(part.substring(eq + 1));
+          }
+        }
+        for (final value in uri.queryParameters.values) {
+          if (value.isNotEmpty) {
+            secrets.add(value);
+          }
+        }
+      }
+    }
+    return secrets;
   }
 
   Uri _resolveApiUri(String path) {
@@ -592,7 +775,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   Future<void> Function(Duration delay)? sleep,
 }) async {
   final effectiveHost = host ?? ShipHost.current();
-  final safeAppId = _validateSafeSegment(
+  final safeAppId = validateResourceId(
     target.applicationId,
     'MicrosoftStoreTarget.applicationId',
   );
@@ -699,15 +882,16 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
         'Microsoft Store submission `$submissionId` is missing `fileUploadUrl`',
       );
     }
-    final uploadUri = Uri.tryParse(rawUploadUrl.trim());
-    if (uploadUri == null ||
-        uploadUri.scheme != 'https' ||
-        uploadUri.host.isEmpty) {
+    final parsedUploadUri = Uri.tryParse(rawUploadUrl.trim());
+    if (parsedUploadUri == null ||
+        parsedUploadUri.scheme != 'https' ||
+        parsedUploadUri.host.isEmpty) {
       throw const ShipException(
         'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
         exitCode: ExitCode.invalidFile,
       );
     }
+    final uploadUri = _normalizeAzureSasUri(parsedUploadUri);
 
     // Step 3: Patch cloned submission metadata, packages, listings, rollout.
     final updatedPayload = _buildUpdatedSubmissionPayload(
@@ -715,6 +899,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
       packageFileName: packageFileName,
       target: target,
       releaseNotes: loadedNotes,
+      log: context.log,
     );
     await activeClient.updateSubmission(
       context,
@@ -734,14 +919,19 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
             '${p.basenameWithoutExtension(packageFileName)}.msixupload',
           ),
         );
-        final packageBytes = packageFile.readAsBytesSync();
-        ZipWriter.writeFile(uploadZip, [
-          ZipEntry(
-            name: packageFileName,
-            bytes: packageBytes,
-            compressionMethod: ZipCompressionMethod.store,
-          ),
-        ]);
+        try {
+          ZipWriter.writeSingleStoredFile(
+            packageFile,
+            packageFileName,
+            uploadZip,
+          );
+        } on ZipException catch (error) {
+          throw ShipException(
+            'failed to package `$packagePath` into `.msixupload`: '
+            '${error.message}',
+            exitCode: ExitCode.invalidFile,
+          );
+        }
         await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
       }, prefix: 'xtask_msstore_');
     }
@@ -775,7 +965,9 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
             safeAppId,
             submissionId,
           );
-          if (status.isPublished) {
+          if (status.isPublished ||
+              (status.isPendingPublication &&
+                  target.publishMode != MicrosoftStorePublishMode.immediate)) {
             return PollResult.succeeded(status, message: status.status);
           }
           if (status.isFailed) {
@@ -862,33 +1054,73 @@ Verb microsoftStoreUpload({
   }
 };
 
-/// Publishes a Win32 installer (`.exe`/`.msi`), `.msix`, or flight via the
-/// official Microsoft Store Developer CLI (`msstore publish`).
+/// Publishes a Win32 installer (`.exe`/`.msi`), `.msix`/`.msixupload` package,
+/// project directory, HTTPS download URL, or flight via the official Microsoft
+/// Store Developer CLI (`msstore publish`).
 ///
-/// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`, and
-/// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath].
+/// Local `.msix`, `.msixbundle`, `.msixupload`, `.appx`, and `.appxbundle`
+/// files are passed via `-i <path>`; HTTPS URLs (for developer-hosted
+/// Win32/PWA listings) and other paths are passed positionally.
+///
+/// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`,
+/// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath],
+/// and [ExitCode.taskFailed] (`1`) on any non-zero `msstore` exit status.
 Future<int> msstoreCliUpload(
   VerbContext context, {
   required String inputPath,
   String? appId,
   String? flightId,
-  double? packageRolloutPercentage,
+  int? packageRolloutPercentage,
   bool noCommit = false,
   List<String> extraArgs = const <String>[],
 }) async {
   final trimmedInput = inputPath.trim();
-  if (trimmedInput.isEmpty || trimmedInput.startsWith('-')) {
+  if (trimmedInput.isEmpty ||
+      trimmedInput.startsWith('-') ||
+      trimmedInput.contains('\x00') ||
+      trimmedInput.contains('\r') ||
+      trimmedInput.contains('\n')) {
     context.log(
-      'invalid msstore inputPath `$inputPath`: must be a non-empty path not '
-      'starting with `-`',
+      'invalid msstore inputPath `$inputPath`: must be a non-empty path or '
+      'HTTPS URL not starting with `-`',
     );
     return ExitCode.invalidFile;
   }
-  final resolvedInput = _resolvePath(context.root, trimmedInput);
-  if (!File(resolvedInput).existsSync() &&
-      !Directory(resolvedInput).existsSync()) {
-    context.log('msstore publish input does not exist: `$inputPath`');
+
+  final parsedUri = Uri.tryParse(trimmedInput);
+  final hasHttpScheme =
+      parsedUri != null &&
+      (parsedUri.scheme == 'http' || parsedUri.scheme == 'https');
+  final isHttpsUrl =
+      parsedUri != null &&
+      parsedUri.scheme == 'https' &&
+      parsedUri.host.isNotEmpty &&
+      !_controlOrWhitespace.hasMatch(trimmedInput);
+
+  final List<String> inputArgs;
+  if (isHttpsUrl) {
+    inputArgs = <String>[trimmedInput];
+  } else if (hasHttpScheme) {
+    context.log(
+      'invalid msstore inputPath `$inputPath`: remote URLs must use https://',
+    );
     return ExitCode.invalidFile;
+  } else {
+    final resolvedInput = _resolvePath(context.root, trimmedInput);
+    final isFile = FileSystemEntity.isFileSync(resolvedInput);
+    final isDir = Directory(resolvedInput).existsSync();
+    if (!isFile && !isDir) {
+      context.log('msstore publish input does not exist: `$inputPath`');
+      return ExitCode.invalidFile;
+    }
+    final isStorePackage =
+        isFile &&
+        _supportedPackageExtensions.contains(
+          p.extension(resolvedInput).toLowerCase(),
+        );
+    inputArgs = isStorePackage
+        ? <String>['-i', resolvedInput]
+        : <String>[resolvedInput];
   }
 
   if (appId != null) {
@@ -906,29 +1138,32 @@ Future<int> msstoreCliUpload(
     }
   }
   if (packageRolloutPercentage != null &&
-      (!packageRolloutPercentage.isFinite ||
-          packageRolloutPercentage <= 0 ||
-          packageRolloutPercentage > 100)) {
+      (packageRolloutPercentage < 1 || packageRolloutPercentage > 100)) {
     context.log(
       'invalid packageRolloutPercentage `$packageRolloutPercentage`: '
-      'must be > 0 and <= 100',
+      'must be an integer between 1 and 100',
     );
     return ExitCode.invalidFile;
   }
 
-  final msstorePath = context.which('msstore');
-  if (msstorePath == null || msstorePath.isEmpty) {
-    context.log(
-      '`msstore` CLI not found on PATH; install Microsoft Store Developer CLI '
-      '(https://aka.ms/msstore-cli)',
+  final String msstorePath;
+  try {
+    msstorePath = ensureToolAvailable(
+      context,
+      'msstore',
+      workingDirectory: context.root,
+      installHint:
+          'install Microsoft Store Developer CLI (https://aka.ms/msstore-cli)',
     );
-    return ExitCode.missingTool;
+  } on ShipException catch (error) {
+    context.log(error.message);
+    return error.exitCode;
   }
 
   final argv = <String>[
     msstorePath,
     'publish',
-    resolvedInput,
+    ...inputArgs,
     if (appId case final id?) ...['-id', id.trim()],
     if (flightId case final fid?) ...['-f', fid.trim()],
     if (packageRolloutPercentage case final pct?) ...['-prp', '$pct'],
@@ -940,7 +1175,7 @@ Future<int> msstoreCliUpload(
   if (context.isInterrupted) {
     return ExitCode.taskFailed;
   }
-  return code;
+  return code == ExitCode.success ? ExitCode.success : ExitCode.taskFailed;
 }
 
 /// Returns an `xtask` [Verb] wrapping [msstoreCliUpload].
@@ -948,7 +1183,7 @@ Verb microsoftStoreCliUpload({
   required String inputPath,
   String? appId,
   String? flightId,
-  double? packageRolloutPercentage,
+  int? packageRolloutPercentage,
   bool noCommit = false,
   List<String> extraArgs = const <String>[],
 }) =>
@@ -967,6 +1202,7 @@ Map<String, Object?> _buildUpdatedSubmissionPayload(
   required String packageFileName,
   required MicrosoftStoreTarget target,
   required LocalizedNotes? releaseNotes,
+  required void Function(String message) log,
 }) {
   final payload = _deepCloneMap(created);
 
@@ -999,43 +1235,75 @@ Map<String, Object?> _buildUpdatedSubmissionPayload(
     payload['targetPublishDate'] = target.targetPublishDate!
         .toUtc()
         .toIso8601String();
+  } else {
+    payload['targetPublishDate'] = null;
   }
 
-  // Update gradual package rollout when configured.
+  // Update gradual package rollout nested under packageDeliveryOptions.
   if (target.gradualRolloutPercentage case final pct?) {
-    final existingRollout = payload['packageRollout'];
+    final existingDelivery = payload['packageDeliveryOptions'];
+    final deliveryOptions = existingDelivery is Map<String, Object?>
+        ? _deepCloneMap(existingDelivery)
+        : <String, Object?>{};
+    final existingRollout = deliveryOptions['packageRollout'];
     final rollout = existingRollout is Map<String, Object?>
         ? _deepCloneMap(existingRollout)
         : <String, Object?>{};
     rollout['isPackageRollout'] = true;
     rollout['packageRolloutPercentage'] = pct;
-    payload['packageRollout'] = rollout;
+    deliveryOptions['packageRollout'] = rollout;
+    payload['packageDeliveryOptions'] = deliveryOptions;
   }
 
-  // Update localized listings.<locale>.baseListing.releaseNotes.
+  // Update localized listings.<locale>.baseListing.releaseNotes ONLY on
+  // locales that already exist in the cloned submission.
   if (releaseNotes != null && releaseNotes.isNotEmpty) {
     final rawListings = payload['listings'];
-    final listings = rawListings is Map<String, Object?>
-        ? _deepCloneMap(rawListings)
-        : <String, Object?>{};
+    if (rawListings is Map<String, Object?> && rawListings.isNotEmpty) {
+      final listings = _deepCloneMap(rawListings);
+      var matchedCount = 0;
 
-    for (final MapEntry(key: locale, value: text)
-        in releaseNotes.byLocale.entries) {
-      final matchedKey = _findKeyCaseInsensitive(listings, locale);
-      final targetKey = matchedKey ?? locale.toLowerCase();
-      final existingListing = listings[targetKey];
-      final listingMap = existingListing is Map<String, Object?>
-          ? _deepCloneMap(existingListing)
-          : <String, Object?>{};
-      final existingBase = listingMap['baseListing'];
-      final baseListing = existingBase is Map<String, Object?>
-          ? _deepCloneMap(existingBase)
-          : <String, Object?>{};
-      baseListing['releaseNotes'] = text;
-      listingMap['baseListing'] = baseListing;
-      listings[targetKey] = listingMap;
+      for (final MapEntry(key: locale, value: text)
+          in releaseNotes.byLocale.entries) {
+        final matchedKey = _findKeyCaseInsensitive(listings, locale);
+        if (matchedKey == null) {
+          log(
+            'warning: Microsoft Store submission has no existing listing for '
+            'locale `$locale`; skipping release notes for `$locale`',
+          );
+          continue;
+        }
+        matchedCount++;
+        final existingListing = listings[matchedKey];
+        final listingMap = existingListing is Map<String, Object?>
+            ? _deepCloneMap(existingListing)
+            : <String, Object?>{};
+        final existingBase = listingMap['baseListing'];
+        final baseListing = existingBase is Map<String, Object?>
+            ? _deepCloneMap(existingBase)
+            : <String, Object?>{};
+        baseListing['releaseNotes'] = text;
+        listingMap['baseListing'] = baseListing;
+        listings[matchedKey] = listingMap;
+      }
+
+      if (matchedCount == 0) {
+        final provided = releaseNotes.byLocale.keys.join(', ');
+        final available = listings.keys.join(', ');
+        throw ShipException(
+          'none of the provided Microsoft Store release notes locales '
+          '($provided) matched existing submission listings ($available)',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      payload['listings'] = listings;
+    } else {
+      final provided = releaseNotes.byLocale.keys.join(', ');
+      log(
+        'warning: Microsoft Store submission has no existing listings; '
+        'skipping release notes for $provided',
+      );
     }
-    payload['listings'] = listings;
   }
 
   return payload;
@@ -1107,18 +1375,17 @@ String _resolveNotesVersion(
   return '';
 }
 
-String _validateSafeSegment(String value, String label) {
-  final trimmed = value.trim();
-  if (trimmed.isEmpty ||
-      trimmed == '.' ||
-      trimmed == '..' ||
-      !_safeSegmentPattern.hasMatch(trimmed)) {
-    throw ShipException(
-      'invalid $label: must be a safe single path segment',
-      exitCode: ExitCode.invalidFile,
-    );
+Uri _normalizeAzureSasUri(Uri uri) {
+  if (!uri.hasQuery || !uri.query.contains('+')) {
+    return uri;
   }
-  return trimmed;
+  return uri.replace(query: uri.query.replaceAll('+', '%2B'));
+}
+
+Uri _appendQueryParams(Uri uri, String extraQuery) {
+  final existing = uri.query;
+  final combined = existing.isEmpty ? extraQuery : '$existing&$extraQuery';
+  return uri.replace(query: combined);
 }
 
 Uri _normalizeBaseUri(Uri uri) {
@@ -1188,15 +1455,13 @@ ShipHttpException _buildError({
   final pathLabel = uri.path.isEmpty ? '/' : uri.path;
   final target = '${uri.scheme}://$authority$pathLabel';
   final summary = _extractApiErrorSummary(response);
-  var message = summary == null
-      ? '$service $method $target failed with HTTP ${response.statusCode}'
-      : '$service $method $target failed (HTTP ${response.statusCode}): '
-            '$summary';
-  for (final secret in secrets) {
-    if (secret.isNotEmpty) {
-      message = message.replaceAll(secret, '<redacted>');
-    }
-  }
+  final message = redactSecrets(
+    summary == null
+        ? '$service $method $target failed with HTTP ${response.statusCode}'
+        : '$service $method $target failed (HTTP ${response.statusCode}): '
+              '$summary',
+    secrets,
+  );
   return ShipHttpException(message, statusCode: response.statusCode);
 }
 

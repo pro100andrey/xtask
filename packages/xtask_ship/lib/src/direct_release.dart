@@ -4,25 +4,29 @@ library;
 
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/xtask_kit.dart' show sha256Hex;
 
+import '_internal.dart';
 import 'platform.dart';
 import 'release_notes.dart';
 import 'secret.dart';
 import 'windows_config.dart';
 
 final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
+final _dashVersionPattern = RegExp('-v(?=[0-9])');
+final _leadingVersionVPattern = RegExp('^[vV](?=[0-9])');
+final _http404Pattern = RegExp(r'\b404\b');
 
 /// Computes a GNU `sha256sum`-compatible manifest (`<hex>  <basename>\n`) for
 /// [files], sorted deterministically by basename.
 ///
-/// Uses [sha256Hex] from `package:xtask_kit/xtask_kit.dart`. Throws a
-/// [ShipException] with [ExitCode.invalidFile] if any file does not exist, is
-/// not a regular file, has an unsafe basename, or shares a basename with
-/// another file in [files].
-String generateSha256Sums(List<File> files) {
+/// Streams each file through [crypto.sha256] without buffering entire files in
+/// memory. Throws a [ShipException] with [ExitCode.invalidFile] if any file
+/// does not exist, is not a regular file, has an unsafe basename, or shares a
+/// basename with another file in [files].
+Future<String> generateSha256Sums(List<File> files) async {
   if (files.isEmpty) {
     return '';
   }
@@ -64,9 +68,9 @@ String generateSha256Sums(List<File> files) {
   final buffer = StringBuffer();
   for (final name in sortedNames) {
     final file = byBasename[name]!;
-    final List<int> bytes;
+    final crypto.Digest digest;
     try {
-      bytes = file.readAsBytesSync();
+      digest = await crypto.sha256.bind(file.openRead()).first;
     } on FileSystemException catch (error) {
       throw ShipException(
         'cannot read `${file.path}` for SHA-256 checksum: '
@@ -74,7 +78,6 @@ String generateSha256Sums(List<File> files) {
         exitCode: ExitCode.invalidFile,
       );
     }
-    final digest = sha256Hex(bytes);
     buffer.write('$digest  $name\n');
   }
   return buffer.toString();
@@ -118,6 +121,13 @@ Future<int> shipDirectRelease(
     return ExitCode.invalidFile;
   }
 
+  if (config.draft && (config.latest ?? false)) {
+    context.log(
+      'cannot mark draft release `$tag` as both `draft` and `latest`',
+    );
+    return ExitCode.invalidFile;
+  }
+
   String? repository;
   if (config.repository case final rawRepo?) {
     final trimmed = rawRepo.trim();
@@ -136,10 +146,20 @@ Future<int> shipDirectRelease(
 
   if (config.generateChecksums) {
     final checksumName = config.checksumFileName;
-    if (!_isSafeFlatFileName(checksumName) || checksumName.startsWith('-')) {
+    try {
+      validateFlatFileName(
+        checksumName,
+        'checksumFileName',
+        rejectLeadingDash: true,
+      );
+    } on Object catch (error) {
+      context.log('invalid checksumFileName `$checksumName`: $error');
+      return ExitCode.invalidFile;
+    }
+    if (checksumName.contains('#')) {
       context.log(
-        'invalid checksumFileName `$checksumName`: must be a flat safe file '
-        'name not starting with `-`',
+        'invalid checksumFileName `$checksumName`: must not contain `#` '
+        '(GitHub CLI treats `#` as an asset display-label separator)',
       );
       return ExitCode.invalidFile;
     }
@@ -150,12 +170,17 @@ Future<int> shipDirectRelease(
     return ExitCode.invalidFile;
   }
 
+  final normalizedRoot = p.normalize(p.absolute(context.root));
   final assetFiles = <File>[];
+  final assetUploadPaths = <String>[];
   final seenBasenames = <String>{};
   for (final rawAsset in config.assets) {
     final trimmed = rawAsset.trim();
-    if (trimmed.isEmpty) {
-      context.log('direct release asset path must not be empty');
+    if (trimmed.isEmpty ||
+        trimmed.contains('\x00') ||
+        trimmed.contains('\r') ||
+        trimmed.contains('\n')) {
+      context.log('direct release asset path must be a non-empty valid path');
       return ExitCode.invalidFile;
     }
     final resolved = p.isAbsolute(trimmed)
@@ -167,6 +192,13 @@ Future<int> shipDirectRelease(
       return ExitCode.invalidFile;
     }
     final base = p.basename(resolved);
+    if (base.contains('#')) {
+      context.log(
+        'direct release asset `$base` must not contain `#` '
+        '(GitHub CLI treats `#` as an asset display-label separator)',
+      );
+      return ExitCode.invalidFile;
+    }
     if (!seenBasenames.add(base)) {
       context.log('duplicate direct release asset filename `$base`');
       return ExitCode.invalidFile;
@@ -178,7 +210,19 @@ Future<int> shipDirectRelease(
       );
       return ExitCode.invalidFile;
     }
+    final uploadArg = _formatGhUploadPath(
+      resolved,
+      normalizedRoot: normalizedRoot,
+    );
+    if (uploadArg.contains('#')) {
+      context.log(
+        'direct release asset path `$uploadArg` contains `#`, which GitHub CLI '
+        'treats as a display-label separator',
+      );
+      return ExitCode.invalidFile;
+    }
     assetFiles.add(file);
+    assetUploadPaths.add(uploadArg);
   }
 
   final effectiveTitle = (config.title?.trim().isNotEmpty ?? false)
@@ -206,13 +250,17 @@ Future<int> shipDirectRelease(
     }
   }
 
-  final ghPath = context.which('gh');
-  if (ghPath == null || ghPath.isEmpty) {
-    context.log(
-      '`gh` CLI not found on PATH; install GitHub CLI to publish direct '
-      'releases',
+  final String ghPath;
+  try {
+    ghPath = ensureToolAvailable(
+      context,
+      'gh',
+      workingDirectory: context.root,
+      installHint: 'install GitHub CLI to publish direct releases',
     );
-    return ExitCode.missingTool;
+  } on ShipException catch (error) {
+    context.log(error.message);
+    return error.exitCode;
   }
 
   if (context.isInterrupted) {
@@ -224,19 +272,30 @@ Future<int> shipDirectRelease(
   ];
 
   return context.withScratchDir((scratchDir) async {
-    final uploadPaths = <String>[for (final file in assetFiles) file.path];
+    final uploadPaths = <String>[...assetUploadPaths];
 
     if (config.generateChecksums) {
       final String sums;
       try {
-        sums = generateSha256Sums(assetFiles);
+        sums = await generateSha256Sums(assetFiles);
       } on ShipException catch (error) {
         context.log(error.message);
         return error.exitCode;
       }
       final sumsFile = File(p.join(scratchDir.path, config.checksumFileName))
         ..writeAsStringSync(sums, flush: true);
-      uploadPaths.add(sumsFile.path);
+      final sumsUploadArg = _formatGhUploadPath(
+        sumsFile.path,
+        normalizedRoot: normalizedRoot,
+      );
+      if (sumsUploadArg.contains('#')) {
+        context.log(
+          'generated checksum file path `$sumsUploadArg` contains `#`, which '
+          'GitHub CLI treats as a display-label separator',
+        );
+        return ExitCode.invalidFile;
+      }
+      uploadPaths.add(sumsUploadArg);
     }
 
     final viewed = await context.capture([
@@ -257,6 +316,14 @@ Future<int> shipDirectRelease(
 
     var createdRelease = false;
     if (viewed.exitCode != ExitCode.success) {
+      if (!_isReleaseNotFound(viewed)) {
+        final detail = summarizeProcessOutput(viewed);
+        context.log(
+          '`gh release view $tag` failed (exit ${viewed.exitCode})'
+          '${detail.isEmpty ? '' : ': $detail'}',
+        );
+        return ExitCode.taskFailed;
+      }
       final createArgv = <String>[
         ghPath,
         'release',
@@ -281,7 +348,7 @@ Future<int> shipDirectRelease(
         return ExitCode.taskFailed;
       }
       if (created.exitCode != ExitCode.success) {
-        final detail = _firstNonEmpty(created.stderr, created.stdout);
+        final detail = summarizeProcessOutput(created);
         context.log(
           '`gh release create $tag` failed (exit ${created.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}',
@@ -301,6 +368,7 @@ Future<int> shipDirectRelease(
       tag,
       ...repoArgs,
       if (config.clobber) '--clobber',
+      '--',
       ...uploadPaths,
     ];
     final uploaded = await context.capture(
@@ -320,7 +388,7 @@ Future<int> shipDirectRelease(
     }
 
     if (uploaded.exitCode != ExitCode.success) {
-      final detail = _firstNonEmpty(uploaded.stderr, uploaded.stdout);
+      final detail = summarizeProcessOutput(uploaded);
       if (createdRelease) {
         context.log(
           'GitHub release `$tag` was created, but `gh release upload` failed '
@@ -349,12 +417,31 @@ Future<int> shipDirectRelease(
 Verb directReleaseUpload(DirectReleaseConfig config, {ShipHost? host}) =>
     (context) => shipDirectRelease(context, config, host: host);
 
-String _versionFromTag(String tag) {
-  final dashV = tag.lastIndexOf('-v');
-  if (dashV >= 0 && dashV + 2 < tag.length) {
-    return tag.substring(dashV + 2);
+bool _isReleaseNotFound(Captured result) {
+  if (result.exitCode == 4) {
+    // GitHub CLI exit code 4 indicates authentication failure.
+    return false;
   }
-  if ((tag.startsWith('v') || tag.startsWith('V')) && tag.length > 1) {
+  final stderrLower = result.stderr.toLowerCase();
+  return stderrLower.contains('release not found') ||
+      _http404Pattern.hasMatch(stderrLower);
+}
+
+String _formatGhUploadPath(String filePath, {required String normalizedRoot}) {
+  final normalizedFile = p.normalize(p.absolute(filePath));
+  if (normalizedRoot.contains('#') &&
+      p.isWithin(normalizedRoot, normalizedFile)) {
+    return p.relative(normalizedFile, from: normalizedRoot);
+  }
+  return filePath;
+}
+
+String _versionFromTag(String tag) {
+  final dashMatches = _dashVersionPattern.allMatches(tag);
+  if (dashMatches.isNotEmpty) {
+    return tag.substring(dashMatches.last.end);
+  }
+  if (_leadingVersionVPattern.hasMatch(tag)) {
     return tag.substring(1);
   }
   return tag;
@@ -378,22 +465,4 @@ String _selectPrimaryNotes(LocalizedNotes notes) {
     }
   }
   return '';
-}
-
-bool _isSafeFlatFileName(String name) =>
-    name.isNotEmpty &&
-    name.trim() == name &&
-    name != '.' &&
-    !name.contains('/') &&
-    !name.contains(r'\') &&
-    !name.contains(':') &&
-    !name.contains('..') &&
-    !name.contains('\x00');
-
-String _firstNonEmpty(String primary, String secondary) {
-  final a = primary.trim();
-  if (a.isNotEmpty) {
-    return a;
-  }
-  return secondary.trim();
 }

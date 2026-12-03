@@ -155,9 +155,16 @@ void main() {
         storeXml,
         contains('Description="Fast &lt;reliable&gt; &amp; secure"'),
       );
-      expect(storeXml, contains('<rescap:Capability Name="runFullTrust" />'));
-      expect(storeXml, contains('<Capability Name="internetClient" />'));
-      expect(storeXml, contains('<uap:Capability Name="documentsLibrary" />'));
+      expect(
+        storeXml,
+        contains(
+          '  <Capabilities>\n'
+          '    <Capability Name="internetClient" />\n'
+          '    <uap:Capability Name="documentsLibrary" />\n'
+          '    <rescap:Capability Name="runFullTrust" />\n'
+          '  </Capabilities>',
+        ),
+      );
 
       const sideloadConfig = MsixConfig(
         identityName: 'Acme.MyApp',
@@ -170,6 +177,158 @@ void main() {
       final sideloadXml = generateAppxManifestXml(sideloadConfig, version);
       expect(sideloadXml, contains('Version="2.4.7.89"'));
     });
+
+    test(
+      'sorts and deduplicates all 4 XSD capability tiers and rejects empty '
+      'prefixed names',
+      () {
+        const version = AppVersion(versionName: '1.0.0', buildNumber: 1);
+        const capConfig = MsixConfig(
+          identityName: 'Acme.CapApp',
+          publisher: 'CN=Acme',
+          displayName: 'Cap App',
+          publisherDisplayName: 'Acme',
+          executable: 'bin/cap_app.exe',
+          architecture: 'ARM64',
+          logoPath: 'Assets/CustomLogo.png',
+          capabilities: [
+            'device:microphone',
+            'runFullTrust',
+            'webcam',
+            'documentsLibrary',
+            'internetClient',
+            'rescap:runFullTrust',
+            'device:webcam',
+            'uap:picturesLibrary',
+            'privateNetworkClientServer',
+          ],
+        );
+
+        final xml = generateAppxManifestXml(capConfig, version);
+        expect(xml, contains('ProcessorArchitecture="arm64"'));
+        expect(xml, contains(r'Executable="bin\cap_app.exe"'));
+        expect(xml, contains(r'<Logo>Assets\CustomLogo.png</Logo>'));
+        expect(
+          xml,
+          contains(
+            '  <Capabilities>\n'
+            '    <Capability Name="internetClient" />\n'
+            '    <Capability Name="privateNetworkClientServer" />\n'
+            '    <uap:Capability Name="documentsLibrary" />\n'
+            '    <uap:Capability Name="picturesLibrary" />\n'
+            '    <rescap:Capability Name="runFullTrust" />\n'
+            '    <DeviceCapability Name="microphone" />\n'
+            '    <DeviceCapability Name="webcam" />\n'
+            '  </Capabilities>',
+          ),
+        );
+
+        for (final badCap in const [
+          'rescap:',
+          'rescap:   ',
+          'uap:',
+          'device:',
+        ]) {
+          expect(
+            () => generateAppxManifestXml(
+              MsixConfig(
+                identityName: 'Acme.App',
+                publisher: 'CN=Acme',
+                displayName: 'App',
+                publisherDisplayName: 'Acme',
+                executable: 'app.exe',
+                capabilities: [badCap],
+              ),
+              version,
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+          );
+        }
+      },
+    );
+
+    test(
+      'rejects illegal XML 1.0 control chars and unsafe executable/logoPath',
+      () {
+        const version = AppVersion(versionName: '1.0.0', buildNumber: 1);
+
+        // Illegal XML 1.0 control character (U+0007 BELL).
+        expect(
+          () => generateAppxManifestXml(
+            const MsixConfig(
+              identityName: 'Acme.App',
+              publisher: 'CN=Acme',
+              displayName: 'Bad\x07Name',
+              publisherDisplayName: 'Acme',
+              executable: 'app.exe',
+            ),
+            version,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        // Unsafe executable / logoPath (absolute paths and .. traversal).
+        for (final badPath in const [
+          '/abs/app.exe',
+          r'C:\Windows\app.exe',
+          '../escape.exe',
+          'bin/../app.exe',
+          'bin/',
+        ]) {
+          expect(
+            () => generateAppxManifestXml(
+              MsixConfig(
+                identityName: 'Acme.App',
+                publisher: 'CN=Acme',
+                displayName: 'App',
+                publisherDisplayName: 'Acme',
+                executable: badPath,
+              ),
+              version,
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+          );
+          expect(
+            () => generateAppxManifestXml(
+              MsixConfig(
+                identityName: 'Acme.App',
+                publisher: 'CN=Acme',
+                displayName: 'App',
+                publisherDisplayName: 'Acme',
+                executable: 'app.exe',
+                logoPath: badPath,
+              ),
+              version,
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+          );
+        }
+      },
+    );
 
     test('rejects invalid MsixConfig or out-of-range version', () {
       const badConfig = MsixConfig(
@@ -399,6 +558,66 @@ void main() {
         );
       },
     );
+
+    test(
+      'handles > inside quoted Identity attributes, ignores <Identity-Foo>, '
+      'and defaults omitted ProcessorArchitecture on .msix to neutral',
+      () async {
+        const quotedXml =
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<Package>\n'
+            '  <Identity-Foo Name="Wrong.App" Publisher="CN=Wrong" '
+            'Version="9.9.9.0" />\n'
+            '  <Identity Name="Acme.Quoted" Publisher="CN=Acme > Corp" '
+            'Version="1.2.3.0" />\n'
+            '</Package>\n';
+        final msix = writeFakeMsix('dist/quoted.msix', quotedXml);
+        final ctx = makeContext();
+
+        final info = await verifyWindowsArtifact(ctx, msix.path);
+        expect(info.identityName, 'Acme.Quoted');
+        expect(info.publisher, 'CN=Acme > Corp');
+        expect(info.version, '1.2.3.0');
+        expect(info.processorArchitecture, 'neutral');
+
+        // Matches expectedMsix with architecture: 'neutral'.
+        const neutralConfig = MsixConfig(
+          identityName: 'Acme.Quoted',
+          publisher: 'CN=Acme > Corp',
+          displayName: 'Quoted',
+          publisherDisplayName: 'Acme',
+          executable: 'app.exe',
+          architecture: 'neutral',
+        );
+        final verifiedNeutral = await verifyWindowsArtifact(
+          ctx,
+          msix.path,
+          expectedMsix: neutralConfig,
+        );
+        expect(verifiedNeutral.processorArchitecture, 'neutral');
+
+        // Fails when expectedMsix requires x64.
+        const x64Config = MsixConfig(
+          identityName: 'Acme.Quoted',
+          publisher: 'CN=Acme > Corp',
+          displayName: 'Quoted',
+          publisherDisplayName: 'Acme',
+          executable: 'app.exe',
+        );
+        await expectLater(
+          verifyWindowsArtifact(ctx, msix.path, expectedMsix: x64Config),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having(
+                  (e) => e.message,
+                  'mismatch',
+                  contains('ProcessorArchitecture'),
+                ),
+          ),
+        );
+      },
+    );
   });
 
   group('buildWindowsMsix & windowsBuildMsix', () {
@@ -411,6 +630,11 @@ void main() {
         File(
           p.join(bundleDir.path, 'my_app.exe'),
         ).writeAsBytesSync([0x4d, 0x5a]);
+        // Default StoreLogo.png in projectDir must be staged automatically even
+        // when config.logoPath is null.
+        File(p.join(root.path, 'Assets', 'StoreLogo.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([0x89, 0x50, 0x4e, 0x47]);
 
         final calls = <_CapturedCall>[];
         final ctx = makeContext(
@@ -431,6 +655,12 @@ void main() {
               );
               expect(
                 File(p.join(stagingDir.path, 'my_app.exe')).existsSync(),
+                isTrue,
+              );
+              expect(
+                File(
+                  p.join(stagingDir.path, 'Assets', 'StoreLogo.png'),
+                ).existsSync(),
                 isTrue,
               );
               ZipWriter.zipDirectory(stagingDir, outFile);
@@ -514,7 +744,8 @@ void main() {
           outputPath: outPath,
           version: const AppVersion(versionName: '1.5.0', buildNumber: 12),
           signer: const StoreThumbprintSigner(thumbprint: sampleThumbprint),
-          dartDefines: const ['ENV=prod'],
+          dartDefines: const {'ENV': 'prod', 'API_TIER': 'release'},
+          dartDefineFromFile: const ['config/prod.json'],
           host: winHost,
           kitsRoot: kitsRoot,
         );
@@ -528,7 +759,9 @@ void main() {
           '--release',
           '--build-name=1.5.0',
           '--build-number=12',
+          '--dart-define=API_TIER=release',
           '--dart-define=ENV=prod',
+          '--dart-define-from-file=config/prod.json',
         ]);
         // MakeAppx pack -> signtool sign -> signtool verify /pa /v
         expect(calls.map((c) => c.argv.take(2).toList()).toList(), [
@@ -536,6 +769,55 @@ void main() {
           [r'C:\Kits\signtool.exe', 'sign'],
           [r'C:\Kits\signtool.exe', 'verify'],
         ]);
+      },
+    );
+
+    test(
+      'rejects control chars or = in dartDefines and dartDefineFromFile',
+      () async {
+        final ctx = makeContext();
+        for (final badDefines in const <Map<String, String>>[
+          {'BAD=KEY': '1'},
+          {'BAD\nKEY': '1'},
+          {'KEY': 'bad\rvalue'},
+          {'KEY': 'bad\x00value'},
+        ]) {
+          await expectLater(
+            buildWindowsMsix(
+              ctx,
+              config: baseStoreConfig,
+              outputPath: p.join(root.path, 'out.msix'),
+              version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+              dartDefines: badDefines,
+              host: winHost,
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+          );
+        }
+
+        await expectLater(
+          buildWindowsMsix(
+            ctx,
+            config: baseStoreConfig,
+            outputPath: p.join(root.path, 'out.msix'),
+            version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+            dartDefineFromFile: const ['bad\npath.json'],
+            host: winHost,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
       },
     );
 
@@ -598,11 +880,13 @@ void main() {
           r'C:\dart\bin\dart.exe',
           'run',
           'msix:create',
+          '--build-windows',
+          'false',
           '--output-path',
           p.join(root.path, 'dist'),
           '--output-name',
           'app_store',
-          '--msix-version',
+          '--version',
           '2.1.0.0',
           '--identity-name',
           baseStoreConfig.identityName,
@@ -615,6 +899,88 @@ void main() {
           '--architecture',
           'x64',
           '--store',
+        ]);
+      },
+    );
+
+    test(
+      'MsixPackagingTool.dartMsix sideload with signer disables msix signing '
+      'and certificate installation',
+      () async {
+        const sideloadConfig = MsixConfig(
+          identityName: 'Acme.Sideload',
+          publisher: 'CN=Acme',
+          displayName: 'Sideload App',
+          publisherDisplayName: 'Acme',
+          executable: 'my_app.exe',
+          architecture: 'X64',
+          forMicrosoftStore: false,
+        );
+        final ran = <List<String>>[];
+        final calls = <_CapturedCall>[];
+        final outPath = p.join(root.path, 'dist', 'app_sideload.msix');
+        final xml = generateAppxManifestXml(
+          sideloadConfig,
+          const AppVersion(versionName: '2.1.0', buildNumber: 9),
+        );
+
+        final ctx = makeContext(
+          tools: {
+            'dart': r'C:\dart\bin\dart.exe',
+            'signtool.exe': r'C:\Kits\signtool.exe',
+          },
+          onRun: (argv, cwd) async {
+            ran.add(argv);
+            writeFakeMsix('dist/app_sideload.msix', xml);
+            return ExitCode.success;
+          },
+          onCapture: (call) async {
+            calls.add(call);
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+
+        await buildWindowsMsix(
+          ctx,
+          config: sideloadConfig,
+          outputPath: outPath,
+          version: const AppVersion(versionName: '2.1.0', buildNumber: 9),
+          runFlutterBuild: false,
+          packagingTool: MsixPackagingTool.dartMsix,
+          signer: const StoreThumbprintSigner(thumbprint: sampleThumbprint),
+          host: winHost,
+        );
+
+        expect(ran.single, [
+          r'C:\dart\bin\dart.exe',
+          'run',
+          'msix:create',
+          '--build-windows',
+          'false',
+          '--output-path',
+          p.join(root.path, 'dist'),
+          '--output-name',
+          'app_sideload',
+          '--version',
+          '2.1.0.9',
+          '--identity-name',
+          sideloadConfig.identityName,
+          '--publisher',
+          sideloadConfig.publisher,
+          '--display-name',
+          sideloadConfig.displayName,
+          '--publisher-display-name',
+          sideloadConfig.publisherDisplayName,
+          '--architecture',
+          'x64',
+          '--sign-msix',
+          'false',
+          '--install-certificate',
+          'false',
+        ]);
+        expect(calls.map((c) => c.argv.take(2).toList()).toList(), [
+          [r'C:\Kits\signtool.exe', 'sign'],
+          [r'C:\Kits\signtool.exe', 'verify'],
         ]);
       },
     );
@@ -644,7 +1010,7 @@ void main() {
             if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
               return (
                 exitCode: ExitCode.success,
-                stdout: '$sampleThumbprint\n',
+                stdout: 'IMPORTED:$sampleThumbprint\n',
                 stderr: '',
               );
             }
@@ -754,6 +1120,33 @@ void main() {
         r'C:\Kits\signtool.exe',
         'verify',
       ]);
+    });
+
+    test('WiX build rejects neutral and arm architectures', () async {
+      final wxs = File(p.join(root.path, 'product.wxs'))
+        ..writeAsStringSync('<Wix />');
+      final ctx = makeContext(tools: {'wix': r'C:\WiX\wix.exe'});
+
+      for (final badArch in const ['neutral', 'arm', 'mips']) {
+        await expectLater(
+          buildWindowsInstaller(
+            ctx,
+            installer: WixInstallerConfig(
+              sourcePaths: [wxs.path],
+              outputPath: p.join(root.path, 'out.msi'),
+              architecture: badArch,
+            ),
+            host: winHost,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      }
     });
 
     test('returns ExitCode.missingTool when ISCC.exe is absent', () async {

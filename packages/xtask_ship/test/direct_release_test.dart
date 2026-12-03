@@ -82,28 +82,38 @@ void main() {
   );
 
   group('generateSha256Sums', () {
-    test('produces sorted GNU sha256sum lines matching FIPS 180-4 vectors', () {
-      final fileZ = File(p.join(root.path, 'z_empty.bin'))
-        ..writeAsBytesSync(const []);
-      final fileA = File(p.join(root.path, 'a_abc.txt'))
-        ..writeAsBytesSync(utf8.encode('abc'));
+    test(
+      'produces sorted GNU sha256sum lines matching FIPS 180-4 vectors '
+      'via streaming SHA-256',
+      () async {
+        final fileZ = File(p.join(root.path, 'z_empty.bin'))
+          ..writeAsBytesSync(const []);
+        final fileA = File(p.join(root.path, 'a_abc.txt'))
+          ..writeAsBytesSync(utf8.encode('abc'));
+        // NIST FIPS 180-4 1,000,000 'a' vector (exercises multi-chunk stream).
+        final fileM = File(p.join(root.path, 'm_million.txt'))
+          ..writeAsBytesSync(List<int>.filled(1000000, 0x61));
 
-      final sums = generateSha256Sums([fileZ, fileA]);
+        final sums = await generateSha256Sums([fileZ, fileM, fileA]);
 
-      // Known NIST FIPS 180-4 SHA-256 vectors:
-      const abcDigest =
-          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
-      const emptyDigest =
-          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-      expect(
-        sums,
-        '$abcDigest  a_abc.txt\n'
-        '$emptyDigest  z_empty.bin\n',
-      );
-      expect(generateSha256Sums(const []), '');
-    });
+        // Known NIST FIPS 180-4 SHA-256 vectors:
+        const abcDigest =
+            'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+        const millionADigest =
+            'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0';
+        const emptyDigest =
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+        expect(
+          sums,
+          '$abcDigest  a_abc.txt\n'
+          '$millionADigest  m_million.txt\n'
+          '$emptyDigest  z_empty.bin\n',
+        );
+        expect(await generateSha256Sums(const []), '');
+      },
+    );
 
-    test('rejects duplicate basenames and missing files', () {
+    test('rejects duplicate basenames and missing files', () async {
       final f1 = File(p.join(root.path, 'win', 'app.zip'))
         ..createSync(recursive: true)
         ..writeAsStringSync('win');
@@ -111,8 +121,8 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync('mac');
 
-      expect(
-        () => generateSha256Sums([f1, f2]),
+      await expectLater(
+        generateSha256Sums([f1, f2]),
         throwsA(
           isA<ShipException>()
               .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
@@ -120,8 +130,8 @@ void main() {
         ),
       );
 
-      expect(
-        () => generateSha256Sums([File(p.join(root.path, 'missing.zip'))]),
+      await expectLater(
+        generateSha256Sums([File(p.join(root.path, 'missing.zip'))]),
         throwsA(
           isA<ShipException>().having(
             (e) => e.exitCode,
@@ -230,7 +240,7 @@ void main() {
         ]);
         expect(calls[1].stdin, '- Added Windows installer\n- Fixed crash');
 
-        // 3. gh release upload --clobber with both assets + SHA256SUMS.txt
+        // 3. gh release upload --clobber -- with both assets + SHA256SUMS.txt
         expect(calls[2].argv, [
           '/usr/bin/gh',
           'release',
@@ -239,6 +249,7 @@ void main() {
           '--repo',
           'acme/myapp',
           '--clobber',
+          '--',
           winExe.path,
           macDmg.path,
           capturedSumsPath,
@@ -291,6 +302,7 @@ void main() {
           'release',
           'upload',
           'v2.0.0',
+          '--',
           asset.path,
         ]);
       },
@@ -306,7 +318,7 @@ void main() {
           tools: {'gh': '/usr/bin/gh'},
           onCapture: (call) async {
             if (call.argv[2] == 'view') {
-              return (exitCode: 1, stdout: '', stderr: 'not found');
+              return (exitCode: 1, stdout: '', stderr: 'release not found');
             }
             if (call.argv[2] == 'create') {
               return (exitCode: ExitCode.success, stdout: '', stderr: '');
@@ -420,6 +432,264 @@ void main() {
           ),
           ExitCode.invalidFile,
         );
+        // draft + latest is invalid on GitHub Releases.
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [f1.path],
+              draft: true,
+              latest: true,
+            ),
+          ),
+          ExitCode.invalidFile,
+        );
+        // Checksum file names with CR/LF or `#` are refused.
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [f1.path],
+              checksumFileName: 'SUMS\n.txt',
+            ),
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [f1.path],
+              checksumFileName: 'SUMS#1.txt',
+            ),
+          ),
+          ExitCode.invalidFile,
+        );
+        // Asset basenames containing `#` are refused.
+        final hashAsset = File(p.join(root.path, 'app#1.zip'))
+          ..writeAsStringSync('hash');
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(tag: 'v1.0.0', assets: [hashAsset.path]),
+          ),
+          ExitCode.invalidFile,
+        );
+      },
+    );
+
+    test(
+      'fails immediately when gh release view returns auth error (exit 4) or '
+      'transient non-404 error without calling gh release create',
+      () async {
+        final asset = File(p.join(root.path, 'app.exe'))
+          ..writeAsStringSync('binary');
+
+        // 1. Exit 4 (gh auth failure) must never call create.
+        final authCalls = <_CapturedCall>[];
+        final authCtx = makeContext(
+          tools: {'gh': '/usr/bin/gh'},
+          onCapture: (call) async {
+            authCalls.add(call);
+            return (
+              exitCode: 4,
+              stdout: '',
+              stderr: 'authentication required',
+            );
+          },
+        );
+        expect(
+          await shipDirectRelease(
+            authCtx,
+            DirectReleaseConfig(
+              tag: 'v4.0.0',
+              assets: [asset.path],
+              draft: true,
+            ),
+          ),
+          ExitCode.taskFailed,
+        );
+        expect(authCalls, hasLength(1));
+        expect(authCalls.single.argv[2], 'view');
+
+        // 2. Exit 1 with HTTP 502 transient error must never call create.
+        final transientCalls = <_CapturedCall>[];
+        final transientCtx = makeContext(
+          tools: {'gh': '/usr/bin/gh'},
+          onCapture: (call) async {
+            transientCalls.add(call);
+            return (exitCode: 1, stdout: '', stderr: 'HTTP 502: Bad Gateway');
+          },
+        );
+        expect(
+          await shipDirectRelease(
+            transientCtx,
+            DirectReleaseConfig(
+              tag: 'v4.0.0',
+              assets: [asset.path],
+              draft: true,
+            ),
+          ),
+          ExitCode.taskFailed,
+        );
+        expect(transientCalls, hasLength(1));
+
+        // 3. Exit 1 with HTTP 404 DOES proceed to gh release create.
+        final notFoundCalls = <_CapturedCall>[];
+        final notFoundCtx = makeContext(
+          tools: {'gh': '/usr/bin/gh'},
+          onCapture: (call) async {
+            notFoundCalls.add(call);
+            if (call.argv[2] == 'view') {
+              return (exitCode: 1, stdout: '', stderr: 'HTTP 404: Not Found');
+            }
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+        expect(
+          await shipDirectRelease(
+            notFoundCtx,
+            DirectReleaseConfig(
+              tag: 'v4.0.0',
+              assets: [asset.path],
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.success,
+        );
+        expect(notFoundCalls.map((c) => c.argv[2]).toList(), [
+          'view',
+          'create',
+          'upload',
+        ]);
+      },
+    );
+
+    test(
+      'passes repo-relative asset paths when workspace root contains `#` and '
+      'does not mangle non-version `-v` or leading `v` tags',
+      () async {
+        final hashRoot = Directory.systemTemp.createTempSync(
+          'xtask_ship_hash#root_',
+        );
+        addTearDown(() {
+          if (hashRoot.existsSync()) {
+            hashRoot.deleteSync(recursive: true);
+          }
+        });
+
+        File(p.join(hashRoot.path, 'CHANGELOG.md')).writeAsStringSync(
+          '# Changelog\n\n'
+          '## my-vibe-1.0.0\n\n- Kept vibe tag intact.\n\n'
+          '## version-2.0.0\n\n- Kept version prefix intact.\n\n'
+          '## 3.1.4\n\n- Extracted prefixed semver.\n',
+        );
+        final asset = File(p.join(hashRoot.path, 'dist', 'app.zip'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('payload');
+
+        final calls = <_CapturedCall>[];
+        final hashCtx = VerbContext(
+          args: const [],
+          env: const {},
+          root: hashRoot.path,
+          workingDirectory: hashRoot.path,
+          log: logs.add,
+          start: (_, {workingDirectory}) async => ExitCode.success,
+          locateWith:
+              (
+                name, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+              }) => name == 'gh' ? '/usr/bin/gh' : null,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                calls.add((
+                  argv: List<String>.from(argv),
+                  workingDirectory: workingDirectory,
+                  stdin: stdin,
+                ));
+                if (argv[2] == 'view') {
+                  return (
+                    exitCode: 1,
+                    stdout: '',
+                    stderr: 'release not found',
+                  );
+                }
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
+
+        // 1. Tag `my-vibe-1.0.0` must NOT strip `-v` from `-vibe`, and asset
+        // under `#` root must be passed as repo-relative path after `--`.
+        expect(
+          await shipDirectRelease(
+            hashCtx,
+            DirectReleaseConfig(
+              tag: 'my-vibe-1.0.0',
+              assets: [asset.path],
+              releaseNotes: const ChangelogReleaseNotes(),
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.success,
+        );
+        expect(calls[1].stdin, '- Kept vibe tag intact.');
+        expect(calls[2].workingDirectory, hashRoot.path);
+        expect(calls[2].argv, [
+          '/usr/bin/gh',
+          'release',
+          'upload',
+          'my-vibe-1.0.0',
+          '--clobber',
+          '--',
+          p.join('dist', 'app.zip'),
+        ]);
+
+        // 2. Tag `version-2.0.0` must NOT strip leading `v` from `version`.
+        calls.clear();
+        expect(
+          await shipDirectRelease(
+            hashCtx,
+            DirectReleaseConfig(
+              tag: 'version-2.0.0',
+              assets: [asset.path],
+              releaseNotes: const ChangelogReleaseNotes(),
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.success,
+        );
+        expect(calls[1].stdin, '- Kept version prefix intact.');
+
+        // 3. Tag `app-v3.1.4` DOES strip `-v` before digit.
+        calls.clear();
+        expect(
+          await shipDirectRelease(
+            hashCtx,
+            DirectReleaseConfig(
+              tag: 'app-v3.1.4',
+              assets: [asset.path],
+              releaseNotes: const ChangelogReleaseNotes(),
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.success,
+        );
+        expect(calls[1].stdin, '- Extracted prefixed semver.');
       },
     );
   });

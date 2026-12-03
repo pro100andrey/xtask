@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'platform.dart';
 import 'secret.dart';
 import 'windows_config.dart';
@@ -19,23 +20,42 @@ const defaultWindowsKitsRoot = r'C:\Program Files (x86)\Windows Kits';
 
 final _dottedVersionPattern = RegExp(r'^[0-9]+(?:\.[0-9]+)*$');
 final _sha1ThumbprintPattern = RegExp(r'^[0-9A-Fa-f]{40}$');
+final _importedThumbprintPattern = RegExp(
+  r'^IMPORTED:([0-9A-Fa-f]{40})$',
+  caseSensitive: false,
+);
+final _existingThumbprintPattern = RegExp(
+  r'^EXISTING:([0-9A-Fa-f]{40})$',
+  caseSensitive: false,
+);
 final _digestAlgorithmPattern = RegExp(r'^[A-Za-z0-9-]+$');
 final _storeNamePattern = RegExp(r'^[A-Za-z0-9_.-]+$');
 
 const _psImportPfxScript =
     r"$ErrorActionPreference = 'Stop'; "
     r'$pfxPath = $env:XTASK_WIN_PFX_PATH; '
-    r'$pwd = $env:XTASK_WIN_PFX_PASSWORD; '
+    r'$pfxPassword = $env:XTASK_WIN_PFX_PASSWORD; '
     r"$ns = 'System.Security.Cryptography.X509Certificates'; "
     r'$flagsType = [type]"$ns.X509KeyStorageFlags"; '
     r'$flags = $flagsType::UserKeySet -bor $flagsType::PersistKeySet; '
     r'$cert = New-Object -TypeName "$ns.X509Certificate2" '
-    r'-ArgumentList @($pfxPath, $pwd, $flags); '
+    r'-ArgumentList @($pfxPath, $pfxPassword, '
+    '[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]'
+    r'$flags); '
+    'try { '
+    r'$thumb = $cert.Thumbprint; '
+    r'$existed = Test-Path -LiteralPath '
+    r'"Cert:\CurrentUser\My\$($cert.Thumbprint)"; '
+    r'if (-not $existed) { '
     r'$store = New-Object -TypeName "$ns.X509Store" '
     "-ArgumentList @('My', 'CurrentUser'); "
     r'$store.Open(([type]"$ns.OpenFlags")::ReadWrite); '
     r'try { $store.Add($cert) } finally { $store.Close() }; '
-    r'Write-Output $cert.Thumbprint';
+    r'Write-Output "IMPORTED:$thumb" '
+    '} else { '
+    r'Write-Output "EXISTING:$thumb" '
+    '} '
+    r'} finally { $cert.Dispose() }';
 
 const _psRemoveCertScript =
     r"$ErrorActionPreference = 'Stop'; "
@@ -90,7 +110,9 @@ final class WindowsSigningSession {
 /// Checks [VerbContext.which] first; when not found on `PATH`, scans
 /// `<kitsRoot>/10/bin/<version>/<architecture>/<toolName>` (defaulting
 /// [kitsRoot] to `ProgramFiles(x86)\Windows Kits` or [defaultWindowsKitsRoot])
-/// and returns the match from the highest dotted numeric SDK version.
+/// and returns the match from the highest dotted numeric SDK version. When
+/// [architecture] is `'x64'` and no `x64` binary is present, falls back to
+/// `'arm64'` and then `'x86'`.
 String? locateWindowsSdkTool(
   VerbContext context,
   String toolName, {
@@ -98,8 +120,8 @@ String? locateWindowsSdkTool(
   Directory? kitsRoot,
   String architecture = 'x64',
 }) {
-  _validateFlatName(toolName, 'toolName');
-  _validateFlatName(architecture, 'architecture');
+  validateFlatFileName(toolName, 'toolName');
+  validateFlatFileName(architecture, 'architecture');
 
   final effectiveHost = host ?? ShipHost.current();
   final onPath = context.which(toolName);
@@ -143,10 +165,16 @@ String? locateWindowsSdkTool(
   }
 
   versionDirs.sort((a, b) => _compareVersionLists(b.version, a.version));
-  for (final entry in versionDirs) {
-    final candidate = p.join(entry.dir.path, architecture, toolName);
-    if (FileSystemEntity.isFileSync(candidate)) {
-      return candidate;
+  final candidateArchs = <String>[
+    architecture,
+    if (architecture.toLowerCase() == 'x64') ...const ['arm64', 'x86'],
+  ];
+  for (final arch in candidateArchs) {
+    for (final entry in versionDirs) {
+      final candidate = p.join(entry.dir.path, arch, toolName);
+      if (FileSystemEntity.isFileSync(candidate)) {
+        return candidate;
+      }
     }
   }
   return null;
@@ -165,6 +193,7 @@ Future<T> withWindowsSigning<T>(
   Future<T> Function(WindowsSigningSession session) body, {
   ShipHost? host,
   Directory? kitsRoot,
+  InterruptTeardownRunner? interruptTeardown,
 }) => Future<T>.sync(() {
   final effectiveHost = host ?? ShipHost.current();
   _requireWindowsHost(effectiveHost, operation: 'Windows code signing');
@@ -292,11 +321,13 @@ Future<T> withWindowsSigning<T>(
         }
 
         final shellPath = powershellPath!;
-        final importedThumbprint = await _importEphemeralPfx(
+        final imported = await _importEphemeralPfx(
           context,
           powershellPath: shellPath,
           pfxPath: pfxFile.path,
           password: resolvedPassword,
+          host: host,
+          interruptTeardown: interruptTeardown,
         );
 
         try {
@@ -305,16 +336,20 @@ Future<T> withWindowsSigning<T>(
               null,
               signer: signer,
               signtoolPath: signtoolPath,
-              thumbprint: importedThumbprint,
+              thumbprint: imported.thumbprint,
               pfxPath: pfxFile.path,
             ),
           );
         } finally {
-          await _removeEphemeralCert(
-            context,
-            powershellPath: shellPath,
-            thumbprint: importedThumbprint,
-          );
+          if (imported.imported) {
+            await _removeEphemeralCert(
+              context,
+              powershellPath: shellPath,
+              thumbprint: imported.thumbprint,
+              host: host,
+              interruptTeardown: interruptTeardown,
+            );
+          }
         }
       }, prefix: 'xtask_win_sign_');
   }
@@ -331,6 +366,7 @@ Future<void> signWindowsBinary(
   WindowsSigner? signer,
   ShipHost? host,
   Directory? kitsRoot,
+  InterruptTeardownRunner? interruptTeardown,
 }) async {
   if ((session == null) == (signer == null)) {
     throw ArgumentError('provide exactly one of `session` or `signer`');
@@ -349,8 +385,9 @@ Future<void> signWindowsBinary(
         host: effectiveHost,
         kitsRoot: kitsRoot,
       ),
-      host: effectiveHost,
+      host: host,
       kitsRoot: kitsRoot,
+      interruptTeardown: interruptTeardown,
     );
     return;
   }
@@ -439,6 +476,8 @@ Future<void> signWindowsBinary(
           'sign',
           '/sha1',
           active.thumbprint!,
+          '/s',
+          'My',
           '/fd',
           digestAlgorithm.trim(),
           '/tr',
@@ -473,10 +512,9 @@ Future<void> signWindowsBinary(
     throw const ShipException('Windows binary signing cancelled (interrupted)');
   }
   if (result.exitCode != ExitCode.success) {
-    final detail = _sanitizeSecret(
-      _firstNonEmpty(result.stderr, result.stdout),
-      secretToSanitize,
-    );
+    final detail = redactSecrets(summarizeProcessOutput(result), [
+      ?secretToSanitize,
+    ]);
     throw ShipException(
       'failed to sign `$filePath` (exit ${result.exitCode})'
       '${detail.isEmpty ? '' : ': $detail'}',
@@ -538,7 +576,7 @@ Future<void> verifyWindowsSignature(
     );
   }
   if (result.exitCode != ExitCode.success) {
-    final detail = _firstNonEmpty(result.stderr, result.stdout);
+    final detail = summarizeProcessOutput(result);
     throw ShipException(
       'Authenticode signature verification failed for `$filePath` '
       '(exit ${result.exitCode})${detail.isEmpty ? '' : ': $detail'}',
@@ -549,11 +587,13 @@ Future<void> verifyWindowsSignature(
   }
 }
 
-Future<String> _importEphemeralPfx(
+Future<({String thumbprint, bool imported})> _importEphemeralPfx(
   VerbContext context, {
   required String powershellPath,
   required String pfxPath,
   required String password,
+  required ShipHost? host,
+  required InterruptTeardownRunner? interruptTeardown,
 }) async {
   final result = await context.capture(
     [
@@ -566,16 +606,34 @@ Future<String> _importEphemeralPfx(
     workingDirectory: context.root,
     env: {'XTASK_WIN_PFX_PATH': pfxPath, 'XTASK_WIN_PFX_PASSWORD': password},
   );
+  // Parse stdout BEFORE checking context.isInterrupted so an interruption
+  // arriving after PowerShell imported the certificate still cleans it up.
+  final parsed = _parseImportPfxOutput(result.stdout);
   if (context.isInterrupted) {
+    if (parsed != null && parsed.imported) {
+      await _removeEphemeralCert(
+        context,
+        powershellPath: powershellPath,
+        thumbprint: parsed.thumbprint,
+        host: host,
+        interruptTeardown: interruptTeardown,
+      );
+    }
     throw const ShipException(
       'interrupted while importing ephemeral PFX certificate',
     );
   }
   if (result.exitCode != ExitCode.success) {
-    final detail = _sanitizeSecret(
-      _firstNonEmpty(result.stderr, result.stdout),
-      password,
-    );
+    if (parsed != null && parsed.imported) {
+      await _removeEphemeralCert(
+        context,
+        powershellPath: powershellPath,
+        thumbprint: parsed.thumbprint,
+        host: host,
+        interruptTeardown: interruptTeardown,
+      );
+    }
+    final detail = redactSecrets(summarizeProcessOutput(result), [password]);
     throw ShipException(
       r'failed to import ephemeral PFX certificate into CurrentUser\My '
       '(exit ${result.exitCode})${detail.isEmpty ? '' : ': $detail'}',
@@ -584,29 +642,42 @@ Future<String> _importEphemeralPfx(
           : ExitCode.taskFailed,
     );
   }
+  if (parsed != null) {
+    return parsed;
+  }
+  throw const ShipException(
+    'PowerShell PFX import succeeded but returned no valid '
+    'IMPORTED:<thumbprint> or EXISTING:<thumbprint> marker',
+  );
+}
+
+({String thumbprint, bool imported})? _parseImportPfxOutput(String stdout) {
   final lines = const LineSplitter()
-      .convert(result.stdout)
+      .convert(stdout)
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .toList();
   for (final line in lines.reversed) {
-    if (_sha1ThumbprintPattern.hasMatch(line)) {
-      return line.toUpperCase();
+    if (_importedThumbprintPattern.firstMatch(line) case final m?) {
+      return (thumbprint: m.group(1)!.toUpperCase(), imported: true);
+    }
+    if (_existingThumbprintPattern.firstMatch(line) case final m?) {
+      return (thumbprint: m.group(1)!.toUpperCase(), imported: false);
     }
   }
-  throw const ShipException(
-    'PowerShell PFX import succeeded but returned no valid 40-character SHA-1 '
-    'thumbprint',
-  );
+  return null;
 }
 
 Future<void> _removeEphemeralCert(
   VerbContext context, {
   required String powershellPath,
   required String thumbprint,
+  required ShipHost? host,
+  required InterruptTeardownRunner? interruptTeardown,
 }) async {
   try {
-    final result = await context.capture(
+    final result = await runTeardownCommand(
+      context,
       [
         powershellPath,
         '-NoProfile',
@@ -616,9 +687,11 @@ Future<void> _removeEphemeralCert(
       ],
       workingDirectory: context.root,
       env: {'XTASK_WIN_CERT_THUMBPRINT': thumbprint},
+      host: host,
+      interruptTeardown: interruptTeardown,
     );
-    if (result.exitCode != ExitCode.success) {
-      final detail = _firstNonEmpty(result.stderr, result.stdout);
+    if (result != null && result.exitCode != ExitCode.success) {
+      final detail = summarizeProcessOutput(result);
       context.log(
         'warning: failed to remove ephemeral certificate `$thumbprint` from '
         'CurrentUser\\My (exit ${result.exitCode})'
@@ -663,18 +736,22 @@ String _requireSigntool(
 }
 
 String _requirePowerShell(VerbContext context) {
-  final path =
-      context.which('powershell') ??
-      context.which('powershell.exe') ??
-      context.which('pwsh');
-  if (path == null || path.isEmpty) {
-    throw const ShipException(
-      'PowerShell (`powershell` or `pwsh`) not found on PATH; required for '
-      'ephemeral PFX certificate import',
-      exitCode: ExitCode.missingTool,
-    );
+  for (final candidate in const [
+    'powershell',
+    'powershell.exe',
+    'pwsh',
+    'pwsh.exe',
+  ]) {
+    final path = context.which(candidate);
+    if (path != null && path.isNotEmpty) {
+      return path;
+    }
   }
-  return path;
+  throw const ShipException(
+    'PowerShell (`powershell` or `pwsh`) not found on PATH; required for '
+    'ephemeral PFX certificate import',
+    exitCode: ExitCode.missingTool,
+  );
 }
 
 Directory _defaultKitsDirectory(VerbContext context, ShipHost host) {
@@ -797,47 +874,18 @@ void _validateAzureTrustedSigner({
   _validateDigestAlgorithm(digestAlgorithm);
 }
 
-void _validateFlatName(String value, String paramName) {
-  if (value.isEmpty ||
-      value.trim() != value ||
-      value == '.' ||
-      value.contains('/') ||
-      value.contains(r'\') ||
-      value.contains(':') ||
-      value.contains('..') ||
-      value.contains('\x00')) {
-    throw ArgumentError.value(
-      value,
-      paramName,
-      'must be a flat name without path separators or `..`',
-    );
-  }
-}
-
 String _resolvePath(String root, String path) {
   final trimmed = path.trim();
-  if (trimmed.isEmpty) {
+  if (trimmed.isEmpty ||
+      trimmed.contains('\x00') ||
+      trimmed.contains('\r') ||
+      trimmed.contains('\n')) {
     throw const ShipException(
-      'file path must not be empty',
+      'file path must not be empty or contain control characters',
       exitCode: ExitCode.invalidFile,
     );
   }
   return p.isAbsolute(trimmed)
       ? p.normalize(trimmed)
       : p.normalize(p.join(root, trimmed));
-}
-
-String _firstNonEmpty(String primary, String secondary) {
-  final a = primary.trim();
-  if (a.isNotEmpty) {
-    return a;
-  }
-  return secondary.trim();
-}
-
-String _sanitizeSecret(String text, String? secret) {
-  if (secret == null || secret.isEmpty || text.isEmpty) {
-    return text;
-  }
-  return text.replaceAll(secret, '<redacted>');
 }

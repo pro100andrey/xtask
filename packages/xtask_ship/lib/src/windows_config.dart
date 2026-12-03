@@ -36,7 +36,8 @@ sealed class WindowsSigner {
 /// imported into `CurrentUser\My` via PowerShell with the password passed
 /// strictly through the child process environment (never CLI arguments),
 /// signed by SHA-1 thumbprint, and deleted from `CurrentUser\My` in a
-/// `finally` block.
+/// `finally` block (only when newly imported; pre-existing certificates are
+/// preserved).
 final class PfxSigner extends WindowsSigner {
   /// Creates a [PfxSigner].
   const PfxSigner({
@@ -279,7 +280,8 @@ final class WixInstallerConfig extends WindowsInstallerConfig {
   /// Optional WiX extension names or paths passed as `-ext <extension>`.
   final List<String> extensions;
 
-  /// Target installer architecture passed to `-arch` (default `x64`).
+  /// Target installer architecture passed to `-arch` (`x86`, `x64`, or
+  /// `arm64`; default `x64`).
   final String architecture;
 
   /// Optional explicit path to `wix` / `wix.exe` (falls back to `PATH` lookup).
@@ -401,11 +403,13 @@ final class MicrosoftStoreTarget {
   /// attaching the new package.
   final bool deleteOldPackages;
 
-  /// Optional localized release notes applied to `listings.<locale>`.
+  /// Optional localized release notes applied to existing `listings.<locale>`
+  /// entries.
   final ReleaseNotesSource? releaseNotes;
 
   /// Whether to poll `/submissions/{id}/status` after committing until
-  /// `Published` or terminal failure.
+  /// `Published` (or `PendingPublication` when [publishMode] is not
+  /// [MicrosoftStorePublishMode.immediate]) or terminal failure.
   final bool waitForCertification;
 
   /// Bounded polling wait schedule used when [waitForCertification] is `true`.

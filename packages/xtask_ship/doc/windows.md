@@ -8,12 +8,12 @@ checksums.
 ## Code Signing (`withWindowsSigning`)
 
 `withWindowsSigning` locates `signtool.exe` (via `PATH` or Windows Kits root
-scanning via `locateWindowsSdkTool`) and supports four `WindowsSigner`
-strategies:
+scanning via `locateWindowsSdkTool`, falling back from `x64` to `arm64` and
+`x86` when needed) and supports four `WindowsSigner` strategies:
 
 | Strategy | How it signs |
 | --- | --- |
-| `PfxSigner` | Default `ephemeralCertStore: true` imports `.pfx` into `CurrentUser\My` via PowerShell with the password passed strictly through the child environment (never CLI arguments), signs by SHA-1 thumbprint, and deletes the certificate from `CurrentUser\My` in `finally`. |
+| `PfxSigner` | Default `ephemeralCertStore: true` imports `.pfx` into `CurrentUser\My` via PowerShell (`powershell.exe` or `pwsh.exe`) with the password passed strictly through the child environment (never CLI arguments), signs by SHA-1 thumbprint (`/s My`), and removes the certificate from `CurrentUser\My` in `finally` (including on interruption) only if newly imported — pre-existing certificates are preserved. |
 | `AzureTrustedSigner` | Writes `metadata.json` (`Endpoint`, `CodeSigningAccountName`, `CertificateProfileName`) into scratch and invokes `signtool sign /dlib <Azure.CodeSigning.Dlib.dll> /dmdf <metadata.json>` with Microsoft's RFC 3161 timestamp server (`http://timestamp.acs.microsoft.com`). |
 | `StoreThumbprintSigner` | Signs with a certificate already installed in a Windows certificate store by 40-char SHA-1 thumbprint (`/sha1`). |
 | `CustomSignCommand` | Invokes a caller-supplied argument vector builder (for hardware HSM / cloud KMS signers). |
@@ -30,9 +30,11 @@ confirm signatures after signing.
   `AppVersion.msixSideloadVersion` produces `Major.Minor.Patch.Build` when
   `0 <= buildNumber <= 65535`.
 - **`windowsBuildMsix` (`buildWindowsMsix`):** Runs `flutter build windows
-  --release` when needed, generates an XML-escaped `AppxManifest.xml`
-  (`generateAppxManifestXml`), packages via `MakeAppx.exe`
-  (`MsixPackagingTool.makeAppx`) or `dart run msix:create`
+  --release` when needed (forwarding `dartDefines` as `Map<String, String>` and
+  `dartDefineFromFile` as `List<String>`), generates an XML-1.0-validated
+  `AppxManifest.xml` (`generateAppxManifestXml`) with XSD-ordered
+  `<Capabilities>`, packages via `MakeAppx.exe` (`MsixPackagingTool.makeAppx`)
+  or `dart run msix:create --build-windows false --version ...`
   (`MsixPackagingTool.dartMsix`), signs sideload builds when
   `forMicrosoftStore: false` (Store builds are re-signed by Microsoft on
   ingestion), and validates the archive via `verifyWindowsArtifact` (pure-Dart
@@ -40,8 +42,8 @@ confirm signatures after signing.
 - **`windowsBuildInstaller` (`buildWindowsInstaller`):** Signs application
   binaries first (`binariesToSign`), compiles either an Inno Setup script
   (`InnoSetupConfig` -> `ISCC.exe`) or WiX v4+ sources (`WixInstallerConfig`
-  -> `wix build`), then Authenticode-signs and verifies the resulting `.exe` or
-  `.msi` installer.
+  -> `wix build` for `x86`, `x64`, or `arm64`), then Authenticode-signs and
+  verifies the resulting `.exe` or `.msi` installer.
 
 ## Microsoft Store Submissions
 
@@ -56,20 +58,33 @@ confirm signatures after signing.
    `.appxbundle`, or `.msixupload`) and localized release notes (<= 1,500
    characters per locale).
 2. Refuses an existing pending submission unless `deletePendingSubmission: true`.
-3. Creates a submission, wraps `.msix`/`.appx` inputs into a `.msixupload` ZIP
-   if needed, updates listing release notes and publish settings
+3. Creates a submission, streams `.msix`/`.appx` inputs into a `.msixupload`
+   ZIP via `ZipWriter.writeSingleStoredFile` without buffering the whole package
+   in RAM, updates existing listing release notes and publish settings
    (`MicrosoftStorePublishMode.immediate`, `manual`, or `specificDate`, plus
-   optional `gradualRolloutPercentage`), and streams the `.msixupload` to the
-   Azure Blob SAS URL with `x-ms-blob-type: BlockBlob` (query tokens redacted
-   from logs and errors).
+   optional `gradualRolloutPercentage` nested under `packageDeliveryOptions`),
+   normalizes Partner Center SAS query `+` characters to `%2B`, and streams the
+   `.msixupload` to the Azure Blob SAS URL (single-shot `Put Blob` up to 32 MiB
+   `chunkThresholdBytes`, or automatic chunked 4 MiB `Put Block` + `Put Block
+   List` uploads for larger packages, with query tokens redacted from logs and
+   errors).
 4. Commits the submission and optionally polls certification status via
-   `pollUntil`. If commit succeeded and polling fails or times out, returns
-   `ExitCode.continuationFailed` (`4`).
+   `pollUntil` until `Published` (or `PendingPublication` for `manual` and
+   `specificDate` publish modes). If commit succeeded and polling fails or
+   times out, returns `ExitCode.continuationFailed` (`4`).
 
 ### `msstore` CLI (`microsoftStoreCliUpload`)
 
 `microsoftStoreCliUpload` (`msstoreCliUpload`) wraps Microsoft's official
-`msstore publish` CLI for teams already configured with `msstore reconfigure`.
+`msstore publish` CLI for teams already configured with `msstore reconfigure`:
+
+- Local `.msix`, `.msixbundle`, `.msixupload`, `.appx`, and `.appxbundle`
+  packages are passed via `-i <path>`.
+- HTTPS download URLs (for developer-hosted Win32/PWA listings), `.exe`/`.msi`
+  installers, and project directories are passed positionally.
+- `packageRolloutPercentage` accepts an integer (`1..100`) passed as `-prp`.
+- Non-zero `msstore` exit codes normalize to `ExitCode.taskFailed` (`1`), while
+  a missing `msstore` binary returns `ExitCode.missingTool` (`3`).
 
 ## Direct GitHub Releases
 

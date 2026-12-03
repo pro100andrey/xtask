@@ -175,6 +175,73 @@ void main() {
         ),
         throwsArgumentError,
       );
+      expect(
+        () => locateWindowsSdkTool(
+          ctx,
+          'signtool.exe\n',
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('falls back from x64 to arm64 then x86 when x64 is absent', () {
+      final ctx = makeContext();
+
+      // Only x86 present -> falls back to x86.
+      final x86Tool = File(
+        p.join(
+          kitsRoot.path,
+          '10',
+          'bin',
+          '10.0.22621.0',
+          'x86',
+          'signtool.exe',
+        ),
+      )..createSync(recursive: true);
+      expect(
+        locateWindowsSdkTool(
+          ctx,
+          'signtool.exe',
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        x86Tool.path,
+      );
+
+      // Adding arm64 -> x64 lookup prefers arm64 over x86.
+      final arm64Tool = File(
+        p.join(
+          kitsRoot.path,
+          '10',
+          'bin',
+          '10.0.26100.0',
+          'arm64',
+          'signtool.exe',
+        ),
+      )..createSync(recursive: true);
+      expect(
+        locateWindowsSdkTool(
+          ctx,
+          'signtool.exe',
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        arm64Tool.path,
+      );
+
+      // Explicit non-x64 architecture does not silently fall back.
+      expect(
+        locateWindowsSdkTool(
+          ctx,
+          'signtool.exe',
+          host: winHost,
+          kitsRoot: kitsRoot,
+          architecture: 'arm',
+        ),
+        isNull,
+      );
     });
   });
 
@@ -293,7 +360,7 @@ void main() {
               );
               return (
                 exitCode: ExitCode.success,
-                stdout: '$sampleThumbprint\r\n',
+                stdout: 'IMPORTED:$sampleThumbprint\r\n',
                 stderr: '',
               );
             }
@@ -327,18 +394,37 @@ void main() {
         // Three subprocess calls: import -> signtool -> remove.
         expect(calls, hasLength(3));
 
-        // 1. Import via env, NEVER in argv.
+        // 1. Import via env, NEVER in argv, uses $pfxPassword (never $pwd!),
+        // casts X509KeyStorageFlags, checks Test-Path, and disposes $cert.
         expect(calls[0].argv.first, r'C:\Windows\powershell.exe');
         expect(calls[0].argv.join(' '), isNot(contains(pfxPassword)));
+        expect(calls[0].argv.last, isNot(contains(r'$pwd')));
+        expect(calls[0].argv.last, contains(r'$pfxPassword'));
+        expect(
+          calls[0].argv.last,
+          contains(
+            '[System.Security.Cryptography.X509Certificates.'
+            r'X509KeyStorageFlags]$flags',
+          ),
+        );
+        expect(
+          calls[0].argv.last,
+          contains(
+            r'Test-Path -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)"',
+          ),
+        );
+        expect(calls[0].argv.last, contains(r'$cert.Dispose()'));
         expect(calls[0].env?['XTASK_WIN_PFX_PASSWORD'], pfxPassword);
         expect(calls[0].env?['XTASK_WIN_PFX_PATH'], isNotNull);
 
-        // 2. signtool sign /sha1 <UPPER> ...
+        // 2. signtool sign /sha1 <UPPER> /s My ...
         expect(calls[1].argv, [
           r'C:\Kits\signtool.exe',
           'sign',
           '/sha1',
           sampleThumbprint.toUpperCase(),
+          '/s',
+          'My',
           '/fd',
           'SHA256',
           '/tr',
@@ -364,6 +450,164 @@ void main() {
     );
 
     test(
+      r'preserves pre-existing certificate in CurrentUser\My when EXISTING '
+      'marker is emitted',
+      () async {
+        final target = File(p.join(root.path, 'app.exe'))
+          ..writeAsBytesSync([0x4d, 0x5a]);
+        final calls = <_CapturedCall>[];
+        final ctx = makeContext(
+          tools: {
+            'signtool.exe': r'C:\Kits\signtool.exe',
+            'pwsh.exe': r'C:\Program Files\PowerShell\7\pwsh.exe',
+          },
+          onCapture: (call) async {
+            calls.add(call);
+            if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
+              return (
+                exitCode: ExitCode.success,
+                stdout: 'EXISTING:$sampleThumbprint\n',
+                stderr: '',
+              );
+            }
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+
+        await withWindowsSigning(
+          ctx,
+          const PfxSigner(
+            pfx: InlineSecret('raw-pfx-content'),
+            password: InlineSecret('pw-12345'),
+          ),
+          (session) async {
+            expect(session.thumbprint, sampleThumbprint.toUpperCase());
+            await signWindowsBinary(
+              ctx,
+              target.path,
+              session: session,
+              host: winHost,
+            );
+          },
+          host: winHost,
+          kitsRoot: kitsRoot,
+        );
+
+        // Only 2 calls: pwsh.exe import + signtool sign — NO Remove-Item!
+        expect(calls, hasLength(2));
+        expect(calls[0].argv.first, r'C:\Program Files\PowerShell\7\pwsh.exe');
+        expect(calls[1].argv.first, r'C:\Kits\signtool.exe');
+      },
+    );
+
+    test(
+      'cleans up imported cert via interruptTeardown when interrupted right '
+      'after PowerShell import or during body',
+      () async {
+        var interrupted = false;
+        final teardownCalls =
+            <({List<String> argv, Map<String, String>? env})>[];
+        final ctx = makeContext(
+          tools: {
+            'signtool.exe': r'C:\Kits\signtool.exe',
+            'powershell.exe': r'C:\Windows\powershell.exe',
+          },
+          isInterrupted: () => interrupted,
+          onCapture: (call) async {
+            if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
+              // Simulate Ctrl-C arriving right after PowerShell printed
+              // IMPORTED:<thumb>.
+              interrupted = true;
+              return (
+                exitCode: ExitCode.success,
+                stdout: 'IMPORTED:$sampleThumbprint\n',
+                stderr: '',
+              );
+            }
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+
+        await expectLater(
+          withWindowsSigning(
+            ctx,
+            const PfxSigner(
+              pfx: InlineSecret('pfx-bytes'),
+              password: InlineSecret('pw-12345'),
+            ),
+            (_) async => fail('body must not run when interrupted'),
+            host: winHost,
+            kitsRoot: kitsRoot,
+            interruptTeardown: (argv, {env, workingDirectory}) async {
+              teardownCalls.add((argv: argv, env: env));
+            },
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'interrupted',
+              contains('interrupted'),
+            ),
+          ),
+        );
+
+        expect(teardownCalls, hasLength(1));
+        expect(teardownCalls.single.argv.first, r'C:\Windows\powershell.exe');
+        expect(
+          teardownCalls.single.env?['XTASK_WIN_CERT_THUMBPRINT'],
+          sampleThumbprint.toUpperCase(),
+        );
+
+        // Now simulate Ctrl-C arriving inside body after clean import.
+        interrupted = false;
+        teardownCalls.clear();
+        final ctx2 = makeContext(
+          tools: {
+            'signtool.exe': r'C:\Kits\signtool.exe',
+            'powershell': r'C:\Windows\powershell.exe',
+          },
+          isInterrupted: () => interrupted,
+          onCapture: (call) async {
+            if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
+              return (
+                exitCode: ExitCode.success,
+                stdout: 'IMPORTED:$sampleThumbprint\n',
+                stderr: '',
+              );
+            }
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+
+        await expectLater(
+          withWindowsSigning<void>(
+            ctx2,
+            const PfxSigner(
+              pfx: InlineSecret('pfx-bytes'),
+              password: InlineSecret('pw-12345'),
+            ),
+            (_) {
+              interrupted = true;
+              throw const ShipException('cancelled mid-sign');
+            },
+            host: winHost,
+            kitsRoot: kitsRoot,
+            interruptTeardown: (argv, {env, workingDirectory}) async {
+              teardownCalls.add((argv: argv, env: env));
+            },
+          ),
+          throwsA(isA<ShipException>()),
+        );
+
+        expect(teardownCalls, hasLength(1));
+        expect(
+          teardownCalls.single.env?['XTASK_WIN_CERT_THUMBPRINT'],
+          sampleThumbprint.toUpperCase(),
+        );
+      },
+    );
+
+    test(
       r'ALWAYS deletes imported cert from CurrentUser\My even when body throws',
       () async {
         final calls = <_CapturedCall>[];
@@ -377,7 +621,7 @@ void main() {
             if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
               return (
                 exitCode: ExitCode.success,
-                stdout: '$sampleThumbprint\n',
+                stdout: 'IMPORTED:$sampleThumbprint\n',
                 stderr: '',
               );
             }

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'platform.dart';
 import 'secret.dart';
 import 'version.dart';
@@ -23,8 +24,16 @@ final _architecturePattern = RegExp(
   r'^(x64|x86|arm|arm64|neutral)$',
   caseSensitive: false,
 );
+final _wixArchitecturePattern = RegExp(
+  r'^(x86|x64|arm64)$',
+  caseSensitive: false,
+);
+final _windowsDrivePrefix = RegExp('^[A-Za-z]:');
 final _xmlCommentPattern = RegExp('<!--.*?-->', dotAll: true);
-final _identityTagPattern = RegExp(r'<Identity\b([^>]*)/?>', dotAll: true);
+final _identityTagPattern = RegExp(
+  r'''<Identity(?=\s|/?>)((?:"[^"]*"|'[^']*'|[^>"'])*)/?>''',
+  dotAll: true,
+);
 final _xmlAttributePattern = RegExp(
   r'''([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')''',
 );
@@ -69,6 +78,27 @@ const _uapCapabilities = <String>{
   'userAccountInformation',
   'videosLibrary',
   'voipCall',
+};
+
+const _deviceCapabilities = <String>{
+  'activity',
+  'bluetooth',
+  'gazeInput',
+  'graphicsCapture',
+  'graphicsCaptureProgrammatic',
+  'graphicsCaptureWithoutBorder',
+  'humaninterfacedevice',
+  'location',
+  'lowLevel',
+  'microphone',
+  'optical',
+  'pointOfService',
+  'proximity',
+  'radios',
+  'serialcommunication',
+  'usb',
+  'webcam',
+  'wiFiControl',
 };
 
 /// Metadata inspected from a built Windows release artifact by
@@ -120,12 +150,86 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
     );
   }
 
+  final normalizedArch = config.architecture.trim().toLowerCase();
+  final executable = _validateAndNormalizeMsixRelativePath(
+    config.executable,
+    fieldName: 'MsixConfig.executable',
+  );
   final logo = (config.logoPath?.trim().isNotEmpty ?? false)
-      ? config.logoPath!.trim()
+      ? _validateAndNormalizeMsixRelativePath(
+          config.logoPath!,
+          fieldName: 'MsixConfig.logoPath',
+        )
       : r'Assets\StoreLogo.png';
   final description = (config.description?.trim().isNotEmpty ?? false)
       ? config.description!.trim()
       : config.displayName.trim();
+
+  final escapedIdentityName = escapeXmlStrict(
+    config.identityName.trim(),
+    fieldName: 'MsixConfig.identityName',
+  );
+  final escapedPublisher = escapeXmlStrict(
+    config.publisher.trim(),
+    fieldName: 'MsixConfig.publisher',
+  );
+  final escapedVersion = escapeXmlStrict(msixVersion, fieldName: 'version');
+  final escapedArch = escapeXmlStrict(
+    normalizedArch,
+    fieldName: 'MsixConfig.architecture',
+  );
+  final escapedDisplayName = escapeXmlStrict(
+    config.displayName.trim(),
+    fieldName: 'MsixConfig.displayName',
+  );
+  final escapedPublisherDisplayName = escapeXmlStrict(
+    config.publisherDisplayName.trim(),
+    fieldName: 'MsixConfig.publisherDisplayName',
+  );
+  final escapedLogo = escapeXmlStrict(logo, fieldName: 'MsixConfig.logoPath');
+  final escapedMinOs = escapeXmlStrict(
+    config.minOsVersion.trim(),
+    fieldName: 'MsixConfig.minOsVersion',
+  );
+  final escapedMaxOs = escapeXmlStrict(
+    config.maxOsVersionTested.trim(),
+    fieldName: 'MsixConfig.maxOsVersionTested',
+  );
+  final escapedExecutable = escapeXmlStrict(
+    executable,
+    fieldName: 'MsixConfig.executable',
+  );
+  final escapedDescription = escapeXmlStrict(
+    description,
+    fieldName: 'MsixConfig.description',
+  );
+
+  // Resolve, deduplicate, and sort capabilities strictly in
+  // AppxManifestSchema.xsd CT_Capabilities sequence order:
+  // tier 0: <Capability>
+  // tier 1: <uap:Capability>
+  // tier 2: <rescap:Capability>
+  // tier 3: <DeviceCapability>
+  final resolvedCapabilities = <({int tier, int index, String element})>[];
+  final seenCapabilities = <String>{};
+  for (var i = 0; i < config.capabilities.length; i++) {
+    final cap = config.capabilities[i].trim();
+    if (cap.isEmpty) {
+      continue;
+    }
+    final resolved = _resolveCapabilityXml(cap);
+    if (seenCapabilities.add(resolved.element)) {
+      resolvedCapabilities.add((
+        tier: resolved.tier,
+        index: i,
+        element: resolved.element,
+      ));
+    }
+  }
+  resolvedCapabilities.sort((a, b) {
+    final tierCmp = a.tier.compareTo(b.tier);
+    return tierCmp != 0 ? tierCmp : a.index.compareTo(b.index);
+  });
 
   final buf = StringBuffer()
     ..writeln('<?xml version="1.0" encoding="utf-8"?>')
@@ -138,28 +242,26 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
     )
     ..writeln(
       '  <Identity'
-      ' Name="${_escapeXml(config.identityName.trim())}"'
-      ' Publisher="${_escapeXml(config.publisher.trim())}"'
-      ' Version="${_escapeXml(msixVersion)}"'
-      ' ProcessorArchitecture="${_escapeXml(config.architecture.trim())}" />',
+      ' Name="$escapedIdentityName"'
+      ' Publisher="$escapedPublisher"'
+      ' Version="$escapedVersion"'
+      ' ProcessorArchitecture="$escapedArch" />',
     )
     ..writeln('  <Properties>')
-    ..writeln(
-      '    <DisplayName>${_escapeXml(config.displayName.trim())}</DisplayName>',
-    )
+    ..writeln('    <DisplayName>$escapedDisplayName</DisplayName>')
     ..writeln(
       '    <PublisherDisplayName>'
-      '${_escapeXml(config.publisherDisplayName.trim())}'
+      '$escapedPublisherDisplayName'
       '</PublisherDisplayName>',
     )
-    ..writeln('    <Logo>${_escapeXml(logo)}</Logo>')
+    ..writeln('    <Logo>$escapedLogo</Logo>')
     ..writeln('  </Properties>')
     ..writeln('  <Dependencies>')
     ..writeln(
       '    <TargetDeviceFamily'
       ' Name="Windows.Desktop"'
-      ' MinVersion="${_escapeXml(config.minOsVersion.trim())}"'
-      ' MaxVersionTested="${_escapeXml(config.maxOsVersionTested.trim())}" />',
+      ' MinVersion="$escapedMinOs"'
+      ' MaxVersionTested="$escapedMaxOs" />',
     )
     ..writeln('  </Dependencies>')
     ..writeln('  <Resources>')
@@ -169,32 +271,24 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
     ..writeln(
       '    <Application'
       ' Id="App"'
-      ' Executable="${_escapeXml(config.executable.trim())}"'
+      ' Executable="$escapedExecutable"'
       ' EntryPoint="Windows.FullTrustApplication">',
     )
     ..writeln(
       '      <uap:VisualElements'
-      ' DisplayName="${_escapeXml(config.displayName.trim())}"'
-      ' Description="${_escapeXml(description)}"'
+      ' DisplayName="$escapedDisplayName"'
+      ' Description="$escapedDescription"'
       ' BackgroundColor="transparent"'
-      ' Square150x150Logo="${_escapeXml(logo)}"'
-      ' Square44x44Logo="${_escapeXml(logo)}" />',
+      ' Square150x150Logo="$escapedLogo"'
+      ' Square44x44Logo="$escapedLogo" />',
     )
     ..writeln('    </Application>')
     ..writeln('  </Applications>');
 
-  if (config.capabilities.isNotEmpty) {
+  if (resolvedCapabilities.isNotEmpty) {
     buf.writeln('  <Capabilities>');
-    final seen = <String>{};
-    for (final rawCap in config.capabilities) {
-      final cap = rawCap.trim();
-      if (cap.isEmpty) {
-        continue;
-      }
-      final element = _capabilityXmlElement(cap);
-      if (seen.add(element)) {
-        buf.writeln('    $element');
-      }
+    for (final cap in resolvedCapabilities) {
+      buf.writeln('    ${cap.element}');
     }
     buf.writeln('  </Capabilities>');
   }
@@ -228,8 +322,8 @@ Future<File> buildWindowsMsix(
   MsixPackagingTool packagingTool = MsixPackagingTool.makeAppx,
   WindowsSigner? signer,
   bool verify = true,
-  List<String> dartDefines = const <String>[],
-  String? dartDefineFromFile,
+  Map<String, String> dartDefines = const {},
+  List<String> dartDefineFromFile = const [],
   bool obfuscate = false,
   String? splitDebugInfo,
   ShipHost? host,
@@ -246,6 +340,13 @@ Future<File> buildWindowsMsix(
     throw const ShipException('Windows MSIX build cancelled (interrupted)');
   }
 
+  _validateFlutterBuildFlags(
+    obfuscate: obfuscate,
+    splitDebugInfo: splitDebugInfo,
+    dartDefines: dartDefines,
+    dartDefineFromFile: dartDefineFromFile,
+  );
+
   final resolvedVersion =
       version ??
       await resolveAppVersion(
@@ -257,6 +358,7 @@ Future<File> buildWindowsMsix(
 
   // Validate config and version upfront before invoking external build tools.
   final manifestXml = generateAppxManifestXml(config, resolvedVersion);
+  final normalizedArch = config.architecture.trim().toLowerCase();
 
   final resolvedProjectDir = _resolveDirPath(context, projectDir);
   final resolvedOutputPath = _resolveFilePath(context.root, outputPath);
@@ -301,7 +403,7 @@ Future<File> buildWindowsMsix(
             resolvedProjectDir,
             'build',
             'windows',
-            config.architecture.trim(),
+            normalizedArch,
             'runner',
             'Release',
           );
@@ -344,7 +446,7 @@ Future<File> buildWindowsMsix(
         throw const ShipException('MakeAppx packaging cancelled (interrupted)');
       }
       if (result.exitCode != ExitCode.success) {
-        final detail = _firstNonEmpty(result.stderr, result.stdout);
+        final detail = summarizeProcessOutput(result);
         throw ShipException(
           '`MakeAppx.exe pack` failed (exit ${result.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}',
@@ -355,7 +457,7 @@ Future<File> buildWindowsMsix(
       }
     }, prefix: 'xtask_msix_');
   } else {
-    final dartPath = context.which('dart');
+    final dartPath = context.which('dart') ?? context.which('dart.exe');
     if (dartPath == null || dartPath.isEmpty) {
       throw const ShipException(
         '`dart` not found on PATH; required for `dart run msix:create`',
@@ -386,11 +488,13 @@ Future<File> buildWindowsMsix(
       dartPath,
       'run',
       'msix:create',
+      '--build-windows',
+      'false',
       '--output-path',
       outDir,
       '--output-name',
       outName,
-      '--msix-version',
+      '--version',
       msixVersion,
       '--identity-name',
       config.identityName.trim(),
@@ -401,9 +505,14 @@ Future<File> buildWindowsMsix(
       '--publisher-display-name',
       config.publisherDisplayName.trim(),
       '--architecture',
-      config.architecture.trim(),
+      normalizedArch,
       if (config.forMicrosoftStore) '--store',
-      if (!config.forMicrosoftStore && signer != null) '--sign-msix=false',
+      if (!config.forMicrosoftStore && signer != null) ...[
+        '--sign-msix',
+        'false',
+        '--install-certificate',
+        'false',
+      ],
     ];
 
     final exitCode = await context.run(
@@ -444,7 +553,7 @@ Future<File> buildWindowsMsix(
       context,
       resolvedOutputPath,
       signer: signer,
-      host: effectiveHost,
+      host: host,
       kitsRoot: kitsRoot,
     );
     signed = true;
@@ -457,7 +566,7 @@ Future<File> buildWindowsMsix(
       expectedMsix: config,
       expectedVersion: resolvedVersion,
       verifySignature: signed,
-      host: effectiveHost,
+      host: host,
       kitsRoot: kitsRoot,
     );
   }
@@ -478,8 +587,8 @@ Verb windowsBuildMsix({
   MsixPackagingTool packagingTool = MsixPackagingTool.makeAppx,
   WindowsSigner? signer,
   bool verify = true,
-  List<String> dartDefines = const <String>[],
-  String? dartDefineFromFile,
+  Map<String, String> dartDefines = const {},
+  List<String> dartDefineFromFile = const [],
   bool obfuscate = false,
   String? splitDebugInfo,
   ShipHost? host,
@@ -601,12 +710,14 @@ Future<File> buildWindowsInstaller(
           exitCode: ExitCode.invalidFile,
         );
       }
-      if (!_architecturePattern.hasMatch(architecture.trim())) {
+      if (!_wixArchitecturePattern.hasMatch(architecture.trim())) {
         throw ShipException(
-          'invalid WiX architecture `$architecture`',
+          'invalid WiX architecture `$architecture` '
+          '(expected x86, x64, or arm64)',
           exitCode: ExitCode.invalidFile,
         );
       }
+      final normalizedWixArch = architecture.trim().toLowerCase();
       final resolvedSources = <String>[];
       for (final src in sourcePaths) {
         final resolved = _resolveFilePath(context.root, src);
@@ -629,7 +740,7 @@ Future<File> buildWindowsInstaller(
         executable,
         'build',
         '-arch',
-        architecture.trim(),
+        normalizedWixArch,
         for (final MapEntry(:key, :value) in defines.entries) ...[
           '-d',
           '${_validateDefineKey(key)}=$value',
@@ -649,7 +760,7 @@ Future<File> buildWindowsInstaller(
           context,
           bin,
           session: session,
-          host: effectiveHost,
+          host: host,
           kitsRoot: kitsRoot,
         );
       }
@@ -665,7 +776,7 @@ Future<File> buildWindowsInstaller(
       throw ShipException('`$toolLabel` cancelled (interrupted)');
     }
     if (result.exitCode != ExitCode.success) {
-      final detail = _firstNonEmpty(result.stderr, result.stdout);
+      final detail = summarizeProcessOutput(result);
       throw ShipException(
         '`$toolLabel` failed (exit ${result.exitCode})'
         '${detail.isEmpty ? '' : ': $detail'}',
@@ -688,7 +799,7 @@ Future<File> buildWindowsInstaller(
         context,
         resolvedOutputPath,
         session: session,
-        host: effectiveHost,
+        host: host,
         kitsRoot: kitsRoot,
       );
     }
@@ -699,7 +810,7 @@ Future<File> buildWindowsInstaller(
       context,
       signer,
       runBuildStep,
-      host: effectiveHost,
+      host: host,
       kitsRoot: kitsRoot,
     );
   } else {
@@ -711,7 +822,7 @@ Future<File> buildWindowsInstaller(
     await verifyWindowsSignature(
       context,
       resolvedOutputPath,
-      host: effectiveHost,
+      host: host,
       kitsRoot: kitsRoot,
     );
   }
@@ -877,7 +988,11 @@ WindowsArtifactInfo _inspectMsixArtifact(
   final name = attrs['Name'];
   final publisher = attrs['Publisher'];
   final versionStr = attrs['Version'];
-  final architecture = attrs['ProcessorArchitecture'];
+  final rawArchitecture = attrs['ProcessorArchitecture'];
+  final architecture =
+      !isBundle && (rawArchitecture == null || rawArchitecture.isEmpty)
+      ? 'neutral'
+      : rawArchitecture;
 
   if (name == null || name.isEmpty) {
     throw ShipException(
@@ -929,7 +1044,8 @@ WindowsArtifactInfo _inspectMsixArtifact(
             expectedMsix.architecture.trim().toLowerCase()) {
       throw ShipException(
         'MSIX `Identity/@ProcessorArchitecture` mismatch in `$artifactPath`: '
-        'expected `${expectedMsix.architecture.trim()}`, got `$architecture`',
+        'expected `${expectedMsix.architecture.trim().toLowerCase()}`, '
+        'got `$architecture`',
         exitCode: ExitCode.invalidFile,
       );
     }
@@ -1004,29 +1120,78 @@ WindowsArtifactInfo _inspectMsixArtifact(
   );
 }
 
-Future<void> _runFlutterBuildWindows(
-  VerbContext context, {
-  required String projectDir,
-  required AppVersion version,
-  required List<String> dartDefines,
-  required String? dartDefineFromFile,
+void _validateFlutterBuildFlags({
   required bool obfuscate,
   required String? splitDebugInfo,
-}) async {
-  final flutterPath = context.which('flutter');
-  if (flutterPath == null || flutterPath.isEmpty) {
-    throw const ShipException(
-      '`flutter` not found on PATH',
-      exitCode: ExitCode.missingTool,
-    );
-  }
+  required Map<String, String> dartDefines,
+  required List<String> dartDefineFromFile,
+}) {
   if (obfuscate && (splitDebugInfo == null || splitDebugInfo.trim().isEmpty)) {
     throw const ShipException(
       '`obfuscate: true` requires `splitDebugInfo` directory',
       exitCode: ExitCode.invalidFile,
     );
   }
+  for (final MapEntry(:key, :value) in dartDefines.entries) {
+    if (key.trim().isEmpty ||
+        key.contains('=') ||
+        key.contains('\r') ||
+        key.contains('\n') ||
+        key.contains('\x00')) {
+      throw ShipException(
+        'invalid dart-define key `$key`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (value.contains('\r') ||
+        value.contains('\n') ||
+        value.contains('\x00')) {
+      throw ShipException(
+        'invalid dart-define value for key `$key`: must not contain line '
+        'breaks or NUL bytes',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+  for (final file in dartDefineFromFile) {
+    final trimmed = file.trim();
+    if (trimmed.isEmpty ||
+        trimmed.contains('\r') ||
+        trimmed.contains('\n') ||
+        trimmed.contains('\x00')) {
+      throw const ShipException(
+        'dartDefineFromFile path must be non-empty and free of control '
+        'characters',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+}
 
+Future<void> _runFlutterBuildWindows(
+  VerbContext context, {
+  required String projectDir,
+  required AppVersion version,
+  required Map<String, String> dartDefines,
+  required List<String> dartDefineFromFile,
+  required bool obfuscate,
+  required String? splitDebugInfo,
+}) async {
+  final flutterPath = context.which('flutter') ?? context.which('flutter.bat');
+  if (flutterPath == null || flutterPath.isEmpty) {
+    throw const ShipException(
+      '`flutter` not found on PATH',
+      exitCode: ExitCode.missingTool,
+    );
+  }
+  _validateFlutterBuildFlags(
+    obfuscate: obfuscate,
+    splitDebugInfo: splitDebugInfo,
+    dartDefines: dartDefines,
+    dartDefineFromFile: dartDefineFromFile,
+  );
+
+  final sortedDefineKeys = dartDefines.keys.toList()..sort();
   final argv = <String>[
     flutterPath,
     'build',
@@ -1034,8 +1199,9 @@ Future<void> _runFlutterBuildWindows(
     '--release',
     '--build-name=${version.versionName}',
     '--build-number=${version.buildNumber}',
-    for (final define in dartDefines) '--dart-define=$define',
-    if (dartDefineFromFile case final file? when file.trim().isNotEmpty)
+    for (final key in sortedDefineKeys)
+      '--dart-define=$key=${dartDefines[key]}',
+    for (final file in dartDefineFromFile)
       '--dart-define-from-file=${file.trim()}',
     if (obfuscate) '--obfuscate',
     if (splitDebugInfo case final dir? when dir.trim().isNotEmpty)
@@ -1081,10 +1247,14 @@ void _validateMsixConfig(MsixConfig config) {
       exitCode: ExitCode.invalidFile,
     );
   }
-  if (config.executable.trim().isEmpty) {
-    throw const ShipException(
-      'MsixConfig.executable must not be empty',
-      exitCode: ExitCode.invalidFile,
+  _validateAndNormalizeMsixRelativePath(
+    config.executable,
+    fieldName: 'MsixConfig.executable',
+  );
+  if (config.logoPath case final rawLogo? when rawLogo.trim().isNotEmpty) {
+    _validateAndNormalizeMsixRelativePath(
+      rawLogo,
+      fieldName: 'MsixConfig.logoPath',
     );
   }
   if (!_architecturePattern.hasMatch(config.architecture.trim())) {
@@ -1104,26 +1274,93 @@ void _validateMsixConfig(MsixConfig config) {
   );
 }
 
-String _capabilityXmlElement(String raw) {
+String _validateAndNormalizeMsixRelativePath(
+  String rawPath, {
+  required String fieldName,
+}) {
+  final trimmed = rawPath.trim();
+  if (trimmed.isEmpty) {
+    throw ShipException(
+      '$fieldName must not be empty',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (trimmed.contains('\x00') ||
+      trimmed.contains('\r') ||
+      trimmed.contains('\n')) {
+    throw ShipException(
+      '$fieldName must not contain control characters',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final posix = trimmed.replaceAll(r'\', '/');
+  if (posix.startsWith('/') ||
+      _windowsDrivePrefix.hasMatch(posix) ||
+      posix.endsWith('/')) {
+    throw ShipException(
+      '$fieldName must be a safe relative file path, got `$rawPath`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final segments = posix.split('/');
+  for (final segment in segments) {
+    if (segment.isEmpty || segment == '.' || segment == '..') {
+      throw ShipException(
+        '$fieldName must not contain empty, `.`, or `..` segments: `$rawPath`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+  return segments.join(r'\');
+}
+
+({int tier, String element}) _resolveCapabilityXml(String raw) {
   if (raw.startsWith('rescap:')) {
     final name = raw.substring('rescap:'.length).trim();
-    return '<rescap:Capability Name="${_escapeXml(name)}" />';
+    if (name.isEmpty) {
+      throw ShipException(
+        'invalid MSIX capability `$raw`: name after `rescap:` must not be '
+        'empty',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
+    return (tier: 2, element: '<rescap:Capability Name="$escaped" />');
   }
   if (raw.startsWith('uap:')) {
     final name = raw.substring('uap:'.length).trim();
-    return '<uap:Capability Name="${_escapeXml(name)}" />';
+    if (name.isEmpty) {
+      throw ShipException(
+        'invalid MSIX capability `$raw`: name after `uap:` must not be empty',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
+    return (tier: 1, element: '<uap:Capability Name="$escaped" />');
   }
   if (raw.startsWith('device:')) {
     final name = raw.substring('device:'.length).trim();
-    return '<DeviceCapability Name="${_escapeXml(name)}" />';
+    if (name.isEmpty) {
+      throw ShipException(
+        'invalid MSIX capability `$raw`: name after `device:` must not be '
+        'empty',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final escaped = escapeXmlStrict(name, fieldName: 'MsixConfig.capabilities');
+    return (tier: 3, element: '<DeviceCapability Name="$escaped" />');
   }
+  final escaped = escapeXmlStrict(raw, fieldName: 'MsixConfig.capabilities');
   if (_restrictedCapabilities.contains(raw)) {
-    return '<rescap:Capability Name="${_escapeXml(raw)}" />';
+    return (tier: 2, element: '<rescap:Capability Name="$escaped" />');
   }
   if (_uapCapabilities.contains(raw)) {
-    return '<uap:Capability Name="${_escapeXml(raw)}" />';
+    return (tier: 1, element: '<uap:Capability Name="$escaped" />');
   }
-  return '<Capability Name="${_escapeXml(raw)}" />';
+  if (_deviceCapabilities.contains(raw)) {
+    return (tier: 3, element: '<DeviceCapability Name="$escaped" />');
+  }
+  return (tier: 0, element: '<Capability Name="$escaped" />');
 }
 
 Map<String, String> _parseIdentityAttributes(
@@ -1171,13 +1408,6 @@ Map<String, String> _parseIdentityAttributes(
   }
   return (parts[0], parts[1], parts[2], parts[3]);
 }
-
-String _escapeXml(String input) => input
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
 
 String _unescapeXml(String input) => input.replaceAllMapped(_xmlEntityPattern, (
   match,
@@ -1231,20 +1461,14 @@ void _copyLogoIfPresent({
   required String projectDir,
   required Directory stagingDir,
 }) {
-  final rawLogo = config.logoPath?.trim();
-  if (rawLogo == null || rawLogo.isEmpty) {
-    return;
-  }
-  final posixLogo = rawLogo.replaceAll(r'\', '/');
-  if (posixLogo.startsWith('/') ||
-      RegExp('^[A-Za-z]:').hasMatch(posixLogo) ||
-      posixLogo.split('/').contains('..')) {
-    return;
-  }
-  final segments = posixLogo.split('/').where((s) => s.isNotEmpty).toList();
-  if (segments.isEmpty) {
-    return;
-  }
+  final effectiveLogo = (config.logoPath?.trim().isNotEmpty ?? false)
+      ? config.logoPath!.trim()
+      : r'Assets\StoreLogo.png';
+  final normalizedLogo = _validateAndNormalizeMsixRelativePath(
+    effectiveLogo,
+    fieldName: 'MsixConfig.logoPath',
+  );
+  final segments = normalizedLogo.split(r'\');
   final stagedLogoPath = p.normalize(p.joinAll([stagingDir.path, ...segments]));
   if (!p.isWithin(stagingDir.path, stagedLogoPath)) {
     return;
@@ -1319,6 +1543,7 @@ String _validateDefineKey(String key) {
       trimmed.contains('=') ||
       trimmed.contains('\n') ||
       trimmed.contains('\r') ||
+      trimmed.contains('\x00') ||
       trimmed.startsWith('-')) {
     throw ShipException(
       'invalid installer define key `$key`',
@@ -1326,12 +1551,4 @@ String _validateDefineKey(String key) {
     );
   }
   return trimmed;
-}
-
-String _firstNonEmpty(String primary, String secondary) {
-  final a = primary.trim();
-  if (a.isNotEmpty) {
-    return a;
-  }
-  return secondary.trim();
 }
