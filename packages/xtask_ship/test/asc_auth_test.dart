@@ -10,6 +10,8 @@ import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'contracts/asc/asc_contract.dart';
+
 /// Builds a valid PKCS#8 `.p8` PEM for a deterministic NIST P-256 test scalar
 /// (`d = 0x112233...`, well within `1..n-1`) without shelling out to OpenSSL.
 String _makeTestP8Pem() {
@@ -75,6 +77,8 @@ final class _FakeJwtSigner implements JwtSigner {
 }
 
 void main() {
+  registerAscContractCheck();
+
   final testP8Pem = _makeTestP8Pem();
 
   VerbContext makeContext({
@@ -397,7 +401,7 @@ void main() {
         ),
         signer: signer,
         now: () => DateTime.utc(2026, 12, 2, 12),
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           authHeaders.add(req.headers['Authorization']!);
           call++;
           if (call == 1) {
@@ -407,7 +411,7 @@ void main() {
             statusCode: 200,
             bodyBytes: Uint8List.fromList(utf8.encode('{"data":[]}')),
           );
-        },
+        }),
       );
 
       await expectLater(
@@ -437,7 +441,7 @@ void main() {
         ),
         signer: _FakeJwtSigner(),
         sleep: (_) async {},
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           seen.add(req);
           callIndex++;
           if (callIndex == 1) {
@@ -449,13 +453,25 @@ void main() {
           if (req.method == 'DELETE') {
             return ShipHttpResponse(statusCode: 204);
           }
+          // GET lists; POST creates (201); PATCH answers the resource.
+          final Object? data;
+          if (req.method == 'GET') {
+            data = [
+              {'type': 'apps', 'id': 'ok'},
+            ];
+          } else {
+            data = {
+              'type': req.uri.pathSegments[1],
+              'id': 'ok',
+            };
+          }
           return ShipHttpResponse(
-            statusCode: 200,
+            statusCode: req.method == 'POST' ? 201 : 200,
             bodyBytes: Uint8List.fromList(
-              utf8.encode('{"data":{"id":"ok","method":"${req.method}"}}'),
+              utf8.encode(jsonEncode({'data': data})),
             ),
           );
-        },
+        }),
       );
       final ctx = makeContext();
 
@@ -464,7 +480,9 @@ void main() {
         '/apps',
         query: const {'filter[bundleId]': 'com.example.app'},
       );
-      expect(getResult['data'], {'id': 'ok', 'method': 'GET'});
+      expect(getResult['data'], [
+        {'type': 'apps', 'id': 'ok'},
+      ]);
       expect(seen, hasLength(2), reason: 'retried initial 429');
       expect(
         seen.last.uri.toString(),
@@ -475,22 +493,38 @@ void main() {
       expect(seen.last.headers['Accept'], 'application/json');
 
       final postResult = await client.postJson(ctx, 'certificates', {
-        'data': {'type': 'certificates'},
+        'data': {
+          'type': 'certificates',
+          'attributes': {
+            'certificateType': 'DISTRIBUTION',
+            'csrContent': 'CSR',
+          },
+        },
       });
-      expect(postResult['data'], {'id': 'ok', 'method': 'POST'});
+      expect(postResult['data'], {'type': 'certificates', 'id': 'ok'});
       expect(
         seen.last.uri.toString(),
         'https://api.appstoreconnect.apple.com/v1/certificates',
       );
       expect(seen.last.headers['Content-Type'], 'application/json');
       expect(jsonDecode(utf8.decode(seen.last.bodyBytes!)), {
-        'data': {'type': 'certificates'},
+        'data': {
+          'type': 'certificates',
+          'attributes': {
+            'certificateType': 'DISTRIBUTION',
+            'csrContent': 'CSR',
+          },
+        },
       });
 
       final patchResult = await client.patchJson(ctx, '/builds/123', {
-        'data': {'id': '123'},
+        'data': {
+          'type': 'builds',
+          'id': '123',
+          'attributes': {'usesNonExemptEncryption': false},
+        },
       });
-      expect(patchResult['data'], {'id': 'ok', 'method': 'PATCH'});
+      expect(patchResult['data'], {'type': 'builds', 'id': 'ok'});
       expect(
         seen.last.uri.toString(),
         'https://api.appstoreconnect.apple.com/v1/builds/123',
@@ -515,7 +549,7 @@ void main() {
           privateKeyPem: 'unused',
         ),
         signer: signer,
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           issuedToken = req.headers['Authorization']!.substring(
             'Bearer '.length,
           );
@@ -536,11 +570,20 @@ void main() {
               ),
             ),
           );
-        },
+        }),
       );
 
       await expectLater(
-        client.postJson(makeContext(), '/bundleIds', const {}),
+        client.postJson(makeContext(), '/devices', const {
+          'data': {
+            'type': 'devices',
+            'attributes': {
+              'name': 'iPhone',
+              'udid': '00008112-0011223344556677',
+              'platform': 'IOS',
+            },
+          },
+        }),
         throwsA(
           isA<ShipHttpException>()
               .having((e) => e.statusCode, 'statusCode', 409)
@@ -611,24 +654,24 @@ void main() {
           privateKeyPem: 'unused',
         ),
         signer: _FakeJwtSigner(),
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           seenUris.add(req.uri);
           return ShipHttpResponse(
             statusCode: 200,
             bodyBytes: Uint8List.fromList(utf8.encode('{"data":[]}')),
           );
-        },
+        }),
       );
 
       await client.getJson(
         makeContext(),
-        '/v1/apps?filter[platform]=IOS&filter[platform]=MAC_OS',
+        '/v1/apps?filter[bundleId]=a.b&filter[bundleId]=c.d',
         query: const {'limit': '50'},
       );
       expect(seenUris.single.path, '/v1/apps');
-      expect(seenUris.single.queryParametersAll['filter[platform]'], [
-        'IOS',
-        'MAC_OS',
+      expect(seenUris.single.queryParametersAll['filter[bundleId]'], [
+        'a.b',
+        'c.d',
       ]);
       expect(seenUris.single.queryParameters['limit'], '50');
     });
@@ -672,16 +715,22 @@ void main() {
           privateKeyPem: 'unused',
         ),
         signer: _FakeJwtSigner(),
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           attempts++;
           return ShipHttpResponse(statusCode: 504);
-        },
+        }),
         sleep: (_) async {},
       );
 
       await expectLater(
         client.postJson(makeContext(), '/v1/certificates', const {
-          'data': {'type': 'certificates'},
+          'data': {
+            'type': 'certificates',
+            'attributes': {
+              'certificateType': 'DISTRIBUTION',
+              'csrContent': 'CSR',
+            },
+          },
         }),
         throwsA(
           isA<ShipHttpException>().having((e) => e.statusCode, 'status', 504),
@@ -701,7 +750,7 @@ void main() {
           privateKeyPem: 'unused',
         ),
         signer: _FakeJwtSigner(),
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           seen.add(req.uri);
           page++;
           if (page == 1) {
@@ -711,7 +760,7 @@ void main() {
                 utf8.encode(
                   jsonEncode({
                     'data': [
-                      {'id': '1'},
+                      {'type': 'apps', 'id': '1'},
                     ],
                     'links': {
                       'next':
@@ -729,7 +778,7 @@ void main() {
                 utf8.encode(
                   jsonEncode({
                     'data': [
-                      {'id': '2'},
+                      {'type': 'apps', 'id': '2'},
                     ],
                     'links': {'next': '/v1/apps?cursor=p3'},
                   }),
@@ -743,14 +792,14 @@ void main() {
               utf8.encode(
                 jsonEncode({
                   'data': [
-                    {'id': '3'},
+                    {'type': 'apps', 'id': '3'},
                   ],
                   'links': const <String, Object?>{},
                 }),
               ),
             ),
           );
-        },
+        }),
       );
 
       final all = await client.getPaginated(

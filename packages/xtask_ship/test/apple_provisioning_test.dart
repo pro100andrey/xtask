@@ -11,6 +11,8 @@ import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'contracts/asc/asc_contract.dart';
+
 final class _FakeEs256Signer implements JwtSigner {
   @override
   String get algorithm => 'ES256';
@@ -29,6 +31,8 @@ ShipHttpResponse _jsonResponse(
 );
 
 void main() {
+  registerAscContractCheck();
+
   late Directory scratch;
   late List<String> logs;
 
@@ -69,7 +73,12 @@ void main() {
     isInterrupted: isInterrupted,
   );
 
-  AppleProvisioningClient makeClient(ShipHttpTransport transport) {
+  // [contract] is `false` only where a test fakes values Apple's specification
+  // does not have, on purpose.
+  AppleProvisioningClient makeClient(
+    ShipHttpTransport transport, {
+    bool contract = true,
+  }) {
     final ascClient = AscApiClient(
       key: const ResolvedAscApiKey(
         keyId: 'KEY1234567',
@@ -77,7 +86,7 @@ void main() {
         privateKeyPem:
             '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----',
       ),
-      transport: transport,
+      transport: contract ? checkedAsc(transport) : transport,
       signer: _FakeEs256Signer(),
       now: () => DateTime.utc(2026, 12),
     );
@@ -95,7 +104,10 @@ void main() {
           AppleCertificateType.development: 'DEVELOPMENT',
           AppleCertificateType.developerIdApplication:
               'DEVELOPER_ID_APPLICATION',
+          AppleCertificateType.developerIdApplicationG2:
+              'DEVELOPER_ID_APPLICATION_G2',
           AppleCertificateType.developerIdKext: 'DEVELOPER_ID_KEXT',
+          AppleCertificateType.developerIdKextG2: 'DEVELOPER_ID_KEXT_G2',
           AppleCertificateType.macAppDistribution: 'MAC_APP_DISTRIBUTION',
           AppleCertificateType.macInstallerDistribution:
               'MAC_INSTALLER_DISTRIBUTION',
@@ -196,13 +208,13 @@ void main() {
           'type': 'certificates',
           'attributes': {
             'name': 'Future Cert',
-            'certificateType': 'DEVELOPER_ID_APPLICATION_G2',
+            'certificateType': 'DEVELOPER_ID_APPLICATION_G3',
             'serialNumber': 'DEADBEEF',
           },
         });
         expect(cert.certificateType, isNull);
-        expect(cert.rawCertificateType, 'DEVELOPER_ID_APPLICATION_G2');
-        expect('$cert', contains('DEVELOPER_ID_APPLICATION_G2'));
+        expect(cert.rawCertificateType, 'DEVELOPER_ID_APPLICATION_G3');
+        expect('$cert', contains('DEVELOPER_ID_APPLICATION_G3'));
 
         final profile = AscProfile.fromApiJson({
           'id': 'PROF_FUTURE',
@@ -233,7 +245,8 @@ void main() {
         expect('$device', contains('VISION_OS'));
 
         // Unfiltered listing across real-world mixed resources must never fail.
-        final client = makeClient((request) async {
+        // These values are not in the specification, on purpose.
+        final client = makeClient(contract: false, (request) async {
           if (request.uri.path.endsWith('/certificates')) {
             return _jsonResponse({
               'data': [

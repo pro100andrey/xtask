@@ -14,6 +14,8 @@ import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'contracts/asc/asc_contract.dart';
+
 final class _FakeEs256Signer implements JwtSigner {
   @override
   String get algorithm => 'ES256';
@@ -93,6 +95,8 @@ const _testAscKey = AscApiKey(
 );
 
 void main() {
+  registerAscContractCheck();
+
   late Directory root;
   late List<String> logs;
   late Aes256GcmCipher fastCipher;
@@ -820,7 +824,7 @@ void main() {
             ],
             cipher: fastCipher,
           ),
-          transport: (request) async {
+          transport: checkedAsc((request) async {
             ascRequests.add(request);
             final path = request.uri.path;
             if (request.method == 'GET' && path.endsWith('/certificates')) {
@@ -925,7 +929,7 @@ void main() {
               );
             }
             fail('unexpected request: ${request.method} ${request.uri}');
-          },
+          }),
           jwtSigner: _FakeEs256Signer(),
           now: () => fixedNow,
           host: ShipHost.fake(isLinux: true),
@@ -1071,7 +1075,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           final path = request.uri.path;
           if (request.method == 'GET' && path.endsWith('/certificates')) {
             return _jsonResponse({'data': const <Object>[]});
@@ -1151,7 +1155,7 @@ void main() {
             );
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1247,7 +1251,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.method != 'GET') {
             mutatingHttpCalls++;
           }
@@ -1282,7 +1286,7 @@ void main() {
               },
             ],
           });
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1329,7 +1333,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           final path = request.uri.path;
           if (request.method == 'GET' && path.endsWith('/certificates')) {
             return _jsonResponse({'data': const <Object>[]});
@@ -1397,7 +1401,7 @@ void main() {
             );
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1456,7 +1460,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           final path = request.uri.path;
           final key = '${request.method} ${path.split('/').skip(2).join('/')}';
           if (request.method == 'GET' && path.endsWith('/certificates')) {
@@ -1544,7 +1548,7 @@ void main() {
             return ShipHttpResponse(statusCode: 204);
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1637,7 +1641,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.uri.path.endsWith('/bundleIds')) {
             return _jsonResponse({
               'data': [
@@ -1654,7 +1658,7 @@ void main() {
             });
           }
           return _jsonResponse({'data': const <Object>[]});
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1691,7 +1695,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.method != 'GET') {
             mutatingCalls++;
           }
@@ -1731,7 +1735,7 @@ void main() {
             return _jsonResponse({'data': const <Object>[]});
           }
           return _jsonResponse({'data': const <Object>[]});
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1758,7 +1762,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.method != 'GET') {
             mutatingCalls++;
           }
@@ -1794,7 +1798,7 @@ void main() {
             });
           }
           return _jsonResponse({'data': const <Object>[]});
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1864,7 +1868,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           final path = request.uri.path;
           if (request.method == 'GET' && path.endsWith('/certificates')) {
             return _jsonResponse({
@@ -1958,7 +1962,7 @@ void main() {
             );
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2044,7 +2048,7 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           final path = request.uri.path;
           if (request.method == 'GET' && path.endsWith('/certificates')) {
             return _jsonResponse({
@@ -2119,7 +2123,7 @@ void main() {
             );
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2246,7 +2250,7 @@ void main() {
           auditWholeTeam: true,
           cipher: fastCipher,
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.uri.path.endsWith('/certificates')) {
             return _jsonResponse({
               'data': [
@@ -2278,7 +2282,7 @@ void main() {
               },
             ],
           });
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2361,7 +2365,7 @@ void main() {
             auditWholeTeam: wholeTeam,
             cipher: fastCipher,
           ),
-          transport: transport,
+          transport: checkedAsc(transport),
           jwtSigner: _FakeEs256Signer(),
           now: () => fixedNow,
           host: ShipHost.fake(isLinux: true),
@@ -2487,7 +2491,7 @@ udid,name,platform
           ascApiKey: _testAscKey,
           devicesFile: p.relative(devicesFile.path, from: root.path),
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.method == 'GET' &&
               request.uri.path.endsWith('/devices')) {
             return _jsonResponse({
@@ -2542,7 +2546,7 @@ udid,name,platform
             );
           }
           fail('unexpected request: ${request.method} ${request.uri}');
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2572,7 +2576,7 @@ udid,name,platform
           ascApiKey: _testAscKey,
           devices: [AppleDeviceEntry(udid: 'BAD-UDID', name: 'Phone')],
         ),
-        transport: transport,
+        transport: checkedAsc(transport),
         jwtSigner: _FakeEs256Signer(),
       );
       expect(badUdidCode, ExitCode.invalidFile);
@@ -2589,7 +2593,7 @@ udid,name,platform
             ),
           ],
         ),
-        transport: transport,
+        transport: checkedAsc(transport),
         jwtSigner: _FakeEs256Signer(),
       );
       expect(emptyNameCode, ExitCode.invalidFile);
@@ -2598,7 +2602,7 @@ udid,name,platform
       final tooManyArgsCode = await registerAppleDevices(
         makeContext(args: const ['a.tsv', 'b.tsv']),
         const AppleDevicesRegisterConfig(ascApiKey: _testAscKey),
-        transport: transport,
+        transport: checkedAsc(transport),
         jwtSigner: _FakeEs256Signer(),
       );
       expect(tooManyArgsCode, ExitCode.invalidFile);
@@ -2610,7 +2614,7 @@ udid,name,platform
           ascApiKey: _testAscKey,
           devicesFile: 'configured.tsv',
         ),
-        transport: transport,
+        transport: checkedAsc(transport),
         jwtSigner: _FakeEs256Signer(),
       );
       expect(duplicateArgCode, ExitCode.invalidFile);
@@ -2628,7 +2632,9 @@ udid,name,platform
           ascApiKey: _testAscKey,
           devicesFile: 'does_not_exist.tsv',
         ),
-        transport: (_) async => _jsonResponse({'data': const <Object>[]}),
+        transport: checkedAsc(
+          (_) async => _jsonResponse({'data': const <Object>[]}),
+        ),
         jwtSigner: _FakeEs256Signer(),
       );
       expect(missingCode, ExitCode.invalidFile);
@@ -2649,7 +2655,7 @@ udid,name,platform
             ),
           ],
         ),
-        transport: (request) async {
+        transport: checkedAsc((request) async {
           if (request.method == 'GET') {
             return _jsonResponse({'data': const <Object>[]});
           }
@@ -2675,14 +2681,16 @@ udid,name,platform
             {
               'errors': [
                 {
+                  'status': '409',
                   'code': 'ENTITY_ERROR',
                   'title': 'Device limit reached',
+                  'detail': 'The device limit for this team is reached',
                 },
               ],
             },
             statusCode: 409,
           );
-        },
+        }),
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
       );

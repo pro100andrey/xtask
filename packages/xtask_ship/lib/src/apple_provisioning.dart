@@ -34,8 +34,14 @@ enum AppleCertificateType {
   /// notarization outside the Mac App Store).
   developerIdApplication('DEVELOPER_ID_APPLICATION'),
 
+  /// macOS Developer ID Application certificate of the G2 sub-CA.
+  developerIdApplicationG2('DEVELOPER_ID_APPLICATION_G2'),
+
   /// macOS Developer ID Kernel Extension certificate.
   developerIdKext('DEVELOPER_ID_KEXT'),
+
+  /// macOS Developer ID Kernel Extension certificate of the G2 sub-CA.
+  developerIdKextG2('DEVELOPER_ID_KEXT_G2'),
 
   /// Mac App Store distribution certificate.
   macAppDistribution('MAC_APP_DISTRIBUTION'),

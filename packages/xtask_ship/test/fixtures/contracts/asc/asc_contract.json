@@ -1,0 +1,8114 @@
+{
+ "source": {
+  "url": "https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip",
+  "title": "App Store Connect API",
+  "specVersion": "4.6.1",
+  "openapi": "3.0.1",
+  "fetched": "2026-12-03",
+  "note": "Subset written by tool/contracts/asc/extract.dart: only the operations xtask_ship calls and the schemas they reach. `fields[...]` enum values are omitted."
+ },
+ "operations": {
+  "DELETE /v1/certificates/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "204": null,
+    "429": "ErrorResponse"
+   }
+  },
+  "DELETE /v1/profiles/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "204": null,
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/appStoreVersions/{id}/appStoreVersionLocalizations": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "filter[locale]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appScreenshotSets]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appPreviewSets]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appKeywords]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appAssetLibraryPlacements]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "appStoreVersion",
+      "appScreenshotSets",
+      "appPreviewSets",
+      "searchKeywords",
+      "placements"
+     ]
+    },
+    "limit[appScreenshotSets]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appPreviewSets]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[searchKeywords]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[placements]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "AppStoreVersionLocalizationsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/appStoreVersions/{id}/appStoreVersionPhasedRelease": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[appStoreVersionPhasedReleases]": {
+     "type": "string",
+     "array": true
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "AppStoreVersionPhasedReleaseWithoutIncludesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/apps": {
+   "pathParams": [],
+   "query": {
+    "filter[name]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[bundleId]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[sku]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[appStoreVersions.appStoreState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ACCEPTED",
+      "DEVELOPER_REMOVED_FROM_SALE",
+      "DEVELOPER_REJECTED",
+      "IN_REVIEW",
+      "INVALID_BINARY",
+      "METADATA_REJECTED",
+      "PENDING_APPLE_RELEASE",
+      "PENDING_CONTRACT",
+      "PENDING_DEVELOPER_RELEASE",
+      "PREPARE_FOR_SUBMISSION",
+      "PREORDER_READY_FOR_SALE",
+      "PROCESSING_FOR_APP_STORE",
+      "READY_FOR_REVIEW",
+      "READY_FOR_SALE",
+      "REJECTED",
+      "REMOVED_FROM_SALE",
+      "WAITING_FOR_EXPORT_COMPLIANCE",
+      "WAITING_FOR_REVIEW",
+      "REPLACED_WITH_NEW_VERSION",
+      "NOT_APPLICABLE"
+     ]
+    },
+    "filter[appStoreVersions.platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "TV_OS",
+      "VISION_OS"
+     ]
+    },
+    "filter[appStoreVersions.appVersionState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ACCEPTED",
+      "DEVELOPER_REJECTED",
+      "IN_REVIEW",
+      "INVALID_BINARY",
+      "METADATA_REJECTED",
+      "PENDING_APPLE_RELEASE",
+      "PENDING_DEVELOPER_RELEASE",
+      "PREPARE_FOR_SUBMISSION",
+      "PROCESSING_FOR_DISTRIBUTION",
+      "READY_FOR_DISTRIBUTION",
+      "READY_FOR_REVIEW",
+      "REJECTED",
+      "REPLACED_WITH_NEW_VERSION",
+      "WAITING_FOR_EXPORT_COMPLIANCE",
+      "WAITING_FOR_REVIEW"
+     ]
+    },
+    "filter[reviewSubmissions.state]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "READY_FOR_REVIEW",
+      "WAITING_FOR_REVIEW",
+      "IN_REVIEW",
+      "UNRESOLVED_ISSUES",
+      "CANCELING",
+      "COMPLETING",
+      "COMPLETE"
+     ]
+    },
+    "filter[reviewSubmissions.platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "TV_OS",
+      "VISION_OS"
+     ]
+    },
+    "filter[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "exists[gameCenterEnabledVersions]": {
+     "type": "boolean"
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "name",
+      "-name",
+      "bundleId",
+      "-bundleId",
+      "sku",
+      "-sku"
+     ]
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appEncryptionDeclarations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildIcons]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[ciProducts]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[preReleaseVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaAppLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaLicenseAgreements]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaAppReviewDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appInfos]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appClips]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[endUserLicenseAgreements]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[inAppPurchases]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[subscriptionGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[retentionMessages]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterEnabledVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appCustomProductPages]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[promotedPurchases]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appEvents]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[reviewSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[subscriptionGracePeriods]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionExperiments]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[androidToIosAppMappingDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "appEncryptionDeclarations",
+      "appStoreIcon",
+      "ciProduct",
+      "betaGroups",
+      "appStoreVersions",
+      "preReleaseVersions",
+      "betaAppLocalizations",
+      "builds",
+      "betaLicenseAgreement",
+      "betaAppReviewDetail",
+      "appInfos",
+      "appClips",
+      "endUserLicenseAgreement",
+      "inAppPurchases",
+      "subscriptionGroups",
+      "retentionMessages",
+      "gameCenterEnabledVersions",
+      "appCustomProductPages",
+      "inAppPurchasesV2",
+      "promotedPurchases",
+      "appEvents",
+      "reviewSubmissions",
+      "subscriptionGracePeriod",
+      "gameCenterDetail",
+      "appStoreVersionExperimentsV2",
+      "androidToIosAppMappingDetails"
+     ]
+    },
+    "limit[androidToIosAppMappingDetails]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appClips]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appCustomProductPages]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appEncryptionDeclarations]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appEvents]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appInfos]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersionExperimentsV2]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersions]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[betaAppLocalizations]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[betaGroups]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[builds]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[gameCenterEnabledVersions]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[inAppPurchases]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[inAppPurchasesV2]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[preReleaseVersions]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[promotedPurchases]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[retentionMessages]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[reviewSubmissions]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[subscriptionGroups]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "AppsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/apps/{id}/appStoreVersions": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "filter[platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "TV_OS",
+      "VISION_OS"
+     ]
+    },
+    "filter[versionString]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[appStoreState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ACCEPTED",
+      "DEVELOPER_REMOVED_FROM_SALE",
+      "DEVELOPER_REJECTED",
+      "IN_REVIEW",
+      "INVALID_BINARY",
+      "METADATA_REJECTED",
+      "PENDING_APPLE_RELEASE",
+      "PENDING_CONTRACT",
+      "PENDING_DEVELOPER_RELEASE",
+      "PREPARE_FOR_SUBMISSION",
+      "PREORDER_READY_FOR_SALE",
+      "PROCESSING_FOR_APP_STORE",
+      "READY_FOR_REVIEW",
+      "READY_FOR_SALE",
+      "REJECTED",
+      "REMOVED_FROM_SALE",
+      "WAITING_FOR_EXPORT_COMPLIANCE",
+      "WAITING_FOR_REVIEW",
+      "REPLACED_WITH_NEW_VERSION",
+      "NOT_APPLICABLE"
+     ]
+    },
+    "filter[appVersionState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ACCEPTED",
+      "DEVELOPER_REJECTED",
+      "IN_REVIEW",
+      "INVALID_BINARY",
+      "METADATA_REJECTED",
+      "PENDING_APPLE_RELEASE",
+      "PENDING_DEVELOPER_RELEASE",
+      "PREPARE_FOR_SUBMISSION",
+      "PROCESSING_FOR_DISTRIBUTION",
+      "READY_FOR_DISTRIBUTION",
+      "READY_FOR_REVIEW",
+      "REJECTED",
+      "REPLACED_WITH_NEW_VERSION",
+      "WAITING_FOR_EXPORT_COMPLIANCE",
+      "WAITING_FOR_REVIEW"
+     ]
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionPhasedReleases]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterAppVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[routingAppCoverages]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreReviewDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appClipDefaultExperiences]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionExperiments]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[alternativeDistributionPackages]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "app",
+      "appStoreVersionLocalizations",
+      "build",
+      "appStoreVersionPhasedRelease",
+      "gameCenterAppVersion",
+      "routingAppCoverage",
+      "appStoreReviewDetail",
+      "appStoreVersionSubmission",
+      "appClipDefaultExperience",
+      "appStoreVersionExperiments",
+      "appStoreVersionExperimentsV2",
+      "alternativeDistributionPackage"
+     ]
+    },
+    "limit[appStoreVersionLocalizations]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersionExperiments]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersionExperimentsV2]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "AppStoreVersionsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/apps/{id}/reviewSubmissions": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "filter[platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "TV_OS",
+      "VISION_OS"
+     ]
+    },
+    "filter[state]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "READY_FOR_REVIEW",
+      "WAITING_FOR_REVIEW",
+      "IN_REVIEW",
+      "UNRESOLVED_ISSUES",
+      "CANCELING",
+      "COMPLETING",
+      "COMPLETE"
+     ]
+    },
+    "fields[reviewSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[reviewSubmissionItems]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[actors]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "app",
+      "items",
+      "appStoreVersionForReview",
+      "submittedByActor",
+      "lastUpdatedByActor"
+     ]
+    },
+    "limit[items]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "ReviewSubmissionsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/betaGroups": {
+   "pathParams": [],
+   "query": {
+    "filter[name]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[isInternalGroup]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[publicLinkEnabled]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[publicLinkLimitEnabled]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[publicLink]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[app]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "name",
+      "-name",
+      "createdDate",
+      "-createdDate",
+      "publicLinkEnabled",
+      "-publicLinkEnabled",
+      "publicLinkLimit",
+      "-publicLinkLimit"
+     ]
+    },
+    "fields[betaGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaTesters]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaRecruitmentCriteria]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "app",
+      "builds",
+      "betaTesters",
+      "betaRecruitmentCriteria"
+     ]
+    },
+    "limit[betaTesters]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[builds]": {
+     "type": "integer",
+     "maximum": 1000
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "BetaGroupsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/builds": {
+   "pathParams": [],
+   "query": {
+    "filter[version]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[expired]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[processingState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "PROCESSING",
+      "FAILED",
+      "INVALID",
+      "VALID"
+     ]
+    },
+    "filter[betaAppReviewSubmission.betaReviewState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "WAITING_FOR_REVIEW",
+      "IN_REVIEW",
+      "REJECTED",
+      "APPROVED"
+     ]
+    },
+    "filter[usesNonExemptEncryption]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[preReleaseVersion.version]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[preReleaseVersion.platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "TV_OS",
+      "VISION_OS"
+     ]
+    },
+    "filter[buildAudienceType]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "INTERNAL_ONLY",
+      "APP_STORE_ELIGIBLE"
+     ]
+    },
+    "filter[preReleaseVersion]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[app]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[betaGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[appStoreVersion]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "exists[usesNonExemptEncryption]": {
+     "type": "boolean"
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "version",
+      "-version",
+      "uploadedDate",
+      "-uploadedDate",
+      "preReleaseVersion",
+      "-preReleaseVersion"
+     ]
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[preReleaseVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaTesters]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaBuildLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appEncryptionDeclarations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaAppReviewSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildBetaDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildIcons]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildBundles]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildUploads]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "preReleaseVersion",
+      "individualTesters",
+      "betaGroups",
+      "betaBuildLocalizations",
+      "appEncryptionDeclaration",
+      "betaAppReviewSubmission",
+      "app",
+      "buildBetaDetail",
+      "appStoreVersion",
+      "icons",
+      "buildBundles",
+      "buildUpload"
+     ]
+    },
+    "limit[betaBuildLocalizations]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[betaGroups]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[buildBundles]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[icons]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[individualTesters]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "BuildsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/builds/{id}/betaAppReviewSubmission": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[betaAppReviewSubmissions]": {
+     "type": "string",
+     "array": true
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "BetaAppReviewSubmissionWithoutIncludesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/builds/{id}/betaBuildLocalizations": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[betaBuildLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "BetaBuildLocalizationsWithoutIncludesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/bundleIds": {
+   "pathParams": [],
+   "query": {
+    "filter[name]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "UNIVERSAL"
+     ]
+    },
+    "filter[identifier]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[seedId]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "name",
+      "-name",
+      "platform",
+      "-platform",
+      "identifier",
+      "-identifier",
+      "seedId",
+      "-seedId",
+      "id",
+      "-id"
+     ]
+    },
+    "fields[bundleIds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[profiles]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[bundleIdCapabilities]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "profiles",
+      "bundleIdCapabilities",
+      "app"
+     ]
+    },
+    "limit[bundleIdCapabilities]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[profiles]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "BundleIdsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/certificates": {
+   "pathParams": [],
+   "query": {
+    "filter[displayName]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[certificateType]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "APPLE_PAY",
+      "APPLE_PAY_MERCHANT_IDENTITY",
+      "APPLE_PAY_PSP_IDENTITY",
+      "APPLE_PAY_RSA",
+      "DEVELOPER_ID_KEXT",
+      "DEVELOPER_ID_KEXT_G2",
+      "DEVELOPER_ID_APPLICATION",
+      "DEVELOPER_ID_APPLICATION_G2",
+      "DEVELOPMENT",
+      "DISTRIBUTION",
+      "IDENTITY_ACCESS",
+      "IOS_DEVELOPMENT",
+      "IOS_DISTRIBUTION",
+      "MAC_APP_DISTRIBUTION",
+      "MAC_INSTALLER_DISTRIBUTION",
+      "MAC_APP_DEVELOPMENT",
+      "PASS_TYPE_ID",
+      "PASS_TYPE_ID_WITH_NFC"
+     ]
+    },
+    "filter[serialNumber]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "displayName",
+      "-displayName",
+      "certificateType",
+      "-certificateType",
+      "serialNumber",
+      "-serialNumber",
+      "id",
+      "-id"
+     ]
+    },
+    "fields[certificates]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[passTypeIds]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "passTypeId"
+     ]
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "CertificatesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/devices": {
+   "pathParams": [],
+   "query": {
+    "filter[name]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[platform]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS",
+      "MAC_OS",
+      "UNIVERSAL"
+     ]
+    },
+    "filter[udid]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[status]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ENABLED",
+      "DISABLED"
+     ]
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "name",
+      "-name",
+      "platform",
+      "-platform",
+      "udid",
+      "-udid",
+      "status",
+      "-status",
+      "id",
+      "-id"
+     ]
+    },
+    "fields[devices]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "DevicesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/profiles": {
+   "pathParams": [],
+   "query": {
+    "filter[name]": {
+     "type": "string",
+     "array": true
+    },
+    "filter[profileType]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "IOS_APP_DEVELOPMENT",
+      "IOS_APP_STORE",
+      "IOS_APP_ADHOC",
+      "IOS_APP_INHOUSE",
+      "MAC_APP_DEVELOPMENT",
+      "MAC_APP_STORE",
+      "MAC_APP_DIRECT",
+      "TVOS_APP_DEVELOPMENT",
+      "TVOS_APP_STORE",
+      "TVOS_APP_ADHOC",
+      "TVOS_APP_INHOUSE",
+      "MAC_CATALYST_APP_DEVELOPMENT",
+      "MAC_CATALYST_APP_STORE",
+      "MAC_CATALYST_APP_DIRECT"
+     ]
+    },
+    "filter[profileState]": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "ACTIVE",
+      "INVALID"
+     ]
+    },
+    "filter[id]": {
+     "type": "string",
+     "array": true
+    },
+    "sort": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "name",
+      "-name",
+      "profileType",
+      "-profileType",
+      "profileState",
+      "-profileState",
+      "id",
+      "-id"
+     ]
+    },
+    "fields[profiles]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[bundleIds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[devices]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[certificates]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "bundleId",
+      "devices",
+      "certificates"
+     ]
+    },
+    "limit[certificates]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[devices]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "200": "ProfilesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/reviewSubmissions/{id}/items": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[reviewSubmissionItems]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appCustomProductPageVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionExperiments]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appEvents]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appAssetLibraryImages]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appAssetLibraryVideos]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[backgroundAssetVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterAchievementVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterActivityVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterChallengeVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterLeaderboardSetVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterLeaderboardVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[inAppPurchaseVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[subscriptionVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[subscriptionGroupVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[retentionMessageVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "limit": {
+     "type": "integer",
+     "maximum": 200
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "appStoreVersion",
+      "appCustomProductPageVersion",
+      "appStoreVersionExperiment",
+      "appStoreVersionExperimentV2",
+      "appEvent",
+      "appAssetLibraryImage",
+      "appAssetLibraryVideo",
+      "backgroundAssetVersion",
+      "gameCenterAchievementVersion",
+      "gameCenterActivityVersion",
+      "gameCenterChallengeVersion",
+      "gameCenterLeaderboardSetVersion",
+      "gameCenterLeaderboardVersion",
+      "inAppPurchaseVersion",
+      "subscriptionVersion",
+      "subscriptionGroupVersion",
+      "retentionMessageVersion"
+     ]
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "ReviewSubmissionItemsResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/appStoreVersionLocalizations/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "AppStoreVersionLocalizationUpdateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "200": "AppStoreVersionLocalizationResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/appStoreVersions/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "AppStoreVersionUpdateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "200": "AppStoreVersionResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/appStoreVersions/{id}/relationships/build": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "AppStoreVersionBuildLinkageRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "409": "ErrorResponse",
+    "204": null,
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/betaBuildLocalizations/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "BetaBuildLocalizationUpdateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "200": "BetaBuildLocalizationResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/builds/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "BuildUpdateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "200": "BuildResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "PATCH /v1/reviewSubmissions/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "ReviewSubmissionUpdateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "200": "ReviewSubmissionResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/appStoreVersionLocalizations": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "AppStoreVersionLocalizationCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "AppStoreVersionLocalizationResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/appStoreVersionPhasedReleases": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "AppStoreVersionPhasedReleaseCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "AppStoreVersionPhasedReleaseResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/appStoreVersions": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "AppStoreVersionCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "AppStoreVersionResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/betaAppReviewSubmissions": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "BetaAppReviewSubmissionCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "BetaAppReviewSubmissionResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/betaBuildLocalizations": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "BetaBuildLocalizationCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "BetaBuildLocalizationResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/builds/{id}/relationships/betaGroups": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "requestBody": "BuildBetaGroupsLinkagesRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "422": "ErrorResponse",
+    "409": "ErrorResponse",
+    "204": null,
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/certificates": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "CertificateCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "CertificateResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/devices": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "DeviceCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "DeviceResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/profiles": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "ProfileCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "ProfileResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/reviewSubmissionItems": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "ReviewSubmissionItemCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "ReviewSubmissionItemResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "POST /v1/reviewSubmissions": {
+   "pathParams": [],
+   "query": {},
+   "requestBody": "ReviewSubmissionCreateRequest",
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "422": "ErrorResponse",
+    "201": "ReviewSubmissionResponse",
+    "409": "ErrorResponse",
+    "429": "ErrorResponse"
+   }
+  }
+ },
+ "schemas": {
+  "App": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "apps"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "accessibilityUrl": {
+       "type": "string",
+       "format": "uri"
+      },
+      "name": {
+       "type": "string"
+      },
+      "bundleId": {
+       "type": "string"
+      },
+      "sku": {
+       "type": "string"
+      },
+      "primaryLocale": {
+       "type": "string"
+      },
+      "isOrEverWasMadeForKids": {
+       "type": "boolean"
+      },
+      "subscriptionStatusUrl": {
+       "type": "string",
+       "format": "uri"
+      },
+      "subscriptionStatusUrlVersion": {
+       "$ref": "SubscriptionStatusUrlVersion"
+      },
+      "subscriptionStatusUrlForSandbox": {
+       "type": "string",
+       "format": "uri"
+      },
+      "subscriptionStatusUrlVersionForSandbox": {
+       "$ref": "SubscriptionStatusUrlVersion"
+      },
+      "contentRightsDeclaration": {
+       "type": "string",
+       "enum": [
+        "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+        "USES_THIRD_PARTY_CONTENT"
+       ]
+      },
+      "streamlinedPurchasingEnabled": {
+       "type": "boolean"
+      },
+      "groupPurchaseInvitationMode": {
+       "type": "string",
+       "enum": [
+        "APPLE_HOSTED",
+        "DEVELOPER_HOSTED"
+       ]
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "accessibilityDeclarations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "appEncryptionDeclarations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appEncryptionDeclarations"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appStoreIcon": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "buildIcons"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "ciProduct": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "ciProducts"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "betaTesters": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "betaGroups": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaGroups"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appStoreVersions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appStoreVersions"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appTags": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "preReleaseVersions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "preReleaseVersions"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaAppLocalizations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaAppLocalizations"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "builds": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "builds"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaLicenseAgreement": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "betaLicenseAgreements"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "betaAppReviewDetail": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "betaAppReviewDetails"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appInfos": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appInfos"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appClips": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appClips"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appPricePoints": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "endUserLicenseAgreement": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "endUserLicenseAgreements"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appPriceSchedule": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "appAvailabilityV2": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "inAppPurchases": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "inAppPurchases"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "subscriptionGroups": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "subscriptionGroups"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "retentionMessages": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "retentionMessages"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "gameCenterEnabledVersions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "gameCenterEnabledVersions"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "performanceOverviews": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "perfPowerMetrics": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "appCustomProductPages": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appCustomProductPages"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "inAppPurchasesV2": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "inAppPurchases"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "promotedPurchases": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "promotedPurchases"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appEvents": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appEvents"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "reviewSubmissions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "reviewSubmissions"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "subscriptionGracePeriod": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "subscriptionGracePeriods"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "customerReviews": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "customerReviewSummarizations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "gameCenterDetail": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterDetails"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionExperimentsV2": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appStoreVersionExperiments"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "alternativeDistributionKey": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "analyticsReportRequests": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "marketplaceSearchDetail": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "buildUploads": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "backgroundAssets": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "assetLibrary": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "betaFeedbackScreenshotSubmissions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "betaFeedbackCrashSubmissions": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "searchKeywords": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "webhooks": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "androidToIosAppMappingDetails": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "androidToIosAppMappingDetails"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "AppStoreVersion": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "appStoreVersions"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "$ref": "Platform"
+      },
+      "versionString": {
+       "type": "string"
+      },
+      "appStoreState": {
+       "$ref": "AppStoreVersionState"
+      },
+      "appVersionState": {
+       "$ref": "AppVersionState"
+      },
+      "copyright": {
+       "type": "string"
+      },
+      "reviewType": {
+       "type": "string",
+       "enum": [
+        "APP_STORE",
+        "NOTARIZATION"
+       ]
+      },
+      "releaseType": {
+       "type": "string",
+       "enum": [
+        "MANUAL",
+        "AFTER_APPROVAL",
+        "SCHEDULED"
+       ]
+      },
+      "earliestReleaseDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "usesIdfa": {
+       "type": "boolean"
+      },
+      "downloadable": {
+       "type": "boolean"
+      },
+      "createdDate": {
+       "type": "string",
+       "format": "date-time"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionLocalizations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appStoreVersionLocalizations"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "build": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "builds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionPhasedRelease": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersionPhasedReleases"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterAppVersion": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterAppVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "routingAppCoverage": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "routingAppCoverages"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreReviewDetail": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreReviewDetails"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionSubmission": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersionSubmissions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appClipDefaultExperience": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appClipDefaultExperiences"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionExperiments": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appStoreVersionExperiments"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appStoreVersionExperimentsV2": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appStoreVersionExperiments"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "customerReviews": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "alternativeDistributionPackage": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "alternativeDistributionPackages"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "AppStoreVersionBuildLinkageRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "builds"
+       ]
+      },
+      "id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "appStoreVersions"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "platform": {
+         "$ref": "Platform"
+        },
+        "versionString": {
+         "type": "string"
+        },
+        "copyright": {
+         "type": "string",
+         "nullable": true
+        },
+        "reviewType": {
+         "type": "string",
+         "nullable": true,
+         "enum": [
+          "APP_STORE",
+          "NOTARIZATION"
+         ]
+        },
+        "releaseType": {
+         "type": "string",
+         "nullable": true,
+         "enum": [
+          "MANUAL",
+          "AFTER_APPROVAL",
+          "SCHEDULED"
+         ]
+        },
+        "earliestReleaseDate": {
+         "type": "string",
+         "format": "date-time",
+         "nullable": true
+        },
+        "usesIdfa": {
+         "type": "boolean",
+         "nullable": true
+        }
+       },
+       "required": [
+        "platform",
+        "versionString"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "app": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "apps"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        },
+        "appStoreVersionLocalizations": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "type": {
+              "type": "string",
+              "enum": [
+               "appStoreVersionLocalizations"
+              ]
+             },
+             "id": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ]
+           }
+          }
+         }
+        },
+        "build": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "builds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        }
+       },
+       "required": [
+        "app"
+       ]
+      }
+     },
+     "required": [
+      "attributes",
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionLocalization": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "appStoreVersionLocalizations"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "description": {
+       "type": "string"
+      },
+      "locale": {
+       "type": "string"
+      },
+      "keywords": {
+       "type": "string"
+      },
+      "marketingUrl": {
+       "type": "string",
+       "format": "uri"
+      },
+      "promotionalText": {
+       "type": "string"
+      },
+      "supportUrl": {
+       "type": "string",
+       "format": "uri"
+      },
+      "whatsNew": {
+       "type": "string"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "appStoreVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appScreenshotSets": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appScreenshotSets"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appPreviewSets": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appPreviewSets"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "searchKeywords": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appKeywords"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "placements": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "appAssetLibraryPlacements"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "AppStoreVersionLocalizationCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "appStoreVersionLocalizations"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "description": {
+         "type": "string",
+         "nullable": true
+        },
+        "locale": {
+         "type": "string"
+        },
+        "keywords": {
+         "type": "string",
+         "nullable": true
+        },
+        "marketingUrl": {
+         "type": "string",
+         "format": "uri",
+         "nullable": true
+        },
+        "promotionalText": {
+         "type": "string",
+         "nullable": true
+        },
+        "supportUrl": {
+         "type": "string",
+         "format": "uri",
+         "nullable": true
+        },
+        "whatsNew": {
+         "type": "string",
+         "nullable": true
+        }
+       },
+       "required": [
+        "locale"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "appStoreVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appStoreVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        },
+        "placements": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "type": {
+              "type": "string",
+              "enum": [
+               "appAssetLibraryPlacements"
+              ]
+             },
+             "id": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ]
+           }
+          }
+         }
+        }
+       },
+       "required": [
+        "appStoreVersion"
+       ]
+      }
+     },
+     "required": [
+      "attributes",
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionLocalizationResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "AppStoreVersionLocalization"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "AppAssetLibraryPlacement",
+      "AppKeyword",
+      "AppPreviewSet",
+      "AppScreenshotSet",
+      "AppStoreVersion"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppStoreVersionLocalizationUpdateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "appStoreVersionLocalizations"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "description": {
+         "type": "string",
+         "nullable": true
+        },
+        "keywords": {
+         "type": "string",
+         "nullable": true
+        },
+        "marketingUrl": {
+         "type": "string",
+         "format": "uri",
+         "nullable": true
+        },
+        "promotionalText": {
+         "type": "string",
+         "nullable": true
+        },
+        "supportUrl": {
+         "type": "string",
+         "format": "uri",
+         "nullable": true
+        },
+        "whatsNew": {
+         "type": "string",
+         "nullable": true
+        }
+       }
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionLocalizationsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "AppStoreVersionLocalization"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "AppAssetLibraryPlacement",
+      "AppKeyword",
+      "AppPreviewSet",
+      "AppScreenshotSet",
+      "AppStoreVersion"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppStoreVersionPhasedRelease": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "appStoreVersionPhasedReleases"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "phasedReleaseState": {
+       "$ref": "PhasedReleaseState"
+      },
+      "startDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "totalPauseDuration": {
+       "type": "integer"
+      },
+      "currentDayNumber": {
+       "type": "integer"
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "AppStoreVersionPhasedReleaseCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "appStoreVersionPhasedReleases"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "phasedReleaseState": {
+         "$ref": "PhasedReleaseState"
+        }
+       }
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "appStoreVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appStoreVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        }
+       },
+       "required": [
+        "appStoreVersion"
+       ]
+      }
+     },
+     "required": [
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionPhasedReleaseResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "AppStoreVersionPhasedRelease"
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppStoreVersionPhasedReleaseWithoutIncludesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "AppStoreVersionPhasedRelease"
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppStoreVersionResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "AppStoreVersion"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "AlternativeDistributionPackage",
+      "App",
+      "AppClipDefaultExperience",
+      "AppStoreReviewDetail",
+      "AppStoreVersionExperiment",
+      "AppStoreVersionLocalization",
+      "AppStoreVersionPhasedRelease",
+      "AppStoreVersionSubmission",
+      "Build",
+      "GameCenterAppVersion",
+      "RoutingAppCoverage"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppStoreVersionState": {
+   "type": "string",
+   "enum": [
+    "ACCEPTED",
+    "DEVELOPER_REMOVED_FROM_SALE",
+    "DEVELOPER_REJECTED",
+    "IN_REVIEW",
+    "INVALID_BINARY",
+    "METADATA_REJECTED",
+    "PENDING_APPLE_RELEASE",
+    "PENDING_CONTRACT",
+    "PENDING_DEVELOPER_RELEASE",
+    "PREPARE_FOR_SUBMISSION",
+    "PREORDER_READY_FOR_SALE",
+    "PROCESSING_FOR_APP_STORE",
+    "READY_FOR_REVIEW",
+    "READY_FOR_SALE",
+    "REJECTED",
+    "REMOVED_FROM_SALE",
+    "WAITING_FOR_EXPORT_COMPLIANCE",
+    "WAITING_FOR_REVIEW",
+    "REPLACED_WITH_NEW_VERSION",
+    "NOT_APPLICABLE"
+   ]
+  },
+  "AppStoreVersionUpdateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "appStoreVersions"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "versionString": {
+         "type": "string",
+         "nullable": true
+        },
+        "copyright": {
+         "type": "string",
+         "nullable": true
+        },
+        "reviewType": {
+         "type": "string",
+         "nullable": true,
+         "enum": [
+          "APP_STORE",
+          "NOTARIZATION"
+         ]
+        },
+        "releaseType": {
+         "type": "string",
+         "nullable": true,
+         "enum": [
+          "MANUAL",
+          "AFTER_APPROVAL",
+          "SCHEDULED"
+         ]
+        },
+        "earliestReleaseDate": {
+         "type": "string",
+         "format": "date-time",
+         "nullable": true
+        },
+        "usesIdfa": {
+         "type": "boolean",
+         "nullable": true
+        },
+        "downloadable": {
+         "type": "boolean",
+         "nullable": true
+        }
+       }
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "build": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "builds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appClipDefaultExperience": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appClipDefaultExperiences"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "AppStoreVersionsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "AppStoreVersion"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "AlternativeDistributionPackage",
+      "App",
+      "AppClipDefaultExperience",
+      "AppStoreReviewDetail",
+      "AppStoreVersionExperiment",
+      "AppStoreVersionLocalization",
+      "AppStoreVersionPhasedRelease",
+      "AppStoreVersionSubmission",
+      "Build",
+      "GameCenterAppVersion",
+      "RoutingAppCoverage"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "AppVersionState": {
+   "type": "string",
+   "enum": [
+    "ACCEPTED",
+    "DEVELOPER_REJECTED",
+    "IN_REVIEW",
+    "INVALID_BINARY",
+    "METADATA_REJECTED",
+    "PENDING_APPLE_RELEASE",
+    "PENDING_DEVELOPER_RELEASE",
+    "PREPARE_FOR_SUBMISSION",
+    "PROCESSING_FOR_DISTRIBUTION",
+    "READY_FOR_DISTRIBUTION",
+    "READY_FOR_REVIEW",
+    "REJECTED",
+    "REPLACED_WITH_NEW_VERSION",
+    "WAITING_FOR_EXPORT_COMPLIANCE",
+    "WAITING_FOR_REVIEW"
+   ]
+  },
+  "AppsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "App"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       },
+       {
+        "$ref": "BetaGroup"
+       },
+       {
+        "$ref": "Build"
+       },
+       {
+        "$ref": "PrereleaseVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "AndroidToIosAppMappingDetail",
+      "AppClip",
+      "AppCustomProductPage",
+      "AppEncryptionDeclaration",
+      "AppEvent",
+      "AppInfo",
+      "AppStoreVersion",
+      "AppStoreVersionExperimentV2",
+      "BetaAppLocalization",
+      "BetaAppReviewDetail",
+      "BetaGroup",
+      "BetaLicenseAgreement",
+      "Build",
+      "BuildIcon",
+      "CiProduct",
+      "EndUserLicenseAgreement",
+      "GameCenterDetail",
+      "GameCenterEnabledVersion",
+      "InAppPurchase",
+      "PrereleaseVersion",
+      "PromotedPurchase",
+      "RetentionMessage",
+      "ReviewSubmission",
+      "SubscriptionGracePeriod",
+      "SubscriptionGroup"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaAppReviewSubmission": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "betaAppReviewSubmissions"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "betaReviewState": {
+       "$ref": "BetaReviewState"
+      },
+      "submittedDate": {
+       "type": "string",
+       "format": "date-time"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "build": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "builds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BetaAppReviewSubmissionCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "betaAppReviewSubmissions"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "build": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "builds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        }
+       },
+       "required": [
+        "build"
+       ]
+      }
+     },
+     "required": [
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "BetaAppReviewSubmissionResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "BetaAppReviewSubmission"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "Build"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaAppReviewSubmissionWithoutIncludesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "BetaAppReviewSubmission"
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaBuildLocalization": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "betaBuildLocalizations"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "whatsNew": {
+       "type": "string"
+      },
+      "locale": {
+       "type": "string"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "build": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "builds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BetaBuildLocalizationCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "betaBuildLocalizations"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "whatsNew": {
+         "type": "string",
+         "nullable": true
+        },
+        "locale": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "locale"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "build": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "builds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        }
+       },
+       "required": [
+        "build"
+       ]
+      }
+     },
+     "required": [
+      "attributes",
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "BetaBuildLocalizationResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "BetaBuildLocalization"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "Build"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaBuildLocalizationUpdateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "betaBuildLocalizations"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "whatsNew": {
+         "type": "string",
+         "nullable": true
+        }
+       }
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "BetaBuildLocalizationsWithoutIncludesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "BetaBuildLocalization"
+     }
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaGroup": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "betaGroups"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "createdDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "isInternalGroup": {
+       "type": "boolean"
+      },
+      "hasAccessToAllBuilds": {
+       "type": "boolean"
+      },
+      "publicLinkEnabled": {
+       "type": "boolean"
+      },
+      "publicLinkId": {
+       "type": "string"
+      },
+      "publicLinkLimitEnabled": {
+       "type": "boolean"
+      },
+      "publicLinkLimit": {
+       "type": "integer"
+      },
+      "publicLink": {
+       "type": "string"
+      },
+      "feedbackEnabled": {
+       "type": "boolean"
+      },
+      "iosBuildsAvailableForAppleSiliconMac": {
+       "type": "boolean"
+      },
+      "iosBuildsAvailableForAppleVision": {
+       "type": "boolean"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "builds": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "builds"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaTesters": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaTesters"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaRecruitmentCriteria": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "betaRecruitmentCriteria"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "betaRecruitmentCriterionCompatibleBuildCheck": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BetaGroupsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "BetaGroup"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "App",
+      "BetaRecruitmentCriterion",
+      "BetaTester",
+      "Build"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BetaReviewState": {
+   "type": "string",
+   "enum": [
+    "WAITING_FOR_REVIEW",
+    "IN_REVIEW",
+    "REJECTED",
+    "APPROVED"
+   ]
+  },
+  "Build": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "builds"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "string"
+      },
+      "uploadedDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "expirationDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "expired": {
+       "type": "boolean"
+      },
+      "minOsVersion": {
+       "type": "string"
+      },
+      "lsMinimumSystemVersion": {
+       "type": "string"
+      },
+      "computedMinMacOsVersion": {
+       "type": "string"
+      },
+      "computedMinVisionOsVersion": {
+       "type": "string"
+      },
+      "iconAssetToken": {
+       "$ref": "ImageAsset"
+      },
+      "processingState": {
+       "type": "string",
+       "enum": [
+        "PROCESSING",
+        "FAILED",
+        "INVALID",
+        "VALID"
+       ]
+      },
+      "buildAudienceType": {
+       "$ref": "BuildAudienceType"
+      },
+      "usesNonExemptEncryption": {
+       "type": "boolean"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "preReleaseVersion": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "preReleaseVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "individualTesters": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaTesters"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaGroups": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaGroups"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "betaBuildLocalizations": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "betaBuildLocalizations"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appEncryptionDeclaration": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appEncryptionDeclarations"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "betaAppReviewSubmission": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "betaAppReviewSubmissions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "app": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "buildBetaDetail": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "buildBetaDetails"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersion": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "icons": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "buildIcons"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "buildBundles": {
+       "type": "object",
+       "properties": {
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "buildBundles"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "buildUpload": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "buildUploads"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "perfPowerMetrics": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      },
+      "diagnosticSignatures": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BuildAudienceType": {
+   "type": "string",
+   "enum": [
+    "INTERNAL_ONLY",
+    "APP_STORE_ELIGIBLE"
+   ]
+  },
+  "BuildBetaGroupsLinkagesRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "betaGroups"
+        ]
+       },
+       "id": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "type"
+      ]
+     }
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "BuildResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "Build"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       },
+       {
+        "$ref": "BetaGroup"
+       },
+       {
+        "$ref": "PrereleaseVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "App",
+      "AppEncryptionDeclaration",
+      "AppStoreVersion",
+      "BetaAppReviewSubmission",
+      "BetaBuildLocalization",
+      "BetaGroup",
+      "BetaTester",
+      "BuildBetaDetail",
+      "BuildBundle",
+      "BuildIcon",
+      "BuildUpload",
+      "PrereleaseVersion"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BuildUpdateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "builds"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "expired": {
+         "type": "boolean",
+         "nullable": true
+        },
+        "usesNonExemptEncryption": {
+         "type": "boolean",
+         "nullable": true
+        }
+       }
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "appEncryptionDeclaration": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appEncryptionDeclarations"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "BuildsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "Build"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       },
+       {
+        "$ref": "BetaGroup"
+       },
+       {
+        "$ref": "PrereleaseVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "App",
+      "AppEncryptionDeclaration",
+      "AppStoreVersion",
+      "BetaAppReviewSubmission",
+      "BetaBuildLocalization",
+      "BetaGroup",
+      "BetaTester",
+      "BuildBetaDetail",
+      "BuildBundle",
+      "BuildIcon",
+      "BuildUpload",
+      "PrereleaseVersion"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "BundleId": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "bundleIds"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "platform": {
+       "$ref": "BundleIdPlatform"
+      },
+      "identifier": {
+       "type": "string"
+      },
+      "seedId": {
+       "type": "string"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "profiles": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "profiles"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "bundleIdCapabilities": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "bundleIdCapabilities"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "app": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BundleIdPlatform": {
+   "type": "string",
+   "enum": [
+    "IOS",
+    "MAC_OS",
+    "UNIVERSAL"
+   ]
+  },
+  "BundleIdsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "BundleId"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": []
+     },
+     "x-resources": [
+      "App",
+      "BundleIdCapability",
+      "Profile"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "Certificate": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "certificates"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "certificateType": {
+       "$ref": "CertificateType"
+      },
+      "displayName": {
+       "type": "string"
+      },
+      "serialNumber": {
+       "type": "string"
+      },
+      "platform": {
+       "$ref": "BundleIdPlatform"
+      },
+      "expirationDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "certificateContent": {
+       "type": "string"
+      },
+      "activated": {
+       "type": "boolean"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "passTypeId": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "passTypeIds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "CertificateCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "certificates"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "csrContent": {
+         "type": "string"
+        },
+        "certificateType": {
+         "$ref": "CertificateType"
+        }
+       },
+       "required": [
+        "certificateType",
+        "csrContent"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "merchantId": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "merchantIds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "passTypeId": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "passTypeIds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "required": [
+      "attributes",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "CertificateResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "Certificate"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": []
+     },
+     "x-resources": [
+      "PassTypeId"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "CertificateType": {
+   "type": "string",
+   "enum": [
+    "APPLE_PAY",
+    "APPLE_PAY_MERCHANT_IDENTITY",
+    "APPLE_PAY_PSP_IDENTITY",
+    "APPLE_PAY_RSA",
+    "DEVELOPER_ID_KEXT",
+    "DEVELOPER_ID_KEXT_G2",
+    "DEVELOPER_ID_APPLICATION",
+    "DEVELOPER_ID_APPLICATION_G2",
+    "DEVELOPMENT",
+    "DISTRIBUTION",
+    "IDENTITY_ACCESS",
+    "IOS_DEVELOPMENT",
+    "IOS_DISTRIBUTION",
+    "MAC_APP_DISTRIBUTION",
+    "MAC_INSTALLER_DISTRIBUTION",
+    "MAC_APP_DEVELOPMENT",
+    "PASS_TYPE_ID",
+    "PASS_TYPE_ID_WITH_NFC"
+   ]
+  },
+  "CertificatesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "Certificate"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": []
+     },
+     "x-resources": [
+      "PassTypeId"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "Device": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "devices"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "platform": {
+       "$ref": "BundleIdPlatform"
+      },
+      "udid": {
+       "type": "string"
+      },
+      "deviceClass": {
+       "type": "string",
+       "enum": [
+        "APPLE_VISION_PRO",
+        "APPLE_WATCH",
+        "IPAD",
+        "IPHONE",
+        "IPOD",
+        "APPLE_TV",
+        "MAC"
+       ]
+      },
+      "status": {
+       "type": "string",
+       "enum": [
+        "ENABLED",
+        "DISABLED"
+       ]
+      },
+      "model": {
+       "type": "string"
+      },
+      "addedDate": {
+       "type": "string",
+       "format": "date-time"
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "DeviceCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "devices"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "platform": {
+         "$ref": "BundleIdPlatform"
+        },
+        "udid": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "name",
+        "platform",
+        "udid"
+       ]
+      }
+     },
+     "required": [
+      "attributes",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "DeviceResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "Device"
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "DevicesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "Device"
+     }
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "DocumentLinks": {
+   "type": "object",
+   "properties": {
+    "self": {
+     "type": "string",
+     "format": "uri-reference"
+    }
+   },
+   "required": [
+    "self"
+   ]
+  },
+  "ErrorLinks": {
+   "type": "object",
+   "properties": {
+    "about": {
+     "type": "string",
+     "format": "uri-reference"
+    },
+    "associated": {
+     "oneOf": [
+      {
+       "type": "string",
+       "format": "uri-reference"
+      },
+      {
+       "type": "object",
+       "properties": {
+        "href": {
+         "type": "string",
+         "format": "uri-reference"
+        },
+        "meta": {
+         "type": "object",
+         "properties": {
+          "source": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ErrorResponse": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "status": {
+        "type": "string"
+       },
+       "code": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "detail": {
+        "type": "string"
+       },
+       "source": {
+        "oneOf": [
+         {
+          "$ref": "ErrorSourcePointer"
+         },
+         {
+          "$ref": "ErrorSourceParameter"
+         }
+        ]
+       },
+       "links": {
+        "$ref": "ErrorLinks"
+       },
+       "meta": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "required": [
+       "code",
+       "detail",
+       "status",
+       "title"
+      ]
+     }
+    }
+   }
+  },
+  "ErrorSourceParameter": {
+   "type": "object",
+   "properties": {
+    "parameter": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "parameter"
+   ]
+  },
+  "ErrorSourcePointer": {
+   "type": "object",
+   "properties": {
+    "pointer": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "pointer"
+   ]
+  },
+  "ImageAsset": {
+   "type": "object",
+   "properties": {
+    "templateUrl": {
+     "type": "string"
+    },
+    "width": {
+     "type": "integer"
+    },
+    "height": {
+     "type": "integer"
+    }
+   }
+  },
+  "PagedDocumentLinks": {
+   "type": "object",
+   "properties": {
+    "self": {
+     "type": "string",
+     "format": "uri-reference"
+    },
+    "first": {
+     "type": "string",
+     "format": "uri-reference"
+    },
+    "next": {
+     "type": "string",
+     "format": "uri-reference"
+    }
+   },
+   "required": [
+    "self"
+   ]
+  },
+  "PagingInformation": {
+   "type": "object",
+   "properties": {
+    "paging": {
+     "type": "object",
+     "properties": {
+      "total": {
+       "type": "integer"
+      },
+      "limit": {
+       "type": "integer"
+      },
+      "nextCursor": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "limit"
+     ]
+    }
+   },
+   "required": [
+    "paging"
+   ]
+  },
+  "PhasedReleaseState": {
+   "type": "string",
+   "enum": [
+    "INACTIVE",
+    "ACTIVE",
+    "PAUSED",
+    "COMPLETE"
+   ]
+  },
+  "Platform": {
+   "type": "string",
+   "enum": [
+    "IOS",
+    "MAC_OS",
+    "TV_OS",
+    "VISION_OS"
+   ]
+  },
+  "PrereleaseVersion": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "preReleaseVersions"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "string"
+      },
+      "platform": {
+       "$ref": "Platform"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "builds": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "builds"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "app": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "Profile": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "profiles"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "platform": {
+       "$ref": "BundleIdPlatform"
+      },
+      "profileType": {
+       "type": "string",
+       "enum": [
+        "IOS_APP_DEVELOPMENT",
+        "IOS_APP_STORE",
+        "IOS_APP_ADHOC",
+        "IOS_APP_INHOUSE",
+        "MAC_APP_DEVELOPMENT",
+        "MAC_APP_STORE",
+        "MAC_APP_DIRECT",
+        "TVOS_APP_DEVELOPMENT",
+        "TVOS_APP_STORE",
+        "TVOS_APP_ADHOC",
+        "TVOS_APP_INHOUSE",
+        "MAC_CATALYST_APP_DEVELOPMENT",
+        "MAC_CATALYST_APP_STORE",
+        "MAC_CATALYST_APP_DIRECT"
+       ]
+      },
+      "profileState": {
+       "type": "string",
+       "enum": [
+        "ACTIVE",
+        "INVALID"
+       ]
+      },
+      "profileContent": {
+       "type": "string"
+      },
+      "uuid": {
+       "type": "string"
+      },
+      "createdDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "expirationDate": {
+       "type": "string",
+       "format": "date-time"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "bundleId": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "bundleIds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "devices": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "devices"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "certificates": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "certificates"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "ProfileCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "profiles"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "profileType": {
+         "type": "string",
+         "enum": [
+          "IOS_APP_DEVELOPMENT",
+          "IOS_APP_STORE",
+          "IOS_APP_ADHOC",
+          "IOS_APP_INHOUSE",
+          "MAC_APP_DEVELOPMENT",
+          "MAC_APP_STORE",
+          "MAC_APP_DIRECT",
+          "TVOS_APP_DEVELOPMENT",
+          "TVOS_APP_STORE",
+          "TVOS_APP_ADHOC",
+          "TVOS_APP_INHOUSE",
+          "MAC_CATALYST_APP_DEVELOPMENT",
+          "MAC_CATALYST_APP_STORE",
+          "MAC_CATALYST_APP_DIRECT"
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "profileType"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "bundleId": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "bundleIds"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        },
+        "devices": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "type": {
+              "type": "string",
+              "enum": [
+               "devices"
+              ]
+             },
+             "id": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ]
+           }
+          }
+         }
+        },
+        "certificates": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "type": {
+              "type": "string",
+              "enum": [
+               "certificates"
+              ]
+             },
+             "id": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ]
+           }
+          }
+         },
+         "required": [
+          "data"
+         ]
+        }
+       },
+       "required": [
+        "bundleId",
+        "certificates"
+       ]
+      }
+     },
+     "required": [
+      "attributes",
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "ProfileResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "Profile"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "BundleId"
+       },
+       {
+        "$ref": "Certificate"
+       },
+       {
+        "$ref": "Device"
+       }
+      ]
+     },
+     "x-resources": [
+      "BundleId",
+      "Certificate",
+      "Device"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "ProfilesResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "Profile"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "BundleId"
+       },
+       {
+        "$ref": "Certificate"
+       },
+       {
+        "$ref": "Device"
+       }
+      ]
+     },
+     "x-resources": [
+      "BundleId",
+      "Certificate",
+      "Device"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "RelationshipLinks": {
+   "type": "object",
+   "properties": {
+    "self": {
+     "type": "string",
+     "format": "uri-reference"
+    },
+    "related": {
+     "type": "string",
+     "format": "uri-reference"
+    }
+   }
+  },
+  "ResourceLinks": {
+   "type": "object",
+   "properties": {
+    "self": {
+     "type": "string",
+     "format": "uri-reference"
+    }
+   }
+  },
+  "ReviewSubmission": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "reviewSubmissions"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "$ref": "Platform"
+      },
+      "submittedDate": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "READY_FOR_REVIEW",
+        "WAITING_FOR_REVIEW",
+        "IN_REVIEW",
+        "UNRESOLVED_ISSUES",
+        "CANCELING",
+        "COMPLETING",
+        "COMPLETE"
+       ]
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "apps"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "items": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "meta": {
+         "$ref": "PagingInformation"
+        },
+        "data": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "type": {
+            "type": "string",
+            "enum": [
+             "reviewSubmissionItems"
+            ]
+           },
+           "id": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "id",
+           "type"
+          ]
+         }
+        }
+       }
+      },
+      "appStoreVersionForReview": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "submittedByActor": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "actors"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "lastUpdatedByActor": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "actors"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "ReviewSubmissionCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "reviewSubmissions"
+       ]
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "platform": {
+         "$ref": "Platform"
+        }
+       }
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "app": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "apps"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        }
+       },
+       "required": [
+        "app"
+       ]
+      }
+     },
+     "required": [
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "ReviewSubmissionItem": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "reviewSubmissionItems"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "state": {
+       "type": "string",
+       "enum": [
+        "READY_FOR_REVIEW",
+        "ACCEPTED",
+        "APPROVED",
+        "REJECTED",
+        "REMOVED"
+       ]
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "appStoreVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appCustomProductPageVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appCustomProductPageVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionExperiment": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersionExperiments"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appStoreVersionExperimentV2": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appStoreVersionExperiments"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appEvent": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appEvents"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appAssetLibraryImage": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appAssetLibraryImages"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "appAssetLibraryVideo": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "appAssetLibraryVideos"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "backgroundAssetVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "backgroundAssetVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterAchievementVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterAchievementVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterActivityVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterActivityVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterChallengeVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterChallengeVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterLeaderboardSetVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterLeaderboardSetVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "gameCenterLeaderboardVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "gameCenterLeaderboardVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "inAppPurchaseVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "inAppPurchaseVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "subscriptionVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "subscriptionVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "subscriptionGroupVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "subscriptionGroupVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      },
+      "retentionMessageVersion": {
+       "type": "object",
+       "properties": {
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "retentionMessageVersions"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "ReviewSubmissionItemCreateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "reviewSubmissionItems"
+       ]
+      },
+      "relationships": {
+       "type": "object",
+       "properties": {
+        "reviewSubmission": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "reviewSubmissions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ]
+        },
+        "appStoreVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appStoreVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appCustomProductPageVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appCustomProductPageVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appStoreVersionExperiment": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appStoreVersionExperiments"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appStoreVersionExperimentV2": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appStoreVersionExperiments"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appEvent": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appEvents"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appAssetLibraryImage": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appAssetLibraryImages"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "appAssetLibraryVideo": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "appAssetLibraryVideos"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "backgroundAssetVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "backgroundAssetVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "gameCenterAchievementVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "gameCenterAchievementVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "gameCenterActivityVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "gameCenterActivityVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "gameCenterChallengeVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "gameCenterChallengeVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "gameCenterLeaderboardSetVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "gameCenterLeaderboardSetVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "gameCenterLeaderboardVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "gameCenterLeaderboardVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "inAppPurchaseVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "inAppPurchaseVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "subscriptionVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "subscriptionVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "subscriptionGroupVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "subscriptionGroupVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        },
+        "retentionMessageVersion": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "retentionMessageVersions"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ]
+          }
+         }
+        }
+       },
+       "required": [
+        "reviewSubmission"
+       ]
+      }
+     },
+     "required": [
+      "relationships",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "ReviewSubmissionItemResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "ReviewSubmissionItem"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "AppAssetLibraryImage",
+      "AppAssetLibraryVideo",
+      "AppCustomProductPageVersion",
+      "AppEvent",
+      "AppStoreVersion",
+      "AppStoreVersionExperiment",
+      "BackgroundAssetVersion",
+      "GameCenterAchievementVersionV2",
+      "GameCenterActivityVersion",
+      "GameCenterChallengeVersion",
+      "GameCenterLeaderboardSetVersionV2",
+      "GameCenterLeaderboardVersionV2",
+      "InAppPurchaseVersion",
+      "RetentionMessageVersion",
+      "SubscriptionGroupVersion",
+      "SubscriptionVersion"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "ReviewSubmissionItemsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "ReviewSubmissionItem"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "AppAssetLibraryImage",
+      "AppAssetLibraryVideo",
+      "AppCustomProductPageVersion",
+      "AppEvent",
+      "AppStoreVersion",
+      "AppStoreVersionExperiment",
+      "BackgroundAssetVersion",
+      "GameCenterAchievementVersionV2",
+      "GameCenterActivityVersion",
+      "GameCenterChallengeVersion",
+      "GameCenterLeaderboardSetVersionV2",
+      "GameCenterLeaderboardVersionV2",
+      "InAppPurchaseVersion",
+      "RetentionMessageVersion",
+      "SubscriptionGroupVersion",
+      "SubscriptionVersion"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "ReviewSubmissionResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "ReviewSubmission"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "Actor",
+      "App",
+      "AppStoreVersion",
+      "ReviewSubmissionItem"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "ReviewSubmissionUpdateRequest": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "reviewSubmissions"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "attributes": {
+       "type": "object",
+       "properties": {
+        "platform": {
+         "$ref": "Platform"
+        },
+        "submitted": {
+         "type": "boolean",
+         "nullable": true
+        },
+        "canceled": {
+         "type": "boolean",
+         "nullable": true
+        }
+       }
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    }
+   },
+   "required": [
+    "data"
+   ]
+  },
+  "ReviewSubmissionsResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "array",
+     "items": {
+      "$ref": "ReviewSubmission"
+     }
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "AppStoreVersion"
+       }
+      ]
+     },
+     "x-resources": [
+      "Actor",
+      "App",
+      "AppStoreVersion",
+      "ReviewSubmissionItem"
+     ]
+    },
+    "links": {
+     "$ref": "PagedDocumentLinks"
+    },
+    "meta": {
+     "$ref": "PagingInformation"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
+  "SubscriptionStatusUrlVersion": {
+   "type": "string",
+   "enum": [
+    "V1",
+    "V2"
+   ]
+  }
+ }
+}

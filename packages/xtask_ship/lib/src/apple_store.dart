@@ -672,6 +672,14 @@ final class AppStoreConnectReleaseClient {
           query: const {'limit': '200', 'include': 'appStoreVersion'},
         );
         final hasOurs = items.any((item) {
+          // Apple keeps the version linkage of an item taken out of the
+          // submission (`ReviewSubmissionItem.state` is `REMOVED`).
+          final itemState = _optionalString(
+            _optionalMap(item['attributes'])?['state'],
+          );
+          if (itemState?.toUpperCase() == 'REMOVED') {
+            return false;
+          }
           final relationships = _optionalMap(item['relationships']);
           final versionRel = _optionalMap(relationships?['appStoreVersion']);
           final versionData = _optionalMap(versionRel?['data']);
@@ -1223,7 +1231,10 @@ List<String> _buildAltoolArgv({
       'altool',
       '--upload-package',
       artifactPath,
-      '--type',
+      // altool(1) documents `-t, --platform`; the long spelling used to be
+      // `--type`. `-t` is the one both share, and what --upload-app below and
+      // fastlane use.
+      '-t',
       app.platform.altoolType,
       '--apple-id',
       appleId,

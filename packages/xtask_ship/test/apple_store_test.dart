@@ -17,6 +17,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'contracts/asc/asc_contract.dart';
+
 final class _FakeJwtSigner implements JwtSigner {
   @override
   String get algorithm => 'ES256';
@@ -35,6 +37,34 @@ ShipHttpResponse _jsonResponse(Map<String, Object?> body, {int status = 200}) =>
       statusCode: status,
       bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
     );
+
+/// What Apple answers for a to-one related resource that does not exist.
+ShipHttpResponse _notFound() => _jsonResponse({
+  'errors': [
+    {
+      'status': '404',
+      'code': 'NOT_FOUND',
+      'title': 'The specified resource does not exist',
+      'detail': 'There is no resource of this type with the given ID',
+    },
+  ],
+}, status: 404);
+
+/// The answer Apple gives to a write the test does not care about: `201` and
+/// the created resource for a `POST`, `204` and no body for a relationship
+/// write or a `DELETE`, `200` and the resource for a `PATCH`.
+ShipHttpResponse _okResponse(ShipHttpRequest req) {
+  final segments = req.uri.pathSegments.skip(1).toList();
+  if (req.method == 'DELETE' || segments.contains('relationships')) {
+    return ShipHttpResponse(statusCode: 204);
+  }
+  final type = segments.length.isEven
+      ? segments[segments.length - 2]
+      : segments.last;
+  return _jsonResponse({
+    'data': {'type': type, 'id': 'ok'},
+  }, status: req.method == 'POST' ? 201 : 200);
+}
 
 void _writeValidIpa(
   File file, {
@@ -69,6 +99,8 @@ void _writeValidIpa(
 }
 
 void main() {
+  registerAscContractCheck();
+
   late Directory tempRoot;
 
   const resolvedKey = ResolvedAscApiKey(
@@ -161,11 +193,12 @@ void main() {
   );
 
   AppStoreConnectReleaseClient makeReleaseClient(
-    ShipHttpTransport transport,
-  ) => AppStoreConnectReleaseClient(
+    ShipHttpTransport transport, {
+    bool contract = true,
+  }) => AppStoreConnectReleaseClient(
     AscApiClient(
       key: resolvedKey,
-      transport: transport,
+      transport: contract ? checkedAsc(transport) : transport,
       signer: _FakeJwtSigner(),
       sleep: (_) async {},
     ),
@@ -265,6 +298,7 @@ void main() {
         return _jsonResponse({
           'data': [
             {
+              'type': 'builds',
               'id': 'build-bad',
               'attributes': {'version': '42', 'processingState': 'INVALID'},
             },
@@ -297,6 +331,7 @@ void main() {
         return _jsonResponse({
           'data': [
             {
+              'type': 'builds',
               'id': 'build-1',
               'attributes': {'version': '1', 'processingState': 'PROCESSING'},
             },
@@ -365,6 +400,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'betaBuildLocalizations',
                 'id': 'loc-en',
                 'attributes': {'locale': 'en-US'},
               },
@@ -375,10 +411,12 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'betaGroups',
                 'id': 'grp-internal',
                 'attributes': {'name': 'Internal QA'},
               },
               {
+                'type': 'betaGroups',
                 'id': 'grp-external',
                 'attributes': {'name': 'Public Beta'},
               },
@@ -387,11 +425,9 @@ void main() {
         }
         if (req.method == 'GET' &&
             req.uri.path == '/v1/builds/build-42/betaAppReviewSubmission') {
-          return _jsonResponse({'data': null});
+          return _notFound();
         }
-        return _jsonResponse({
-          'data': {'id': 'ok'},
-        });
+        return _okResponse(req);
       });
 
       await client.configureTestFlight(
@@ -443,6 +479,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'betaBuildLocalizations',
                   'id': 'loc-fr',
                   'attributes': {'locale': 'fr-FR'},
                 },
@@ -452,6 +489,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'betaBuildLocalizations',
                 'id': 'loc-en',
                 'attributes': {'locale': 'en-US'},
               },
@@ -468,6 +506,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'betaGroups',
                   'id': 'grp-page2',
                   'attributes': {'name': 'External VIP'},
                 },
@@ -477,6 +516,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'betaGroups',
                 'id': 'grp-page1',
                 'attributes': {'name': 'Internal QA'},
               },
@@ -498,9 +538,7 @@ void main() {
             },
           });
         }
-        return _jsonResponse({
-          'data': {'id': 'ok'},
-        });
+        return _okResponse(req);
       });
 
       await client.configureTestFlight(
@@ -577,13 +615,13 @@ void main() {
         }
         if (req.method == 'POST' && req.uri.path == '/v1/appStoreVersions') {
           return _jsonResponse({
-            'data': {'id': 'ver-100'},
+            'data': {'type': 'appStoreVersions', 'id': 'ver-100'},
           }, status: 201);
         }
         if (req.method == 'GET' &&
             req.uri.path ==
                 '/v1/appStoreVersions/ver-100/appStoreVersionPhasedRelease') {
-          return _jsonResponse({'data': null});
+          return _notFound();
         }
         if (req.method == 'GET' &&
             req.uri.path ==
@@ -591,6 +629,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'appStoreVersionLocalizations',
                 'id': 'vloc-en',
                 'attributes': {'locale': 'en-US'},
               },
@@ -603,12 +642,10 @@ void main() {
         }
         if (req.method == 'POST' && req.uri.path == '/v1/reviewSubmissions') {
           return _jsonResponse({
-            'data': {'id': 'rev-55'},
+            'data': {'type': 'reviewSubmissions', 'id': 'rev-55'},
           }, status: 201);
         }
-        return _jsonResponse({
-          'data': {'id': 'ok'},
-        });
+        return _okResponse(req);
       });
 
       // Default submitForReview: false
@@ -719,6 +756,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'appStoreVersions',
                 'id': 'ver-existing',
                 'attributes': {
                   'versionString': '1.9.0',
@@ -734,6 +772,7 @@ void main() {
                     'appStoreVersionPhasedRelease') {
           return _jsonResponse({
             'data': {
+              'type': 'appStoreVersionPhasedReleases',
               'id': 'pr-1',
               'attributes': {'phasedReleaseState': 'INACTIVE'},
             },
@@ -747,6 +786,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'appStoreVersionLocalizations',
                   'id': 'vloc-ja',
                   'attributes': {'locale': 'ja'},
                 },
@@ -756,6 +796,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'appStoreVersionLocalizations',
                 'id': 'vloc-en',
                 'attributes': {'locale': 'en-US'},
               },
@@ -772,6 +813,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'reviewSubmissions',
                 'id': 'rev-existing',
                 'attributes': {'state': submissionState},
               },
@@ -784,6 +826,7 @@ void main() {
             'data': itemAlreadyAttached
                 ? [
                     {
+                      'type': 'reviewSubmissionItems',
                       'id': 'item-1',
                       'relationships': {
                         'appStoreVersion': {
@@ -798,9 +841,7 @@ void main() {
                 : <Object?>[],
           });
         }
-        return _jsonResponse({
-          'data': {'id': 'ok'},
-        });
+        return _okResponse(req);
       });
 
       final res1 = await client.prepareAppStoreRelease(
@@ -937,6 +978,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'appStoreVersions',
                 'id': 'ver-rejected',
                 'attributes': {
                   'versionString': '1.2.0',
@@ -948,7 +990,7 @@ void main() {
         }
         if (req.method == 'POST' && req.uri.path == '/v1/appStoreVersions') {
           return _jsonResponse({
-            'data': {'id': 'ver-new'},
+            'data': {'type': 'appStoreVersions', 'id': 'ver-new'},
           }, status: 201);
         }
         if (req.method == 'GET' &&
@@ -956,6 +998,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'reviewSubmissions',
                 'id': 'rev-busy',
                 'attributes': {'state': 'WAITING_FOR_REVIEW'},
               },
@@ -967,6 +1010,7 @@ void main() {
           return _jsonResponse({
             'data': [
               {
+                'type': 'reviewSubmissionItems',
                 'id': 'item-1',
                 'relationships': {
                   'appStoreVersion': {
@@ -980,9 +1024,7 @@ void main() {
             ],
           });
         }
-        return _jsonResponse({
-          'data': {'id': 'ok'},
-        });
+        return _okResponse(req);
       });
 
       Future<AppStoreReleaseResult> run({bool submit = false}) =>
@@ -1020,6 +1062,106 @@ void main() {
         ),
       );
       expect(requests, isNot(contains('PATCH /v1/reviewSubmissions/rev-busy')));
+    });
+
+    test('treats `data: null` like a 404 for a to-one resource that is not '
+        'there', () async {
+      // OpenAPI 4.6.1 gives `data` no null for these and documents 404;
+      // JSON:API says null. Only a live call tells which Apple sends, so
+      // both are handled and the null one is faked off-contract on purpose.
+      final requests = <String>[];
+      final client = makeReleaseClient(contract: false, (req) async {
+        requests.add('${req.method} ${req.uri.path}');
+        if (req.method == 'GET') {
+          return _jsonResponse({'data': null});
+        }
+        return _okResponse(req);
+      });
+      await client.configureTestFlight(
+        makeContext(),
+        buildId: 'build-1',
+        version: '1.0.0',
+        options: const TestFlightOptions(distributeExternal: true),
+      );
+      expect(requests, [
+        'GET /v1/builds/build-1/betaAppReviewSubmission',
+        'POST /v1/betaAppReviewSubmissions',
+      ]);
+    });
+
+    test('attaches the version again when Apple keeps its item in the '
+        'submission as REMOVED', () async {
+      // ReviewSubmissionItem.state has REMOVED (OpenAPI 4.6.1), and fastlane's
+      // Spaceship::ConnectAPI::ReviewSubmission#active_review_items drops those
+      // items: "Apple can retain an item's version linkage after removing it".
+      final requests = <String>[];
+      final client = makeReleaseClient((req) async {
+        requests.add('${req.method} ${req.uri.path}');
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/appStoreVersions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'type': 'appStoreVersions',
+                'id': 'ver-1',
+                'attributes': {
+                  'versionString': '2.0.0',
+                  'appVersionState': 'PREPARE_FOR_SUBMISSION',
+                },
+              },
+            ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/reviewSubmissions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'type': 'reviewSubmissions',
+                'id': 'rev-1',
+                'attributes': {'state': 'READY_FOR_REVIEW'},
+              },
+            ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/reviewSubmissions/rev-1/items') {
+          return _jsonResponse({
+            'data': [
+              {
+                'type': 'reviewSubmissionItems',
+                'id': 'item-gone',
+                'attributes': {'state': 'REMOVED'},
+                'relationships': {
+                  'appStoreVersion': {
+                    'data': {'type': 'appStoreVersions', 'id': 'ver-1'},
+                  },
+                },
+              },
+            ],
+          });
+        }
+        return _okResponse(req);
+      });
+
+      final result = await client.prepareAppStoreRelease(
+        makeContext(),
+        appId: 'app-1',
+        buildId: 'build-1',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(submitForReview: true),
+      );
+
+      expect(result.reviewSubmissionId, 'rev-1');
+      expect(
+        requests,
+        containsAllInOrder([
+          'GET /v1/reviewSubmissions/rev-1/items',
+          'POST /v1/reviewSubmissionItems',
+          'PATCH /v1/reviewSubmissions/rev-1',
+        ]),
+      );
     });
   });
 
@@ -1118,7 +1260,7 @@ void main() {
           if (req.method == 'GET' && req.uri.path == '/v1/apps') {
             return _jsonResponse({
               'data': [
-                {'id': '987654321'},
+                {'type': 'apps', 'id': '987654321'},
               ],
             });
           }
@@ -1128,6 +1270,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'builds',
                   'id': 'build-99',
                   'attributes': {'version': '42', 'processingState': 'VALID'},
                 },
@@ -1142,6 +1285,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'betaGroups',
                   'id': 'grp-1',
                   'attributes': {'name': 'QA'},
                 },
@@ -1153,6 +1297,7 @@ void main() {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'appStoreVersions',
                   'id': 'ver-1',
                   'attributes': {'versionString': '1.2.3'},
                 },
@@ -1164,9 +1309,7 @@ void main() {
                   '/v1/appStoreVersions/ver-1/appStoreVersionLocalizations') {
             return _jsonResponse({'data': <Object?>[]});
           }
-          return _jsonResponse({
-            'data': {'id': 'ok'},
-          });
+          return _okResponse(req);
         }
 
         const iosApp = AppleApp(
@@ -1190,7 +1333,7 @@ void main() {
             releaseNotes: InlineReleaseNotes({'en-US': 'App Store notes'}),
             waits: [Duration.zero],
           ),
-          transport: fakeTransport,
+          transport: checkedAsc(fakeTransport),
           jwtSigner: _FakeJwtSigner(),
           sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
@@ -1206,7 +1349,7 @@ void main() {
           'altool',
           '--upload-package',
           ipa.path,
-          '--type',
+          '-t',
           'ios',
           '--apple-id',
           '987654321',
@@ -1264,7 +1407,7 @@ void main() {
             'altool',
             '--upload-package',
             pkg.path,
-            '--type',
+            '-t',
             'macos',
             '--apple-id',
             '555555555',
@@ -1323,11 +1466,12 @@ void main() {
           betaGroups: ['grp-1'],
           waits: [Duration.zero],
         ),
-        transport: (req) async {
+        transport: checkedAsc((req) async {
           if (req.method == 'GET' && req.uri.path == '/v1/builds') {
             return _jsonResponse({
               'data': [
                 {
+                  'type': 'builds',
                   'id': 'build-42',
                   'attributes': {'version': '42', 'processingState': 'VALID'},
                 },
@@ -1338,13 +1482,14 @@ void main() {
           return _jsonResponse({
             'errors': [
               {
+                'status': '403',
                 'code': 'FORBIDDEN',
                 'title': 'Not authorized',
                 'detail': 'API key lacks TestFlight permission',
               },
             ],
           }, status: 403);
-        },
+        }),
         jwtSigner: _FakeJwtSigner(),
         sleep: (_) async {},
         host: ShipHost.fake(isMacOS: true),
