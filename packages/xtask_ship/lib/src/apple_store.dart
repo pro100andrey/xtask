@@ -5,6 +5,7 @@ library;
 
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'apple_build.dart';
 import 'apple_config.dart';
 import 'asc_auth.dart';
@@ -20,7 +21,12 @@ import 'version.dart';
 /// (`4000` characters).
 const int appStoreMaxReleaseNotesLength = appStoreReleaseNotesMaxChars;
 
-final _safeAscId = RegExp(r'^[A-Za-z0-9._-]+$');
+const _editableAppVersionStates =
+    'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
+    'METADATA_REJECTED,INVALID_BINARY';
+
+const _openReviewSubmissionStates =
+    'READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES';
 
 /// Summary of an App Store Connect `builds` resource.
 final class AscBuild {
@@ -157,8 +163,8 @@ final class AppStoreConnectReleaseClient {
   }
 
   /// Queries App Store Connect for a build matching [appId], marketing
-  /// [version] (`CFBundleShortVersionString`), and [buildNumber]
-  /// (`CFBundleVersion`).
+  /// [version] (`CFBundleShortVersionString`), [buildNumber]
+  /// (`CFBundleVersion`), and optional [platform].
   ///
   /// Returns `null` when the build has not yet appeared in App Store Connect.
   Future<AscBuild?> findBuild(
@@ -166,8 +172,9 @@ final class AppStoreConnectReleaseClient {
     required String appId,
     required String version,
     required String buildNumber,
+    ApplePlatform? platform,
   }) async {
-    final safeAppId = _validateResourceId(appId, 'appId');
+    final safeAppId = validateResourceId(appId, 'appId');
     final trimmedVersion = version.trim();
     final trimmedBuild = buildNumber.trim();
     if (trimmedVersion.isEmpty || trimmedBuild.isEmpty) {
@@ -183,6 +190,8 @@ final class AppStoreConnectReleaseClient {
         'filter[app]': safeAppId,
         'filter[version]': trimmedBuild,
         'filter[preReleaseVersion.version]': trimmedVersion,
+        if (platform != null)
+          'filter[preReleaseVersion.platform]': platform.ascValue,
         'sort': '-uploadedDate',
         'limit': '10',
       },
@@ -202,6 +211,7 @@ final class AppStoreConnectReleaseClient {
     required String appId,
     required String version,
     required String buildNumber,
+    ApplePlatform? platform,
     List<Duration> waits = defaultAppleBuildProcessingWaits,
     Future<void> Function(Duration delay)? sleep,
   }) async {
@@ -216,6 +226,7 @@ final class AppStoreConnectReleaseClient {
           appId: appId,
           version: version,
           buildNumber: buildNumber,
+          platform: platform,
         );
         if (build == null) {
           return PollResult<AscBuild>.pending(
@@ -279,7 +290,7 @@ final class AppStoreConnectReleaseClient {
     required String version,
     String? appId,
   }) async {
-    final safeBuildId = _validateResourceId(buildId, 'buildId');
+    final safeBuildId = validateResourceId(buildId, 'buildId');
 
     LocalizedNotes? notes;
     if (options.releaseNotes case final notesSource?) {
@@ -302,18 +313,19 @@ final class AppStoreConnectReleaseClient {
     }
 
     if (notes != null && notes.isNotEmpty) {
-      final existingResponse = await api.getJson(
+      final existingItems = await api.getPaginated(
         context,
         '/builds/$safeBuildId/betaBuildLocalizations',
+        query: const {'limit': '200'},
       );
-      final existingByLocale = _mapLocalizationsByLocale(existingResponse);
+      final existingByLocale = _mapLocalizationsByLocale(existingItems);
       final locales = notes.byLocale.keys.toList()..sort();
 
       for (final locale in locales) {
         final whatsNew = notes.byLocale[locale]!;
         final existingId = existingByLocale[locale];
         if (existingId != null) {
-          final safeLocId = _validateResourceId(
+          final safeLocId = validateResourceId(
             existingId,
             'betaBuildLocalizationId',
           );
@@ -359,26 +371,40 @@ final class AppStoreConnectReleaseClient {
     }
 
     if (options.distributeExternal) {
-      await api.postJson(context, '/betaAppReviewSubmissions', {
-        'data': {
-          'type': 'betaAppReviewSubmissions',
-          'relationships': {
-            'build': {
-              'data': {'type': 'builds', 'id': safeBuildId},
+      var hasBetaSubmission = false;
+      try {
+        final existing = await api.getJson(
+          context,
+          '/builds/$safeBuildId/betaAppReviewSubmission',
+        );
+        hasBetaSubmission = _optionalMap(existing['data']) != null;
+      } on ShipHttpException catch (error) {
+        if (error.statusCode != 404) {
+          rethrow;
+        }
+      }
+      if (!hasBetaSubmission) {
+        await api.postJson(context, '/betaAppReviewSubmissions', {
+          'data': {
+            'type': 'betaAppReviewSubmissions',
+            'relationships': {
+              'build': {
+                'data': {'type': 'builds', 'id': safeBuildId},
+              },
             },
           },
-        },
-      });
+        });
+      }
     }
   }
 
   /// Prepares an App Store release version for [appId]: validates release
-  /// notes (`<= 4000` characters per locale), finds or creates the
-  /// `appStoreVersions` resource for [platform] and [version], attaches
-  /// [buildId], configures phased release if enabled, updates localized
-  /// `whatsNew`, and optionally creates and submits a `reviewSubmissions`
-  /// record when [AppStoreReleaseOptions.submitForReview] is `true` (`false`
-  /// by default).
+  /// notes (`<= 4000` characters per locale), finds or updates an editable
+  /// `appStoreVersions` resource for [platform] (or creates one for [version]),
+  /// attaches [buildId], configures phased release (`INACTIVE`) if enabled and
+  /// absent, updates localized `whatsNew`, and optionally submits a
+  /// `reviewSubmissions` record idempotently when
+  /// [AppStoreReleaseOptions.submitForReview] is `true` (`false` by default).
   Future<AppStoreReleaseResult> prepareAppStoreRelease(
     VerbContext context, {
     required String appId,
@@ -388,8 +414,8 @@ final class AppStoreConnectReleaseClient {
     required AppStoreReleaseOptions options,
     String? releaseNotesVersion,
   }) async {
-    final safeAppId = _validateResourceId(appId, 'appId');
-    final safeBuildId = _validateResourceId(buildId, 'buildId');
+    final safeAppId = validateResourceId(appId, 'appId');
+    final safeBuildId = validateResourceId(buildId, 'buildId');
     final trimmedVersion = version.trim();
     if (trimmedVersion.isEmpty) {
       throw const ShipException(
@@ -417,7 +443,7 @@ final class AppStoreConnectReleaseClient {
       '/apps/$safeAppId/appStoreVersions',
       query: {
         'filter[platform]': platform.ascValue,
-        'filter[versionString]': trimmedVersion,
+        'filter[appVersionState]': _editableAppVersionStates,
       },
     );
     final existingVersions = _dataList(versionsResponse);
@@ -425,14 +451,31 @@ final class AppStoreConnectReleaseClient {
     final String versionId;
     final bool createdVersion;
     if (existingVersions.isNotEmpty) {
-      versionId = _validateResourceId(
-        _requireStringField(
-          existingVersions.first,
-          'id',
-          'appStoreVersions resource',
-        ),
+      final matched = existingVersions.firstWhere(
+        (item) =>
+            _optionalString(
+              _optionalMap(item['attributes'])?['versionString'],
+            ) ==
+            trimmedVersion,
+        orElse: () => existingVersions.first,
+      );
+      versionId = validateResourceId(
+        _requireStringField(matched, 'id', 'appStoreVersions resource'),
         'appStoreVersionId',
       );
+      final existingVersionString = _optionalString(
+        _optionalMap(matched['attributes'])?['versionString'],
+      );
+      if (existingVersionString != null &&
+          existingVersionString != trimmedVersion) {
+        await api.patchJson(context, '/appStoreVersions/$versionId', {
+          'data': {
+            'type': 'appStoreVersions',
+            'id': versionId,
+            'attributes': {'versionString': trimmedVersion},
+          },
+        });
+      }
       createdVersion = false;
     } else {
       final created = await api.postJson(context, '/appStoreVersions', {
@@ -450,7 +493,7 @@ final class AppStoreConnectReleaseClient {
         },
       });
       final createdData = _optionalMap(created['data']);
-      versionId = _validateResourceId(
+      versionId = validateResourceId(
         _requireStringField(
           createdData ?? const <String, Object?>{},
           'id',
@@ -470,32 +513,47 @@ final class AppStoreConnectReleaseClient {
     );
 
     if (options.phasedRelease) {
-      await api.postJson(context, '/appStoreVersionPhasedReleases', {
-        'data': {
-          'type': 'appStoreVersionPhasedReleases',
-          'attributes': {'phasedReleaseState': 'ACTIVE'},
-          'relationships': {
-            'appStoreVersion': {
-              'data': {'type': 'appStoreVersions', 'id': versionId},
+      var hasPhasedRelease = false;
+      try {
+        final existingPhased = await api.getJson(
+          context,
+          '/appStoreVersions/$versionId/appStoreVersionPhasedRelease',
+        );
+        hasPhasedRelease = _optionalMap(existingPhased['data']) != null;
+      } on ShipHttpException catch (error) {
+        if (error.statusCode != 404) {
+          rethrow;
+        }
+      }
+      if (!hasPhasedRelease) {
+        await api.postJson(context, '/appStoreVersionPhasedReleases', {
+          'data': {
+            'type': 'appStoreVersionPhasedReleases',
+            'attributes': {'phasedReleaseState': 'INACTIVE'},
+            'relationships': {
+              'appStoreVersion': {
+                'data': {'type': 'appStoreVersions', 'id': versionId},
+              },
             },
           },
-        },
-      });
+        });
+      }
     }
 
     if (notes != null && notes.isNotEmpty) {
-      final locResponse = await api.getJson(
+      final existingItems = await api.getPaginated(
         context,
         '/appStoreVersions/$versionId/appStoreVersionLocalizations',
+        query: const {'limit': '200'},
       );
-      final existingByLocale = _mapLocalizationsByLocale(locResponse);
+      final existingByLocale = _mapLocalizationsByLocale(existingItems);
       final locales = notes.byLocale.keys.toList()..sort();
 
       for (final locale in locales) {
         final whatsNew = notes.byLocale[locale]!;
         final existingId = existingByLocale[locale];
         if (existingId != null) {
-          final safeLocId = _validateResourceId(
+          final safeLocId = validateResourceId(
             existingId,
             'appStoreVersionLocalizationId',
           );
@@ -528,6 +586,68 @@ final class AppStoreConnectReleaseClient {
 
     String? reviewSubmissionId;
     if (options.submitForReview) {
+      reviewSubmissionId = await _submitForReviewIdempotent(
+        context,
+        appId: safeAppId,
+        versionId: versionId,
+        platform: platform,
+      );
+    }
+
+    return AppStoreReleaseResult(
+      appStoreVersionId: versionId,
+      buildId: safeBuildId,
+      version: trimmedVersion,
+      platform: platform,
+      createdVersion: createdVersion,
+      reviewSubmissionId: reviewSubmissionId,
+    );
+  }
+
+  Future<String> _submitForReviewIdempotent(
+    VerbContext context, {
+    required String appId,
+    required String versionId,
+    required ApplePlatform platform,
+  }) async {
+    final openResponse = await api.getJson(
+      context,
+      '/apps/$appId/reviewSubmissions',
+      query: {
+        'filter[platform]': platform.ascValue,
+        'filter[state]': _openReviewSubmissionStates,
+      },
+    );
+    final openSubmissions = _dataList(openResponse);
+
+    final String safeSubId;
+    var needsItemAttachment = true;
+
+    if (openSubmissions.isNotEmpty) {
+      final existing = openSubmissions.first;
+      safeSubId = validateResourceId(
+        _requireStringField(existing, 'id', 'reviewSubmissions resource'),
+        'reviewSubmissionId',
+      );
+      final state = _optionalString(
+        _optionalMap(existing['attributes'])?['state'],
+      )?.toUpperCase();
+      if (state == 'WAITING_FOR_REVIEW' || state == 'IN_REVIEW') {
+        return safeSubId;
+      }
+
+      final existingItems = await api.getPaginated(
+        context,
+        '/reviewSubmissions/$safeSubId/items',
+        query: const {'limit': '200'},
+      );
+      needsItemAttachment = !existingItems.any((item) {
+        final relationships = _optionalMap(item['relationships']);
+        final versionRel = _optionalMap(relationships?['appStoreVersion']);
+        final versionData = _optionalMap(versionRel?['data']);
+        return _optionalString(versionData?['id']) == versionId;
+      });
+    } else {
       final submissionResponse = await api.postJson(
         context,
         '/reviewSubmissions',
@@ -537,14 +657,14 @@ final class AppStoreConnectReleaseClient {
             'attributes': {'platform': platform.ascValue},
             'relationships': {
               'app': {
-                'data': {'type': 'apps', 'id': safeAppId},
+                'data': {'type': 'apps', 'id': appId},
               },
             },
           },
         },
       );
       final submissionData = _optionalMap(submissionResponse['data']);
-      final safeSubId = _validateResourceId(
+      safeSubId = validateResourceId(
         _requireStringField(
           submissionData ?? const <String, Object?>{},
           'id',
@@ -552,7 +672,9 @@ final class AppStoreConnectReleaseClient {
         ),
         'reviewSubmissionId',
       );
+    }
 
+    if (needsItemAttachment) {
       await api.postJson(context, '/reviewSubmissionItems', {
         'data': {
           'type': 'reviewSubmissionItems',
@@ -566,25 +688,16 @@ final class AppStoreConnectReleaseClient {
           },
         },
       });
-
-      await api.patchJson(context, '/reviewSubmissions/$safeSubId', {
-        'data': {
-          'type': 'reviewSubmissions',
-          'id': safeSubId,
-          'attributes': {'submitted': true},
-        },
-      });
-      reviewSubmissionId = safeSubId;
     }
 
-    return AppStoreReleaseResult(
-      appStoreVersionId: versionId,
-      buildId: safeBuildId,
-      version: trimmedVersion,
-      platform: platform,
-      createdVersion: createdVersion,
-      reviewSubmissionId: reviewSubmissionId,
-    );
+    await api.patchJson(context, '/reviewSubmissions/$safeSubId', {
+      'data': {
+        'type': 'reviewSubmissions',
+        'id': safeSubId,
+        'attributes': {'submitted': true},
+      },
+    });
+    return safeSubId;
   }
 
   Future<List<String>> _resolveBetaGroupIds(
@@ -606,19 +719,19 @@ final class AppStoreConnectReleaseClient {
 
     if (appId == null) {
       return [
-        for (final id in cleaned) _validateResourceId(id, 'betaGroupId'),
+        for (final id in cleaned) validateResourceId(id, 'betaGroupId'),
       ];
     }
 
-    final safeAppId = _validateResourceId(appId, 'appId');
-    final response = await api.getJson(
+    final safeAppId = validateResourceId(appId, 'appId');
+    final groups = await api.getPaginated(
       context,
       '/betaGroups',
       query: {'filter[app]': safeAppId, 'limit': '200'},
     );
     final byId = <String, String>{};
     final byName = <String, String>{};
-    for (final group in _dataList(response)) {
+    for (final group in groups) {
       final id = _optionalString(group['id']);
       if (id == null) {
         continue;
@@ -728,32 +841,35 @@ Future<int> uploadToAppStore(
       host: effectiveHost,
     );
 
-    // Pre-flight release notes validation BEFORE uploading binary.
-    final notesVersion =
-        effectiveVersion?.versionName ?? verification.shortVersion ?? '';
-    if (testFlight?.releaseNotes case final tfNotes?) {
-      final loaded = await loadReleaseNotes(
-        context,
-        tfNotes,
-        version: notesVersion,
-      );
-      assertValidReleaseNotes(
-        loaded,
-        maxChars: appStoreMaxReleaseNotesLength,
-        storeName: 'TestFlight',
-      );
-    }
-    if (appStoreRelease?.releaseNotes case final asNotes?) {
-      final loaded = await loadReleaseNotes(
-        context,
-        asNotes,
-        version: notesVersion,
-      );
-      assertValidReleaseNotes(
-        loaded,
-        maxChars: appStoreMaxReleaseNotesLength,
-        storeName: 'App Store',
-      );
+    // Pre-flight release notes validation BEFORE uploading binary (skipped
+    // when validateOnly is true / no post-upload steps will run).
+    if (needsPostUpload) {
+      final notesVersion =
+          effectiveVersion?.versionName ?? verification.shortVersion ?? '';
+      if (testFlight?.releaseNotes case final tfNotes?) {
+        final loaded = await loadReleaseNotes(
+          context,
+          tfNotes,
+          version: notesVersion,
+        );
+        assertValidReleaseNotes(
+          loaded,
+          maxChars: appStoreMaxReleaseNotesLength,
+          storeName: 'TestFlight',
+        );
+      }
+      if (appStoreRelease?.releaseNotes case final asNotes?) {
+        final loaded = await loadReleaseNotes(
+          context,
+          asNotes,
+          version: notesVersion,
+        );
+        assertValidReleaseNotes(
+          loaded,
+          maxChars: appStoreMaxReleaseNotesLength,
+          storeName: 'App Store',
+        );
+      }
     }
 
     final resolvedKey = await resolveAscApiKey(
@@ -785,6 +901,9 @@ Future<int> uploadToAppStore(
     if (resolvedAppleId != null && resolvedAppleId.isEmpty) {
       resolvedAppleId = null;
     }
+    if (resolvedAppleId != null) {
+      resolvedAppleId = validateResourceId(resolvedAppleId, 'appleId');
+    }
     if (resolvedAppleId == null && needsPostUpload) {
       final lookedUp = await ensureReleaseClient().findAppIdByBundleId(
         context,
@@ -797,8 +916,14 @@ Future<int> uploadToAppStore(
           exitCode: ExitCode.invalidFile,
         );
       }
-      resolvedAppleId = lookedUp;
+      resolvedAppleId = validateResourceId(lookedUp, 'appleId');
     }
+
+    ensureToolAvailable(
+      context,
+      'xcrun',
+      installHint: 'requires Xcode Command Line Tools',
+    );
 
     // Execute upload with materialized .p8 in scratch dir via
     // API_PRIVATE_KEYS_DIR.
@@ -878,6 +1003,7 @@ Future<int> uploadToAppStore(
           appId: appId,
           version: shortVersion,
           buildNumber: bundleVersion,
+          platform: app.platform,
           waits: waits,
           sleep: sleep,
         );
@@ -887,6 +1013,7 @@ Future<int> uploadToAppStore(
           appId: appId,
           version: shortVersion,
           buildNumber: bundleVersion,
+          platform: app.platform,
         );
         if (found == null) {
           throw ShipException(
@@ -928,9 +1055,7 @@ Future<int> uploadToAppStore(
       }
       return ExitCode.success;
     } on Object catch (error) {
-      final sanitized = resolvedKey.privateKeyPem.isEmpty
-          ? '$error'
-          : '$error'.replaceAll(resolvedKey.privateKeyPem, '<redacted>');
+      final sanitized = redactSecrets('$error', [resolvedKey.privateKeyPem]);
       context.log(
         'App Store Connect upload succeeded, but post-upload step failed: '
         '$sanitized',
@@ -1032,11 +1157,11 @@ List<String> _buildAltoolArgv({
   required bool validateOnly,
   required bool useUploadApp,
 }) {
-  if (!useUploadApp && appleId != null && version != null) {
+  if (!validateOnly && !useUploadApp && appleId != null && version != null) {
     return <String>[
       'xcrun',
       'altool',
-      if (validateOnly) '--validate-package' else '--upload-package',
+      '--upload-package',
       artifactPath,
       '--type',
       app.platform.altoolType,
@@ -1069,17 +1194,6 @@ List<String> _buildAltoolArgv({
   ];
 }
 
-String _validateResourceId(String raw, String fieldName) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty || !_safeAscId.hasMatch(trimmed)) {
-    throw ShipException(
-      'invalid App Store Connect $fieldName `$raw`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return trimmed;
-}
-
 List<Map<String, Object?>> _dataList(Map<String, Object?> response) {
   final raw = response['data'];
   if (raw is! List<Object?>) {
@@ -1091,9 +1205,11 @@ List<Map<String, Object?>> _dataList(Map<String, Object?> response) {
   ];
 }
 
-Map<String, String> _mapLocalizationsByLocale(Map<String, Object?> response) {
+Map<String, String> _mapLocalizationsByLocale(
+  List<Map<String, Object?>> items,
+) {
   final result = <String, String>{};
-  for (final item in _dataList(response)) {
+  for (final item in items) {
     final id = _optionalString(item['id']);
     final attrs = _optionalMap(item['attributes']);
     final locale = _optionalString(attrs?['locale']);

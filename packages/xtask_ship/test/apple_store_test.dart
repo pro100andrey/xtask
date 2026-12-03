@@ -216,6 +216,7 @@ void main() {
         appId: '123456789',
         version: '1.2.3',
         buildNumber: '42',
+        platform: ApplePlatform.ios,
         waits: const [Duration.zero, Duration.zero, Duration.zero],
         sleep: (_) async {},
       );
@@ -229,9 +230,31 @@ void main() {
         'filter[app]': '123456789',
         'filter[version]': '42',
         'filter[preReleaseVersion.version]': '1.2.3',
+        'filter[preReleaseVersion.platform]': 'IOS',
         'sort': '-uploadedDate',
         'limit': '10',
       });
+    });
+
+    test('rejects . and .. resource IDs via validateResourceId', () async {
+      final client = makeReleaseClient((_) async => _jsonResponse({}));
+      for (final badId in const ['.', '..', '../apps']) {
+        await expectLater(
+          client.findBuild(
+            makeContext(),
+            appId: badId,
+            version: '1.0.0',
+            buildNumber: '1',
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      }
     });
 
     test('waitForBuildProcessing fails immediately on INVALID/FAILED and '
@@ -362,6 +385,10 @@ void main() {
             ],
           });
         }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/builds/build-42/betaAppReviewSubmission') {
+          return _jsonResponse({'data': null});
+        }
         return _jsonResponse({
           'data': {'id': 'ok'},
         });
@@ -390,6 +417,7 @@ void main() {
         'PATCH /v1/betaBuildLocalizations/loc-en', // en-US (existing)
         'GET /v1/betaGroups',
         'POST /v1/builds/build-42/relationships/betaGroups',
+        'GET /v1/builds/build-42/betaAppReviewSubmission',
         'POST /v1/betaAppReviewSubmissions',
       ]);
 
@@ -400,15 +428,148 @@ void main() {
       ]);
     });
 
-    test('prepareAppStoreRelease creates version when absent, attaches build, '
-        'updates whatsNew, and submits review only when submitForReview is '
-        'true', () async {
+    test('configureTestFlight paginates betaBuildLocalizations and betaGroups '
+        'and skips duplicate betaAppReviewSubmissions on retry', () async {
       final requests = <({String method, String path, Object? body})>[];
       final client = makeReleaseClient((req) async {
         final body = req.bodyBytes == null
             ? null
             : jsonDecode(utf8.decode(req.bodyBytes!));
         requests.add((method: req.method, path: req.uri.path, body: body));
+
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/builds/build-99/betaBuildLocalizations') {
+          if (req.uri.queryParameters['cursor'] == 'p2') {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'loc-fr',
+                  'attributes': {'locale': 'fr-FR'},
+                },
+              ],
+            });
+          }
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'loc-en',
+                'attributes': {'locale': 'en-US'},
+              },
+            ],
+            'links': {
+              'next':
+                  'https://api.appstoreconnect.apple.com/v1/builds/build-99/'
+                  'betaBuildLocalizations?cursor=p2',
+            },
+          });
+        }
+        if (req.method == 'GET' && req.uri.path == '/v1/betaGroups') {
+          if (req.uri.queryParameters['cursor'] == 'g2') {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'grp-page2',
+                  'attributes': {'name': 'External VIP'},
+                },
+              ],
+            });
+          }
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'grp-page1',
+                'attributes': {'name': 'Internal QA'},
+              },
+            ],
+            'links': {
+              'next':
+                  'https://api.appstoreconnect.apple.com/v1/betaGroups'
+                  '?cursor=g2',
+            },
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/builds/build-99/betaAppReviewSubmission') {
+          return _jsonResponse({
+            'data': {
+              'id': 'existing-beta-sub',
+              'type': 'betaAppReviewSubmissions',
+              'attributes': {'betaReviewState': 'WAITING_FOR_REVIEW'},
+            },
+          });
+        }
+        return _jsonResponse({
+          'data': {'id': 'ok'},
+        });
+      });
+
+      await client.configureTestFlight(
+        makeContext(),
+        buildId: 'build-99',
+        appId: 'app-1',
+        version: '1.2.3',
+        options: const TestFlightOptions(
+          releaseNotes: InlineReleaseNotes({'fr-FR': 'Corrections'}),
+          betaGroups: ['External VIP'],
+          distributeExternal: true,
+        ),
+      );
+
+      // Found fr-FR on page 2 -> PATCH instead of POST.
+      expect(
+        requests.any(
+          (r) =>
+              r.method == 'PATCH' &&
+              r.path == '/v1/betaBuildLocalizations/loc-fr',
+        ),
+        isTrue,
+      );
+      expect(
+        requests.where(
+          (r) => r.method == 'POST' && r.path == '/v1/betaBuildLocalizations',
+        ),
+        isEmpty,
+      );
+      // Found External VIP on page 2 of betaGroups.
+      final attach = requests.singleWhere(
+        (r) =>
+            r.method == 'POST' &&
+            r.path == '/v1/builds/build-99/relationships/betaGroups',
+      );
+      expect((attach.body! as Map<String, Object?>)['data'], [
+        {'type': 'betaGroups', 'id': 'grp-page2'},
+      ]);
+      // Existing betaAppReviewSubmission skipped duplicate POST.
+      expect(
+        requests.where(
+          (r) => r.method == 'POST' && r.path == '/v1/betaAppReviewSubmissions',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('prepareAppStoreRelease creates version when absent, attaches build, '
+        'uses INACTIVE phasedRelease, updates whatsNew, and submits review '
+        'only when submitForReview is true', () async {
+      final requests =
+          <
+            ({
+              String method,
+              String path,
+              Map<String, String> query,
+              Object? body,
+            })
+          >[];
+      final client = makeReleaseClient((req) async {
+        final body = req.bodyBytes == null
+            ? null
+            : jsonDecode(utf8.decode(req.bodyBytes!));
+        requests.add((
+          method: req.method,
+          path: req.uri.path,
+          query: req.uri.queryParameters,
+          body: body,
+        ));
 
         if (req.method == 'GET' &&
             req.uri.path == '/v1/apps/app-1/appStoreVersions') {
@@ -421,6 +582,11 @@ void main() {
         }
         if (req.method == 'GET' &&
             req.uri.path ==
+                '/v1/appStoreVersions/ver-100/appStoreVersionPhasedRelease') {
+          return _jsonResponse({'data': null});
+        }
+        if (req.method == 'GET' &&
+            req.uri.path ==
                 '/v1/appStoreVersions/ver-100/appStoreVersionLocalizations') {
           return _jsonResponse({
             'data': [
@@ -430,6 +596,10 @@ void main() {
               },
             ],
           });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/reviewSubmissions') {
+          return _jsonResponse({'data': <Object?>[]});
         }
         if (req.method == 'POST' && req.uri.path == '/v1/reviewSubmissions') {
           return _jsonResponse({
@@ -461,6 +631,17 @@ void main() {
         isEmpty,
       );
 
+      // Verify editable-state filter on GET appStoreVersions
+      final listReq = requests.firstWhere(
+        (r) => r.method == 'GET' && r.path == '/v1/apps/app-1/appStoreVersions',
+      );
+      expect(listReq.query['filter[platform]'], 'MAC_OS');
+      expect(
+        listReq.query['filter[appVersionState]'],
+        'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
+        'METADATA_REJECTED,INVALID_BINARY',
+      );
+
       // Verify platform MAC_OS sent on creation
       final createReq = requests.firstWhere(
         (r) => r.method == 'POST' && r.path == '/v1/appStoreVersions',
@@ -470,6 +651,17 @@ void main() {
                   as Map<String, Object?>)['attributes']!
               as Map<String, Object?>;
       expect(attrs['platform'], 'MAC_OS');
+
+      // Verify phasedRelease checks GET first and sends INACTIVE (never ACTIVE)
+      final phasedPost = requests.singleWhere(
+        (r) =>
+            r.method == 'POST' && r.path == '/v1/appStoreVersionPhasedReleases',
+      );
+      final phasedAttrs =
+          ((phasedPost.body! as Map<String, Object?>)['data']!
+                  as Map<String, Object?>)['attributes']!
+              as Map<String, Object?>;
+      expect(phasedAttrs['phasedReleaseState'], 'INACTIVE');
 
       // Now with submitForReview: true
       requests.clear();
@@ -488,10 +680,225 @@ void main() {
             .map((r) => '${r.method} ${r.path}')
             .toList(),
         [
+          'GET /v1/apps/app-1/reviewSubmissions',
           'POST /v1/reviewSubmissions',
           'POST /v1/reviewSubmissionItems',
           'PATCH /v1/reviewSubmissions/rev-55',
         ],
+      );
+    });
+
+    test('prepareAppStoreRelease PATCHes existing editable versionString, '
+        'skips existing phasedRelease, paginates localizations, and makes '
+        'reviewSubmissions idempotent on retry', () async {
+      final requests = <({String method, String path, Object? body})>[];
+      var submissionState = 'READY_FOR_REVIEW';
+      var itemAlreadyAttached = true;
+
+      final client = makeReleaseClient((req) async {
+        final body = req.bodyBytes == null
+            ? null
+            : jsonDecode(utf8.decode(req.bodyBytes!));
+        requests.add((method: req.method, path: req.uri.path, body: body));
+
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/appStoreVersions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'ver-existing',
+                'attributes': {
+                  'versionString': '1.9.0',
+                  'appVersionState': 'PREPARE_FOR_SUBMISSION',
+                },
+              },
+            ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path ==
+                '/v1/appStoreVersions/ver-existing/'
+                    'appStoreVersionPhasedRelease') {
+          return _jsonResponse({
+            'data': {
+              'id': 'pr-1',
+              'attributes': {'phasedReleaseState': 'INACTIVE'},
+            },
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path ==
+                '/v1/appStoreVersions/ver-existing/'
+                    'appStoreVersionLocalizations') {
+          if (req.uri.queryParameters['cursor'] == 'p2') {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'vloc-ja',
+                  'attributes': {'locale': 'ja'},
+                },
+              ],
+            });
+          }
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'vloc-en',
+                'attributes': {'locale': 'en-US'},
+              },
+            ],
+            'links': {
+              'next':
+                  'https://api.appstoreconnect.apple.com/v1/appStoreVersions/'
+                  'ver-existing/appStoreVersionLocalizations?cursor=p2',
+            },
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/reviewSubmissions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'rev-existing',
+                'attributes': {'state': submissionState},
+              },
+            ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/reviewSubmissions/rev-existing/items') {
+          return _jsonResponse({
+            'data': itemAlreadyAttached
+                ? [
+                    {
+                      'id': 'item-1',
+                      'relationships': {
+                        'appStoreVersion': {
+                          'data': {
+                            'type': 'appStoreVersions',
+                            'id': 'ver-existing',
+                          },
+                        },
+                      },
+                    },
+                  ]
+                : <Object?>[],
+          });
+        }
+        return _jsonResponse({
+          'data': {'id': 'ok'},
+        });
+      });
+
+      final res1 = await client.prepareAppStoreRelease(
+        makeContext(),
+        appId: 'app-1',
+        buildId: 'build-42',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(
+          phasedRelease: true,
+          releaseNotes: InlineReleaseNotes({'ja': 'アップデート'}),
+          submitForReview: true,
+        ),
+      );
+      expect(res1.createdVersion, isFalse);
+      expect(res1.appStoreVersionId, 'ver-existing');
+      expect(res1.reviewSubmissionId, 'rev-existing');
+
+      // Reused editable version and PATCHed versionString 1.9.0 -> 2.0.0.
+      expect(
+        requests.where(
+          (r) => r.method == 'POST' && r.path == '/v1/appStoreVersions',
+        ),
+        isEmpty,
+      );
+      final patchVer = requests.singleWhere(
+        (r) =>
+            r.method == 'PATCH' &&
+            r.path == '/v1/appStoreVersions/ver-existing',
+      );
+      expect(
+        ((patchVer.body! as Map<String, Object?>)['data']!
+            as Map<String, Object?>)['attributes'],
+        {'versionString': '2.0.0'},
+      );
+      // Skipped POST phasedRelease because GET returned existing record.
+      expect(
+        requests.where(
+          (r) =>
+              r.method == 'POST' &&
+              r.path == '/v1/appStoreVersionPhasedReleases',
+        ),
+        isEmpty,
+      );
+      // Paginated localization on page 2 -> PATCHed vloc-ja.
+      expect(
+        requests.any(
+          (r) =>
+              r.method == 'PATCH' &&
+              r.path == '/v1/appStoreVersionLocalizations/vloc-ja',
+        ),
+        isTrue,
+      );
+      // Reused open READY_FOR_REVIEW submission with item already attached ->
+      // only PATCHed submitted: true!
+      expect(
+        requests
+            .where((r) => r.path.contains('reviewSubmission'))
+            .map((r) => '${r.method} ${r.path}')
+            .toList(),
+        [
+          'GET /v1/apps/app-1/reviewSubmissions',
+          'GET /v1/reviewSubmissions/rev-existing/items',
+          'PATCH /v1/reviewSubmissions/rev-existing',
+        ],
+      );
+
+      // Retry when READY_FOR_REVIEW submission exists without the version item
+      // attached -> skips POST /reviewSubmissions, posts item, then submits.
+      requests.clear();
+      itemAlreadyAttached = false;
+      final res2 = await client.prepareAppStoreRelease(
+        makeContext(),
+        appId: 'app-1',
+        buildId: 'build-42',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(submitForReview: true),
+      );
+      expect(res2.reviewSubmissionId, 'rev-existing');
+      expect(
+        requests
+            .where((r) => r.path.contains('reviewSubmission'))
+            .map((r) => '${r.method} ${r.path}')
+            .toList(),
+        [
+          'GET /v1/apps/app-1/reviewSubmissions',
+          'GET /v1/reviewSubmissions/rev-existing/items',
+          'POST /v1/reviewSubmissionItems',
+          'PATCH /v1/reviewSubmissions/rev-existing',
+        ],
+      );
+
+      // Retry when submission is already WAITING_FOR_REVIEW -> no POST/PATCH.
+      requests.clear();
+      submissionState = 'WAITING_FOR_REVIEW';
+      final res3 = await client.prepareAppStoreRelease(
+        makeContext(),
+        appId: 'app-1',
+        buildId: 'build-42',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(submitForReview: true),
+      );
+      expect(res3.reviewSubmissionId, 'rev-existing');
+      expect(
+        requests
+            .where((r) => r.path.contains('reviewSubmission'))
+            .map((r) => '${r.method} ${r.path}')
+            .toList(),
+        ['GET /v1/apps/app-1/reviewSubmissions'],
       );
     });
   });
@@ -585,6 +992,7 @@ void main() {
         );
 
         final httpCalls = <String>[];
+        String? capturedBuildsPlatformFilter;
         Future<ShipHttpResponse> fakeTransport(ShipHttpRequest req) async {
           httpCalls.add('${req.method} ${req.uri.path}');
           if (req.method == 'GET' && req.uri.path == '/v1/apps') {
@@ -595,6 +1003,8 @@ void main() {
             });
           }
           if (req.method == 'GET' && req.uri.path == '/v1/builds') {
+            capturedBuildsPlatformFilter =
+                req.uri.queryParameters['filter[preReleaseVersion.platform]'];
             return _jsonResponse({
               'data': [
                 {
@@ -691,6 +1101,7 @@ void main() {
 
         expect(httpCalls, contains('GET /v1/apps'));
         expect(httpCalls, contains('GET /v1/builds'));
+        expect(capturedBuildsPlatformFilter, 'IOS');
         expect(httpCalls, contains('PATCH /v1/builds/build-99'));
         expect(
           httpCalls,
@@ -822,7 +1233,8 @@ void main() {
     });
 
     test(
-      'supports --upload-app and validateOnly (--validate-package)',
+      'supports --upload-app and validateOnly (--validate-app, skipping '
+      'release notes)',
       () async {
         final ipa = File(p.join(tempRoot.path, 'app.ipa'));
         _writeValidIpa(ipa);
@@ -862,6 +1274,9 @@ void main() {
           ]),
         );
 
+        // validateOnly MUST use --validate-app (never --validate-package) and
+        // MUST skip loading release notes (so ChangelogReleaseNotes without
+        // CHANGELOG.md does not fail pre-flight).
         final validateCmds = <_RecordedCmd>[];
         expect(
           await uploadToAppStore(
@@ -869,15 +1284,31 @@ void main() {
             iosApp,
             artifactPath: ipa.path,
             version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+            testFlight: const TestFlightOptions(
+              releaseNotes: ChangelogReleaseNotes(),
+            ),
             validateOnly: true,
             host: ShipHost.fake(isMacOS: true),
           ),
           ExitCode.success,
         );
-        expect(
-          validateCmds.singleWhere((c) => c.argv.first == 'xcrun').argv,
-          contains('--validate-package'),
-        );
+        final validateArgv = validateCmds
+            .singleWhere((c) => c.argv.first == 'xcrun')
+            .argv;
+        expect(validateArgv, [
+          'xcrun',
+          'altool',
+          '--validate-app',
+          '-f',
+          ipa.path,
+          '-t',
+          'ios',
+          '--apiKey',
+          '2X9R4HXF34',
+          '--apiIssuer',
+          '69a6de70-1234-47e3-e053-5b8c7c11a4d1',
+        ]);
+        expect(validateArgv, isNot(contains('--validate-package')));
       },
     );
   });

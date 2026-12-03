@@ -9,13 +9,28 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'apple_config.dart';
 import 'asc_auth.dart';
 import 'crypto.dart';
 import 'platform.dart';
+import 'plist.dart';
 import 'secret.dart';
 
 final _safeProfileUuid = RegExp(r'^[A-Za-z0-9-]+$');
+
+const _securityImportTrustedTools = <String>[
+  '-T',
+  '/usr/bin/codesign',
+  '-T',
+  '/usr/bin/security',
+  '-T',
+  '/usr/bin/productsign',
+  '-T',
+  '/usr/bin/productbuild',
+  '-T',
+  '/usr/bin/pkgbuild',
+];
 
 /// Decoded metadata from an Apple `.mobileprovision` or `.provisionprofile`
 /// file.
@@ -100,8 +115,31 @@ final class ProvisioningProfileInfo {
       'expires: ${expirationDate.toIso8601String()})';
 }
 
-/// Parses the JSON produced by `plutil -convert json -o - -` from a decoded
-/// Apple provisioning profile plist.
+/// Parses an XML property list produced by `security cms -D -i <profile>`
+/// directly via pure-Dart [parsePlistXml] (supporting `<date>` and `<data>`
+/// values that `plutil -convert json` rejects).
+///
+/// Throws a [FormatException] when [xml] is malformed, does not decode to a
+/// dictionary, or is missing required fields (`UUID`, `Name`,
+/// `ExpirationDate`).
+ProvisioningProfileInfo parseProvisioningProfilePlist(String xml) {
+  final Object? decoded;
+  try {
+    decoded = parsePlistXml(xml);
+  } on FormatException catch (error) {
+    throw FormatException(
+      'provisioning profile plist is malformed: ${error.message}',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    throw const FormatException(
+      'provisioning profile plist must decode to a dictionary',
+    );
+  }
+  return _parseProvisioningProfileMap(decoded);
+}
+
+/// Parses a JSON representation of a decoded Apple provisioning profile plist.
 ///
 /// Throws a [FormatException] when [json] is not a JSON object or is missing
 /// required fields (`UUID`, `Name`, `ExpirationDate`).
@@ -119,17 +157,31 @@ ProvisioningProfileInfo parseProvisioningProfileJson(String json) {
       'provisioning profile JSON must decode to an object',
     );
   }
+  return _parseProvisioningProfileMap(decoded);
+}
 
+ProvisioningProfileInfo _parseProvisioningProfileMap(
+  Map<String, Object?> decoded,
+) {
   final uuid = _requireNonEmptyString(decoded, 'UUID');
   final name = _requireNonEmptyString(decoded, 'Name');
-  final rawExpiration = _requireNonEmptyString(decoded, 'ExpirationDate');
 
+  final rawExpiration = decoded['ExpirationDate'];
   final DateTime expirationDate;
-  try {
-    expirationDate = DateTime.parse(rawExpiration).toUtc();
-  } on FormatException {
-    throw FormatException(
-      'provisioning profile has invalid ExpirationDate `$rawExpiration`',
+  if (rawExpiration is DateTime) {
+    expirationDate = rawExpiration.toUtc();
+  } else if (rawExpiration is String && rawExpiration.trim().isNotEmpty) {
+    final trimmedExpiration = rawExpiration.trim();
+    try {
+      expirationDate = DateTime.parse(trimmedExpiration).toUtc();
+    } on FormatException {
+      throw FormatException(
+        'provisioning profile has invalid ExpirationDate `$trimmedExpiration`',
+      );
+    }
+  } else {
+    throw const FormatException(
+      'provisioning profile missing required `ExpirationDate`',
     );
   }
 
@@ -165,10 +217,11 @@ ProvisioningProfileInfo parseProvisioningProfileJson(String json) {
 }
 
 /// Inspects a signed `.mobileprovision` / `.provisionprofile` [profileFile]
-/// using `security cms -D -i <file>` piped into `plutil -convert json -o - -`
-/// via `stdin:` (never invoking a shell).
+/// using `security cms -D -i <file>` and parses the resulting XML plist
+/// directly with [parseProvisioningProfilePlist] (no `plutil` conversion or
+/// shell invocation).
 ///
-/// Preserves [ExitCode.missingTool] (`3`) if `security` or `plutil` is absent.
+/// Preserves [ExitCode.missingTool] (`3`) if `security` is absent.
 Future<ProvisioningProfileInfo> inspectProvisioningProfile(
   VerbContext context,
   File profileFile,
@@ -179,6 +232,12 @@ Future<ProvisioningProfileInfo> inspectProvisioningProfile(
       exitCode: ExitCode.invalidFile,
     );
   }
+
+  ensureToolAvailable(
+    context,
+    'security',
+    installHint: 'requires macOS `security` CLI',
+  );
 
   final cmsResult = await context.capture([
     'security',
@@ -207,36 +266,8 @@ Future<ProvisioningProfileInfo> inspectProvisioningProfile(
     );
   }
 
-  final plutilResult = await context.capture([
-    'plutil',
-    '-convert',
-    'json',
-    '-o',
-    '-',
-    '-',
-  ], stdin: cmsResult.stdout);
-  if (context.isInterrupted) {
-    throw const ShipException(
-      'interrupted while converting provisioning profile plist to JSON',
-    );
-  }
-  if (plutilResult.exitCode == ExitCode.missingTool) {
-    throw const ShipException(
-      'macOS `plutil` CLI not found on PATH',
-      exitCode: ExitCode.missingTool,
-    );
-  }
-  if (plutilResult.exitCode != ExitCode.success) {
-    final detail = plutilResult.stderr.trim();
-    throw ShipException(
-      'failed to parse provisioning profile plist via `plutil` '
-      '(exit ${plutilResult.exitCode})${detail.isEmpty ? '' : ': $detail'}',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-
   try {
-    return parseProvisioningProfileJson(plutilResult.stdout);
+    return parseProvisioningProfilePlist(cmsResult.stdout);
   } on FormatException catch (error) {
     throw ShipException(
       'invalid provisioning profile `${p.basename(profileFile.path)}`: '
@@ -256,6 +287,8 @@ final class AppleSigningSession {
     required List<ProvisioningProfileInfo> profiles,
     this.teamId,
     this.p8KeyFile,
+    this.ascKeyId,
+    this.ascIssuerId,
     this.signingIdentity,
     this.installerIdentity,
   }) : installedProfilePaths = List.unmodifiable(installedProfilePaths),
@@ -276,6 +309,12 @@ final class AppleSigningSession {
 
   /// Optional scratch `.p8` file materialized when `ascApiKey` was supplied.
   final File? p8KeyFile;
+
+  /// App Store Connect API Key ID paired with [p8KeyFile], if any.
+  final String? ascKeyId;
+
+  /// App Store Connect API Issuer ID paired with [p8KeyFile], if any.
+  final String? ascIssuerId;
 
   /// Optional code signing identity from [AppleSigningConfig.signingIdentity].
   final String? signingIdentity;
@@ -311,12 +350,22 @@ Future<T> withAppleSigning<T>(
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
+  InterruptTeardownRunner? interruptTeardown,
 }) => Future.sync(() {
   final effectiveHost = host ?? ShipHost.current();
   if (!effectiveHost.isMacOS) {
     throw ShipException(
       'Apple signing requires macOS '
       '(current host: ${effectiveHost.operatingSystem})',
+    );
+  }
+
+  if ((config.installerCertificateP12 == null) !=
+      (config.installerCertificatePassword == null)) {
+    throw const ShipException(
+      'AppleSigningConfig.installerCertificateP12 and '
+      'installerCertificatePassword must both be provided together',
+      exitCode: ExitCode.invalidFile,
     );
   }
 
@@ -354,6 +403,25 @@ Future<T> withAppleSigning<T>(
       host: effectiveHost,
     );
 
+    File? installerP12File;
+    String? installerP12Password;
+    if (config.installerCertificateP12 case final installerP12?) {
+      installerP12Password = await resolveSecretString(
+        context,
+        config.installerCertificatePassword!,
+        host: effectiveHost,
+      );
+      emitCiMask(context, installerP12Password, host: effectiveHost);
+      secretsToRedact.add(installerP12Password);
+      installerP12File = await materializeSecretFile(
+        context,
+        installerP12,
+        scratchDir,
+        'installer_cert.p12',
+        host: effectiveHost,
+      );
+    }
+
     final wwdrFiles = <File>[];
     for (var i = 0; i < config.wwdrCertificates.length; i++) {
       wwdrFiles.add(
@@ -368,6 +436,8 @@ Future<T> withAppleSigning<T>(
     }
 
     File? p8KeyFile;
+    String? ascKeyId;
+    String? ascIssuerId;
     if (ascApiKey != null) {
       final resolvedKey = await resolveAscApiKey(
         context,
@@ -381,6 +451,8 @@ Future<T> withAppleSigning<T>(
         scratchDir,
         host: effectiveHost,
       );
+      ascKeyId = resolvedKey.keyId;
+      ascIssuerId = resolvedKey.issuerId;
     }
 
     // 2. Inspect and validate all provisioning profiles before mutating
@@ -420,6 +492,12 @@ Future<T> withAppleSigning<T>(
     }
 
     // 3. Create, configure, and populate ephemeral keychain.
+    ensureToolAvailable(
+      context,
+      'security',
+      installHint: 'requires macOS `security` CLI',
+    );
+
     final keychainPassword = generateSecurePassword();
     emitCiMask(context, keychainPassword, host: effectiveHost);
     secretsToRedact.add(keychainPassword);
@@ -445,7 +523,7 @@ Future<T> withAppleSigning<T>(
         );
       }
       if (result.exitCode != ExitCode.success) {
-        final detail = _redactSecrets(result.stderr.trim(), secretsToRedact);
+        final detail = redactSecrets(result.stderr.trim(), secretsToRedact);
         throw ShipException(
           'failed to $action (exit ${result.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}',
@@ -484,13 +562,22 @@ Future<T> withAppleSigning<T>(
         p12Password,
         '-f',
         'pkcs12',
-        '-T',
-        '/usr/bin/codesign',
-        '-T',
-        '/usr/bin/security',
-        '-T',
-        '/usr/bin/productsign',
+        ..._securityImportTrustedTools,
       ], action: 'import signing certificate into ephemeral keychain');
+
+      if (installerP12File != null) {
+        await runSecurity([
+          'import',
+          installerP12File.path,
+          '-k',
+          keychainPath,
+          '-P',
+          installerP12Password!,
+          '-f',
+          'pkcs12',
+          ..._securityImportTrustedTools,
+        ], action: 'import installer certificate into ephemeral keychain');
+      }
 
       for (final wwdrFile in wwdrFiles) {
         await runSecurity([
@@ -498,12 +585,7 @@ Future<T> withAppleSigning<T>(
           wwdrFile.path,
           '-k',
           keychainPath,
-          '-T',
-          '/usr/bin/codesign',
-          '-T',
-          '/usr/bin/security',
-          '-T',
-          '/usr/bin/productsign',
+          ..._securityImportTrustedTools,
         ], action: 'import WWDR certificate into ephemeral keychain');
       }
 
@@ -526,6 +608,7 @@ Future<T> withAppleSigning<T>(
         listResult.stdout,
       ).where((kc) => kc != keychainPath).toList();
 
+      searchListModified = true;
       await runSecurity([
         'list-keychains',
         '-d',
@@ -534,7 +617,6 @@ Future<T> withAppleSigning<T>(
         keychainPath,
         ...originalKeychains,
       ], action: 'prepend ephemeral keychain to user search list');
-      searchListModified = true;
 
       // 4. Install provisioning profiles into BOTH Xcode 16+ and legacy
       //    locations, recording ONLY newly created file paths.
@@ -592,6 +674,8 @@ Future<T> withAppleSigning<T>(
         installedProfilePaths: newlyInstalledProfiles,
         profiles: profiles,
         p8KeyFile: p8KeyFile,
+        ascKeyId: ascKeyId,
+        ascIssuerId: ascIssuerId,
         signingIdentity: config.signingIdentity,
         installerIdentity: config.installerIdentity,
       );
@@ -599,24 +683,35 @@ Future<T> withAppleSigning<T>(
       return await body(session);
     } finally {
       // Unconditional teardown: every cleanup step runs independently even on
-      // exceptions or Ctrl-C interruption.
+      // exceptions or Ctrl-C / SIGTERM interruption (using runTeardownCommand
+      // so interrupted VerbContext short-circuits cannot leak the keychain).
       if (searchListModified && originalKeychains != null) {
         try {
-          await context.capture([
-            'security',
-            'list-keychains',
-            '-d',
-            'user',
-            '-s',
-            ...originalKeychains,
-          ]);
+          await runTeardownCommand(
+            context,
+            [
+              'security',
+              'list-keychains',
+              '-d',
+              'user',
+              '-s',
+              ...originalKeychains,
+            ],
+            host: host,
+            interruptTeardown: interruptTeardown,
+          );
         } on Object {
           // Best-effort restore of user keychain search list.
         }
       }
       if (keychainCreated || File(keychainPath).existsSync()) {
         try {
-          await context.capture(['security', 'delete-keychain', keychainPath]);
+          await runTeardownCommand(
+            context,
+            ['security', 'delete-keychain', keychainPath],
+            host: host,
+            interruptTeardown: interruptTeardown,
+          );
         } on Object {
           // Best-effort deletion of ephemeral keychain.
         }
@@ -646,7 +741,7 @@ List<String> parseKeychainSearchList(String output) {
       continue;
     }
     if (line.length >= 2 && line.startsWith('"') && line.endsWith('"')) {
-      line = line.substring(1, line.length - 1).trim();
+      line = line.substring(1, line.length - 1);
     }
     if (line.isNotEmpty && seen.add(line)) {
       result.add(line);
@@ -657,6 +752,11 @@ List<String> parseKeychainSearchList(String output) {
 
 /// Generates an Xcode 15.4+ `ExportOptions.plist` XML document with strict XML
 /// entity escaping.
+///
+/// Emits `<key>destination</key><string>export</string>`, omits manual-only
+/// keys (`provisioningProfiles`, `signingCertificate`) when [signingStyle] is
+/// `'automatic'`, and fails pre-flight with [ExitCode.invalidFile] when
+/// [signingStyle] is `'manual'` and [provisioningProfiles] is empty.
 String buildExportOptionsPlist({
   required AppleExportMethod method,
   required String teamId,
@@ -679,6 +779,19 @@ String buildExportOptionsPlist({
       'must not be empty',
     );
   }
+  final lowerStyle = trimmedStyle.toLowerCase();
+  final isAutomatic = lowerStyle == 'automatic';
+  if (lowerStyle == 'manual' && provisioningProfiles.isEmpty) {
+    throw const ShipException(
+      'ExportOptions.plist with manual signingStyle requires at least one '
+      'provisioningProfiles entry',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final escapedMethod = escapeXmlStrict(method.plistValue, fieldName: 'method');
+  final escapedStyle = escapeXmlStrict(trimmedStyle, fieldName: 'signingStyle');
+  final escapedTeamId = escapeXmlStrict(trimmedTeamId, fieldName: 'teamId');
 
   final buf = StringBuffer()
     ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
@@ -688,38 +801,54 @@ String buildExportOptionsPlist({
     )
     ..writeln('<plist version="1.0">')
     ..writeln('<dict>')
+    ..writeln('  <key>destination</key>')
+    ..writeln('  <string>export</string>')
     ..writeln('  <key>manageAppVersionAndBuildNumber</key>')
     ..writeln('  ${manageAppVersionAndBuildNumber ? '<true/>' : '<false/>'}')
     ..writeln('  <key>method</key>')
-    ..writeln('  <string>${_escapeXml(method.plistValue)}</string>');
+    ..writeln('  <string>$escapedMethod</string>');
 
-  if (provisioningProfiles.isNotEmpty) {
-    final sortedKeys = provisioningProfiles.keys.toList()..sort();
-    buf
-      ..writeln('  <key>provisioningProfiles</key>')
-      ..writeln('  <dict>');
-    for (final bundleId in sortedKeys) {
-      final profileValue = provisioningProfiles[bundleId]!;
+  if (!isAutomatic) {
+    if (provisioningProfiles.isNotEmpty) {
+      final sortedKeys = provisioningProfiles.keys.toList()..sort();
       buf
-        ..writeln('    <key>${_escapeXml(bundleId)}</key>')
-        ..writeln('    <string>${_escapeXml(profileValue)}</string>');
+        ..writeln('  <key>provisioningProfiles</key>')
+        ..writeln('  <dict>');
+      for (final bundleId in sortedKeys) {
+        final profileValue = provisioningProfiles[bundleId]!;
+        final escapedBundle = escapeXmlStrict(
+          bundleId,
+          fieldName: 'provisioningProfiles key',
+        );
+        final escapedProfile = escapeXmlStrict(
+          profileValue,
+          fieldName: 'provisioningProfiles[$bundleId]',
+        );
+        buf
+          ..writeln('    <key>$escapedBundle</key>')
+          ..writeln('    <string>$escapedProfile</string>');
+      }
+      buf.writeln('  </dict>');
     }
-    buf.writeln('  </dict>');
-  }
 
-  if (signingCertificate != null && signingCertificate.trim().isNotEmpty) {
-    buf
-      ..writeln('  <key>signingCertificate</key>')
-      ..writeln('  <string>${_escapeXml(signingCertificate.trim())}</string>');
+    if (signingCertificate != null && signingCertificate.trim().isNotEmpty) {
+      final escapedCert = escapeXmlStrict(
+        signingCertificate.trim(),
+        fieldName: 'signingCertificate',
+      );
+      buf
+        ..writeln('  <key>signingCertificate</key>')
+        ..writeln('  <string>$escapedCert</string>');
+    }
   }
 
   buf
     ..writeln('  <key>signingStyle</key>')
-    ..writeln('  <string>${_escapeXml(trimmedStyle)}</string>')
+    ..writeln('  <string>$escapedStyle</string>')
     ..writeln('  <key>stripSwiftSymbols</key>')
     ..writeln('  ${stripSwiftSymbols ? '<true/>' : '<false/>'}')
     ..writeln('  <key>teamID</key>')
-    ..writeln('  <string>${_escapeXml(trimmedTeamId)}</string>')
+    ..writeln('  <string>$escapedTeamId</string>')
     ..writeln('  <key>uploadSymbols</key>')
     ..writeln('  ${uploadSymbols ? '<true/>' : '<false/>'}')
     ..writeln('</dict>')
@@ -770,44 +899,4 @@ String _resolveProfileExtension(
     }
   }
   return info.fileExtension;
-}
-
-String _redactSecrets(String text, List<String> secrets) {
-  var sanitized = text;
-  for (final secret in secrets) {
-    if (secret.isNotEmpty && sanitized.contains(secret)) {
-      sanitized = sanitized.replaceAll(secret, '<redacted>');
-    }
-  }
-  return sanitized;
-}
-
-String _escapeXml(String input) {
-  final buf = StringBuffer();
-  for (final unit in input.codeUnits) {
-    if (unit == 0x00 ||
-        (unit < 0x20 && unit != 0x09 && unit != 0x0A && unit != 0x0D)) {
-      throw ArgumentError.value(
-        input,
-        'input',
-        'XML 1.0 text must not contain control character '
-            '0x${unit.toRadixString(16).padLeft(2, '0')}',
-      );
-    }
-    switch (unit) {
-      case 0x26: // &
-        buf.write('&amp;');
-      case 0x3C: // <
-        buf.write('&lt;');
-      case 0x3E: // >
-        buf.write('&gt;');
-      case 0x22: // "
-        buf.write('&quot;');
-      case 0x27: // '
-        buf.write('&apos;');
-      default:
-        buf.writeCharCode(unit);
-    }
-  }
-  return buf.toString();
 }

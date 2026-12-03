@@ -82,6 +82,8 @@ final class AppleSigningConfig {
   const AppleSigningConfig({
     required this.certificateP12,
     required this.certificatePassword,
+    this.installerCertificateP12,
+    this.installerCertificatePassword,
     this.wwdrCertificates = const [],
     this.provisioningProfiles = const [],
     this.signingIdentity,
@@ -94,6 +96,18 @@ final class AppleSigningConfig {
 
   /// Passphrase protecting [certificateP12].
   final SecretSource certificatePassword;
+
+  /// Optional PKCS#12 (`.p12`) installer certificate and private key bundle
+  /// (for example `Mac Installer Distribution` / `3rd Party Mac Developer
+  /// Installer`) imported into the ephemeral keychain alongside
+  /// [certificateP12] for signing Mac App Store `.pkg` installers via
+  /// `productbuild`.
+  final SecretSource? installerCertificateP12;
+
+  /// Passphrase protecting [installerCertificateP12].
+  ///
+  /// Must be provided whenever [installerCertificateP12] is non-null.
+  final SecretSource? installerCertificatePassword;
 
   /// Optional Apple WWDR intermediate certificates (`.cer`) to import alongside
   /// [certificateP12].
@@ -118,6 +132,7 @@ final class AppleSigningConfig {
   @override
   String toString() =>
       'AppleSigningConfig(certificateP12: $certificateP12, '
+      'hasInstallerCertificate: ${installerCertificateP12 != null}, '
       'wwdrCertificates: ${wwdrCertificates.length}, '
       'provisioningProfiles: ${provisioningProfiles.length}, '
       'teamId: $teamId)';

@@ -21,10 +21,103 @@ typedef _RecordedCmd = ({
   Duration? timeout,
 });
 
+Uint8List _machOBytes() =>
+    Uint8List.fromList(const [0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 0]);
+
+Uint8List _fatMachOBytes() =>
+    Uint8List.fromList(const [0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 1]);
+
+Uint8List _machO32BeBytes() =>
+    Uint8List.fromList(const [0xFE, 0xED, 0xFA, 0xCE, 0, 0, 0, 0]);
+
+String _profilePlistXml({
+  String uuid = 'AAAA-BBBB',
+  String name = 'AppStore Profile',
+  String teamId = 'TEAM123456',
+  String appId = 'TEAM123456.com.example.app',
+  String expirationDate = '2029-01-01T00:00:00Z',
+}) {
+  final certB64 = base64.encode(const [0x30, 0x82, 0x01, 0x0a]);
+  return '''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>UUID</key>
+  <string>$uuid</string>
+  <key>Name</key>
+  <string>$name</string>
+  <key>TeamIdentifier</key>
+  <array>
+    <string>$teamId</string>
+  </array>
+  <key>CreationDate</key>
+  <date>2026-01-01T00:00:00Z</date>
+  <key>ExpirationDate</key>
+  <date>$expirationDate</date>
+  <key>DeveloperCertificates</key>
+  <array>
+    <data>$certB64</data>
+  </array>
+  <key>Entitlements</key>
+  <dict>
+    <key>application-identifier</key>
+    <string>$appId</string>
+  </dict>
+</dict>
+</plist>
+''';
+}
+
+Uint8List _buildBinaryPlistDict(Map<String, String> entries) {
+  Uint8List encodeAsciiString(String s) {
+    final raw = ascii.encode(s);
+    if (raw.length < 15) {
+      return Uint8List.fromList([(0x5 << 4) | raw.length, ...raw]);
+    }
+    return Uint8List.fromList([0x5f, 0x10, raw.length, ...raw]);
+  }
+
+  final keys = entries.keys.toList();
+  final count = keys.length;
+  final dictHeader = count < 15
+      ? <int>[(0xD << 4) | count]
+      : <int>[0xDf, 0x10, count];
+  final keyRefs = <int>[for (var i = 0; i < count; i++) 1 + i];
+  final valRefs = <int>[for (var i = 0; i < count; i++) 1 + count + i];
+  final objects = <Uint8List>[
+    Uint8List.fromList([...dictHeader, ...keyRefs, ...valRefs]),
+    for (final k in keys) encodeAsciiString(k),
+    for (final k in keys) encodeAsciiString(entries[k]!),
+  ];
+
+  final out = BytesBuilder(copy: false)..add(ascii.encode('bplist00'));
+  final offsets = <int>[];
+  for (final obj in objects) {
+    offsets.add(out.length);
+    out.add(obj);
+  }
+  final offsetTableOffset = out.length;
+  for (final off in offsets) {
+    out.add([(off >> 8) & 0xff, off & 0xff]);
+  }
+  final trailer = Uint8List(32)
+    ..[6] =
+        2 // offsetIntSize
+    ..[7] = 1; // objectRefSize
+  ByteData.sublistView(trailer)
+    ..setUint64(8, objects.length)
+    ..setUint64(16, 0)
+    ..setUint64(24, offsetTableOffset);
+  out.add(trailer);
+  return out.takeBytes();
+}
+
 String _infoPlistXml({
   String bundleId = 'com.example.app',
   String shortVersion = '1.2.3',
   String bundleVersion = '42',
+  String? executable,
 }) =>
     '''
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +130,7 @@ String _infoPlistXml({
   <string>$shortVersion</string>
   <key>CFBundleVersion</key>
   <string>$bundleVersion</string>
-</dict>
+${executable == null ? '' : '  <key>CFBundleExecutable</key>\n  <string>$executable</string>\n'}</dict>
 </plist>
 ''';
 
@@ -214,22 +307,7 @@ void main() {
         },
         onCapture: (argv, {workingDirectory, timeout, stdin}) async {
           if (argv[0] == 'security' && argv[1] == 'cms') {
-            return (exitCode: 0, stdout: '<plist/>', stderr: '');
-          }
-          if (argv[0] == 'plutil') {
-            return (
-              exitCode: 0,
-              stdout: jsonEncode({
-                'UUID': 'AAAA-BBBB',
-                'Name': 'AppStore Profile',
-                'TeamIdentifier': ['TEAM123456'],
-                'ExpirationDate': '2029-01-01T00:00:00Z',
-                'Entitlements': {
-                  'application-identifier': 'TEAM123456.com.example.app',
-                },
-              }),
-              stderr: '',
-            );
+            return (exitCode: 0, stdout: _profilePlistXml(), stderr: '');
           }
           if (argv[0] == 'security' &&
               argv[1] == 'list-keychains' &&
@@ -292,6 +370,10 @@ void main() {
       );
 
       expect(capturedPlistXml, isNotNull);
+      expect(
+        capturedPlistXml,
+        contains('<key>destination</key>\n  <string>export</string>'),
+      );
       expect(capturedPlistXml, contains('<string>app-store-connect</string>'));
       expect(capturedPlistXml, contains('<key>teamID</key>'));
       expect(capturedPlistXml, contains('<string>TEAM123456</string>'));
@@ -308,16 +390,36 @@ void main() {
       );
     });
 
-    test('supports native xcodebuild archive + -exportArchive and preserves '
+    test('supports native xcodebuild archive + -exportArchive for automatic '
+        '(with -allowProvisioningUpdates & auth key) and manual signing '
+        '(without global CODE_SIGN_STYLE=Manual) and preserves '
         'ExitCode.missingTool', () async {
       final commands = <_RecordedCmd>[];
-      final ctx = makeContext(commands: commands);
+      String? autoExportPlist;
+      final ctx = makeContext(
+        commands: commands,
+        onRun: (argv, {workingDirectory}) async {
+          if (argv.contains('-exportOptionsPlist')) {
+            final idx = argv.indexOf('-exportOptionsPlist');
+            autoExportPlist = File(argv[idx + 1]).readAsStringSync();
+          }
+          return ExitCode.success;
+        },
+      );
+      const apiKey = AscApiKey(
+        keyId: InlineSecret('KEY1234567'),
+        issuerId: InlineSecret('issuer-uuid-1'),
+        privateKey: InlineSecret(
+          '-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----',
+        ),
+      );
       const app = AppleApp(
         bundleId: 'com.example.app',
         teamId: 'TEAM123456',
         platform: ApplePlatform.ios,
         scheme: 'MyApp',
         workspace: 'ios/MyApp.xcworkspace',
+        ascApiKey: apiKey,
       );
 
       final code = await buildIosIpa(
@@ -353,8 +455,101 @@ void main() {
       );
       expect(
         xcodeCmds[1],
-        containsAllInOrder(['xcodebuild', '-exportArchive']),
+        containsAllInOrder([
+          'xcodebuild',
+          '-exportArchive',
+          '-allowProvisioningUpdates',
+          '-authenticationKeyPath',
+        ]),
       );
+      expect(
+        xcodeCmds[1],
+        containsAllInOrder(['-authenticationKeyID', 'KEY1234567']),
+      );
+      expect(
+        xcodeCmds[1],
+        containsAllInOrder(['-authenticationKeyIssuerID', 'issuer-uuid-1']),
+      );
+      expect(
+        autoExportPlist,
+        contains('<key>destination</key>\n  <string>export</string>'),
+      );
+      expect(
+        autoExportPlist,
+        isNot(contains('<key>provisioningProfiles</key>')),
+      );
+
+      // Manual signing with xcodebuild must NOT force global
+      // CODE_SIGN_STYLE=Manual over Pod/SPM targets during archive.
+      final manualCmds = <_RecordedCmd>[];
+      final manualCtx = makeContext(
+        commands: manualCmds,
+        onCapture: (argv, {workingDirectory, timeout, stdin}) async {
+          if (argv[0] == 'security' && argv[1] == 'cms') {
+            return (exitCode: 0, stdout: _profilePlistXml(), stderr: '');
+          }
+          if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              !argv.contains('-s')) {
+            return (
+              exitCode: 0,
+              stdout: '    "/Users/ci/Library/Keychains/login.keychain-db"\n',
+              stderr: '',
+            );
+          }
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+      const manualApp = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        signing: AppleSigningConfig(
+          certificateP12: InlineSecret('p12'),
+          certificatePassword: InlineSecret('secret-pw'),
+          provisioningProfiles: [InlineSecret('profile')],
+          signingIdentity: 'Apple Distribution',
+        ),
+      );
+      expect(
+        await buildIosIpa(
+          manualCtx,
+          manualApp,
+          useXcodebuild: true,
+          host: ShipHost.fake(isMacOS: true),
+          homeDirectory: fakeHome,
+          now: () => DateTime.utc(2026, 12, 2),
+        ),
+        ExitCode.success,
+      );
+      final manualXcode = manualCmds
+          .where((c) => c.argv.first == 'xcodebuild')
+          .map((c) => c.argv)
+          .toList();
+      expect(manualXcode, hasLength(2));
+      expect(manualXcode[0], isNot(contains('CODE_SIGN_STYLE=Manual')));
+      expect(manualXcode[1], isNot(contains('-allowProvisioningUpdates')));
+
+      // Manual signing with NO provisioning profiles fails pre-flight before
+      // creating a keychain.
+      final noProfileCmds = <_RecordedCmd>[];
+      expect(
+        await buildIosIpa(
+          makeContext(commands: noProfileCmds),
+          const AppleApp(
+            bundleId: 'com.example.app',
+            teamId: 'TEAM123456',
+            platform: ApplePlatform.ios,
+            signing: AppleSigningConfig(
+              certificateP12: InlineSecret('p12'),
+              certificatePassword: InlineSecret('secret-pw'),
+            ),
+          ),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(noProfileCmds, isEmpty);
 
       // Missing tool exit 3 preserved.
       final missingCtx = makeContext(
@@ -390,30 +585,45 @@ void main() {
   });
 
   group('codesignInsideOut', () {
-    test('signs deepest nested binaries and bundles inside-out before .app '
-        'and NEVER passes --deep', () async {
+    test('signs deepest nested Mach-O binaries, framework Versions/A, and '
+        'bundles inside-out before .app, preserves nested entitlements, and '
+        'NEVER passes --deep', () async {
       final appBundle = Directory(p.join(tempRoot.path, 'MyApp.app'));
-      void touch(String rel) {
+      void writeMachO(String rel, [Uint8List? bytes]) {
         final f = File(p.join(appBundle.path, rel));
         f.parent.createSync(recursive: true);
-        f.writeAsStringSync('bin');
+        f.writeAsBytesSync(bytes ?? _machOBytes());
+      }
+
+      void writeText(String rel, String content) {
+        final f = File(p.join(appBundle.path, rel));
+        f.parent.createSync(recursive: true);
+        f.writeAsStringSync(content);
       }
 
       // Build nested macOS .app structure
-      touch('Contents/Info.plist');
-      touch('Contents/MacOS/MyApp');
-      touch('Contents/MacOS/crashpad_handler');
-      touch('Contents/Helpers/cli-helper');
-      touch('Contents/Helpers/SubHelper.app/Contents/MacOS/SubHelper');
-      touch(
+      writeText('Contents/Info.plist', _infoPlistXml(executable: 'MyApp'));
+      writeMachO('Contents/MacOS/MyApp');
+      writeMachO('Contents/MacOS/crashpad_handler', _fatMachOBytes());
+      writeMachO('Contents/Helpers/cli-helper');
+      writeMachO('Contents/Helpers/SubHelper.app/Contents/MacOS/SubHelper');
+      writeMachO(
+        'Contents/Frameworks/Outer.framework/Versions/A/Outer',
+      );
+      writeMachO(
+        'Contents/Frameworks/Outer.framework/Versions/A/Frameworks/'
+        'Inner.framework/Versions/A/Inner',
+      );
+      writeMachO(
         'Contents/Frameworks/Outer.framework/Versions/A/Frameworks/'
         'Inner.framework/Versions/A/Libraries/libdeep.dylib',
       );
-      touch('Contents/Frameworks/plugin.so');
-      touch(
+      writeMachO('Contents/Frameworks/plugin.so', _machO32BeBytes());
+      writeMachO(
         'Contents/PlugIns/Widget.appex/Contents/Frameworks/libwidget.dylib',
       );
-      touch('Contents/XPCServices/Worker.xpc/Contents/MacOS/Worker');
+      writeMachO('Contents/PlugIns/Widget.appex/Contents/MacOS/Widget');
+      writeMachO('Contents/XPCServices/Worker.xpc/Contents/MacOS/Worker');
 
       // Add a macOS framework symlink (Versions/Current -> A) to verify
       // followLinks: false prevents duplicates/loops.
@@ -468,18 +678,46 @@ void main() {
               );
       }).toList();
 
-      // Main executable and Info.plist are not individually signed.
+      // Main executables of outer and nested bundles and Info.plist are not
+      // individually signed.
       expect(signedRelPaths, isNot(contains('Contents/Info.plist')));
       expect(signedRelPaths, isNot(contains('Contents/MacOS/MyApp')));
+      expect(
+        signedRelPaths,
+        isNot(
+          contains('Contents/Helpers/SubHelper.app/Contents/MacOS/SubHelper'),
+        ),
+      );
+      expect(
+        signedRelPaths,
+        isNot(contains('Contents/PlugIns/Widget.appex/Contents/MacOS/Widget')),
+      );
+      expect(
+        signedRelPaths,
+        isNot(
+          contains('Contents/XPCServices/Worker.xpc/Contents/MacOS/Worker'),
+        ),
+      );
+      expect(
+        signedRelPaths,
+        isNot(contains('Contents/Frameworks/Outer.framework/Versions/A/Outer')),
+      );
 
-      // Strictly deepest-first inside-out ordering checks:
+      // Strictly deepest-first inside-out ordering checks including Versions/A:
       final libDeepIdx = signedRelPaths.indexOf(
         'Contents/Frameworks/Outer.framework/Versions/A/Frameworks/'
         'Inner.framework/Versions/A/Libraries/libdeep.dylib',
       );
+      final innerVerAIdx = signedRelPaths.indexOf(
+        'Contents/Frameworks/Outer.framework/Versions/A/Frameworks/'
+        'Inner.framework/Versions/A',
+      );
       final innerFwIdx = signedRelPaths.indexOf(
         'Contents/Frameworks/Outer.framework/Versions/A/Frameworks/'
         'Inner.framework',
+      );
+      final outerVerAIdx = signedRelPaths.indexOf(
+        'Contents/Frameworks/Outer.framework/Versions/A',
       );
       final outerFwIdx = signedRelPaths.indexOf(
         'Contents/Frameworks/Outer.framework',
@@ -506,8 +744,10 @@ void main() {
       final appIdx = signedRelPaths.indexOf('MyApp.app');
 
       expect(libDeepIdx, greaterThanOrEqualTo(0));
-      expect(innerFwIdx, greaterThan(libDeepIdx));
-      expect(outerFwIdx, greaterThan(innerFwIdx));
+      expect(innerVerAIdx, greaterThan(libDeepIdx));
+      expect(innerFwIdx, greaterThan(innerVerAIdx));
+      expect(outerVerAIdx, greaterThan(innerFwIdx));
+      expect(outerFwIdx, greaterThan(outerVerAIdx));
       expect(libWidgetIdx, greaterThanOrEqualTo(0));
       expect(widgetAppexIdx, greaterThan(libWidgetIdx));
       expect(xpcIdx, greaterThanOrEqualTo(0));
@@ -515,6 +755,17 @@ void main() {
       expect(cliHelperIdx, greaterThanOrEqualTo(0));
       expect(crashpadIdx, greaterThanOrEqualTo(0));
       expect(pluginSoIdx, greaterThanOrEqualTo(0));
+
+      // Nested .appex/.xpc/.app preserve entitlements when no override given.
+      expect(
+        signCalls[widgetAppexIdx],
+        contains('--preserve-metadata=entitlements'),
+      );
+      expect(signCalls[xpcIdx], contains('--preserve-metadata=entitlements'));
+      expect(
+        signCalls[subHelperAppIdx],
+        contains('--preserve-metadata=entitlements'),
+      );
 
       // Outer .app MUST be signed LAST, and ONLY it gets --entitlements!
       expect(appIdx, signedRelPaths.length - 1);
@@ -524,6 +775,154 @@ void main() {
       expect(
         signCalls.last,
         containsAllInOrder(['--entitlements', entitlements.path]),
+      );
+    });
+
+    test('uses Mach-O magic, respects CFBundleExecutable, skips resource-only '
+        '.bundle, and applies explicit nestedEntitlements overrides', () async {
+      final appBundle = Directory(p.join(tempRoot.path, 'DisplayName.app'));
+      void writeBytes(String rel, List<int> bytes) {
+        final f = File(p.join(appBundle.path, rel));
+        f.parent.createSync(recursive: true);
+        f.writeAsBytesSync(bytes);
+      }
+
+      // Main executable name differs from DisplayName.app!
+      writeBytes(
+        'Contents/Info.plist',
+        utf8.encode(_infoPlistXml(executable: 'real_binary')),
+      );
+      writeBytes('Contents/MacOS/real_binary', _machOBytes());
+      // Auxiliary Mach-O binary named DisplayName MUST be signed since it is
+      // NOT CFBundleExecutable!
+      writeBytes('Contents/MacOS/DisplayName', _machOBytes());
+      // Non-Mach-O files that must NEVER be passed to codesign:
+      writeBytes('Contents/MacOS/launcher.sh', utf8.encode('#!/bin/sh\n'));
+      writeBytes('Contents/Helpers/notes.txt', utf8.encode('hello'));
+      writeBytes('Contents/Resources/chrome.pak', utf8.encode('PAKDATA'));
+      writeBytes('Contents/Resources/.DS_Store', const [
+        0,
+        0,
+        0,
+        1,
+        0x42,
+        0x75,
+      ]);
+      // Mach-O helpers in Resources, LaunchServices, and PrivilegedHelperTools:
+      writeBytes('Contents/Resources/embedded-tool', _fatMachOBytes());
+      writeBytes(
+        'Contents/Library/LaunchServices/com.example.daemon',
+        _machOBytes(),
+      );
+      writeBytes(
+        'Contents/Library/PrivilegedHelperTools/com.example.priv',
+        _machOBytes(),
+      );
+      // Resource-only *_Privacy.bundle (no CFBundleExecutable, no Mach-O):
+      writeBytes(
+        'Contents/Resources/FirebaseCore_Privacy.bundle/Contents/Info.plist',
+        utf8.encode(_infoPlistXml()),
+      );
+      writeBytes(
+        'Contents/Resources/FirebaseCore_Privacy.bundle/Contents/Resources/'
+        'PrivacyInfo.xcprivacy',
+        utf8.encode('<plist><dict/></plist>'),
+      );
+      // Code-bearing .bundle (has CFBundleExecutable + Mach-O):
+      writeBytes(
+        'Contents/PlugIns/Codec.bundle/Contents/Info.plist',
+        utf8.encode(_infoPlistXml(executable: 'Codec')),
+      );
+      writeBytes(
+        'Contents/PlugIns/Codec.bundle/Contents/MacOS/Codec',
+        _machOBytes(),
+      );
+      // Nested bundles for nestedEntitlements override vs preserve test:
+      writeBytes(
+        'Contents/PlugIns/Widget.appex/Contents/MacOS/Widget',
+        _machOBytes(),
+      );
+      writeBytes(
+        'Contents/XPCServices/Worker.xpc/Contents/MacOS/Worker',
+        _machOBytes(),
+      );
+
+      final widgetEnt = File(p.join(tempRoot.path, 'Widget.entitlements'))
+        ..writeAsStringSync('<plist><dict/></plist>');
+
+      final commands = <_RecordedCmd>[];
+      await codesignInsideOut(
+        makeContext(commands: commands),
+        appBundle,
+        identity: 'Developer ID Application: Example',
+        nestedEntitlements: {
+          'Contents/PlugIns/Widget.appex': widgetEnt.path,
+        },
+        host: ShipHost.fake(isMacOS: true),
+      );
+
+      final byTarget = <String, List<String>>{};
+      for (final cmd in commands) {
+        final target = cmd.argv.last;
+        final rel = target == appBundle.path
+            ? 'DisplayName.app'
+            : p.posix.joinAll(
+                p.split(p.relative(target, from: appBundle.path)),
+              );
+        byTarget[rel] = cmd.argv;
+      }
+
+      // Main CFBundleExecutable not signed separately; auxiliary DisplayName IS
+      expect(byTarget.containsKey('Contents/MacOS/real_binary'), isFalse);
+      expect(byTarget.containsKey('Contents/MacOS/DisplayName'), isTrue);
+
+      // Scripts and resource files NEVER signed
+      expect(byTarget.containsKey('Contents/MacOS/launcher.sh'), isFalse);
+      expect(byTarget.containsKey('Contents/Helpers/notes.txt'), isFalse);
+      expect(byTarget.containsKey('Contents/Resources/chrome.pak'), isFalse);
+      expect(byTarget.containsKey('Contents/Resources/.DS_Store'), isFalse);
+
+      // Mach-O helpers in Resources/LaunchServices/PrivilegedHelperTools ARE
+      expect(byTarget.containsKey('Contents/Resources/embedded-tool'), isTrue);
+      expect(
+        byTarget.containsKey(
+          'Contents/Library/LaunchServices/com.example.daemon',
+        ),
+        isTrue,
+      );
+      expect(
+        byTarget.containsKey(
+          'Contents/Library/PrivilegedHelperTools/com.example.priv',
+        ),
+        isTrue,
+      );
+
+      // Resource-only Privacy bundle skipped; code-bearing Codec.bundle signed
+      expect(
+        byTarget.containsKey('Contents/Resources/FirebaseCore_Privacy.bundle'),
+        isFalse,
+      );
+      expect(byTarget.containsKey('Contents/PlugIns/Codec.bundle'), isTrue);
+      expect(
+        byTarget.containsKey(
+          'Contents/PlugIns/Codec.bundle/Contents/MacOS/Codec',
+        ),
+        isFalse,
+      );
+
+      // Widget.appex uses explicit override (no --preserve-metadata),
+      // Worker.xpc preserves entitlements automatically!
+      expect(
+        byTarget['Contents/PlugIns/Widget.appex'],
+        containsAllInOrder(['--entitlements', widgetEnt.path]),
+      );
+      expect(
+        byTarget['Contents/PlugIns/Widget.appex'],
+        isNot(contains('--preserve-metadata=entitlements')),
+      );
+      expect(
+        byTarget['Contents/XPCServices/Worker.xpc'],
+        contains('--preserve-metadata=entitlements'),
       );
     });
 
@@ -586,7 +985,8 @@ void main() {
   });
 
   group('buildMacosMasPkg & buildMacosDmg', () {
-    Directory createBuiltMacApp() {
+    Directory createBuiltMacApp({String? flavor}) {
+      final configDir = flavor == null ? 'Release' : 'Release-$flavor';
       final appDir = Directory(
         p.join(
           tempRoot.path,
@@ -594,13 +994,13 @@ void main() {
           'macos',
           'Build',
           'Products',
-          'Release',
+          configDir,
           'MyApp.app',
         ),
       );
       File(p.join(appDir.path, 'Contents', 'Frameworks', 'liba.dylib'))
         ..parent.createSync(recursive: true)
-        ..writeAsStringSync('dylib');
+        ..writeAsBytesSync(_machOBytes());
       return appDir;
     }
 
@@ -713,6 +1113,67 @@ void main() {
         p.join(tempRoot.path, 'dist', 'MyApp.zip'),
       ]);
     });
+
+    test('resolves flavored macOS output Release-<flavor> and rejects non-.dmg '
+        'outputPath when format is dmg', () async {
+      final prodAppBundle = createBuiltMacApp(flavor: 'prod');
+      const flavoredApp = AppleApp(
+        bundleId: 'com.example.mac',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.macos,
+        flavor: 'prod',
+      );
+
+      final pkgCmds = <_RecordedCmd>[];
+      expect(
+        await buildMacosMasPkg(
+          makeContext(commands: pkgCmds),
+          flavoredApp,
+          outputPkgPath: 'dist/MyApp-prod.pkg',
+          skipBuild: true,
+          installerIdentity: '3rd Party Mac Developer Installer: Example',
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.success,
+      );
+      final pkgCmd = pkgCmds.singleWhere((c) => c.argv.first == 'productbuild');
+      expect(pkgCmd.argv, contains(prodAppBundle.path));
+
+      final dmgCmds = <_RecordedCmd>[];
+      expect(
+        await buildMacosDmg(
+          makeContext(commands: dmgCmds),
+          flavoredApp,
+          outputPath: 'dist/MyApp-prod.dmg',
+          skipBuild: true,
+          signingIdentity: 'Developer ID Application: Example',
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.success,
+      );
+      expect(
+        dmgCmds.any(
+          (c) => c.argv.first == 'ditto' && c.argv.contains(prodAppBundle.path),
+        ),
+        isTrue,
+      );
+
+      // Non-.dmg outputPath with format: dmg fails pre-flight.
+      final badDmgCmds = <_RecordedCmd>[];
+      expect(
+        await buildMacosDmg(
+          makeContext(commands: badDmgCmds),
+          flavoredApp,
+          outputPath: 'dist/MyApp-prod.archive',
+          format: MacosArchiveFormat.dmg,
+          skipBuild: true,
+          signingIdentity: 'Developer ID Application: Example',
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(badDmgCmds, isEmpty);
+    });
   });
 
   group('notarizeMacos & appleNotarize', () {
@@ -771,6 +1232,7 @@ void main() {
       final submitCmd = commands.singleWhere(
         (c) => c.argv.length >= 3 && c.argv[1] == 'notarytool',
       );
+      expect(submitCmd.timeout, const Duration(minutes: 20));
       expect(
         submitCmd.argv,
         containsAllInOrder([
@@ -844,6 +1306,7 @@ void main() {
               stdout: jsonEncode({
                 'id': 'bad-sub-999',
                 'status': 'Invalid',
+                'statusSummary': 'Archive contains critical validation errors',
                 'message': 'Processing complete',
               }),
               stderr: '',
@@ -892,23 +1355,120 @@ void main() {
       expect(commands.where((c) => c.argv.contains('stapler')), isEmpty);
       expect(
         logs.join('\n'),
+        contains('Archive contains critical validation errors'),
+      );
+      expect(
+        logs.join('\n'),
         contains('The executable does not have hardened runtime.'),
       );
     });
 
-    test('returns ExitCode.continuationFailed (4) when Accepted and stapler '
-        'or spctl fails', () async {
-      final dmg = File(p.join(tempRoot.path, 'MyApp.dmg'))
+    test('refuses pre-flight stapling or assessing a .zip without '
+        'stapleTargetPath', () async {
+      final zip = File(p.join(tempRoot.path, 'MyApp.zip'))
         ..writeAsBytesSync(const [1, 2, 3]);
+      final appDir = Directory(p.join(tempRoot.path, 'MyApp.app'))
+        ..createSync();
+
+      // Default staple: true on .zip -> ExitCode.invalidFile before notarytool.
+      final refusedCmds = <_RecordedCmd>[];
+      expect(
+        await notarizeMacos(
+          makeContext(commands: refusedCmds),
+          zip.path,
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(refusedCmds, isEmpty);
+
+      // staple: false, assess: true on .zip -> also refused pre-flight.
+      expect(
+        await notarizeMacos(
+          makeContext(commands: refusedCmds),
+          zip.path,
+          const NotarizationOptions(
+            keychainProfile: 'AC_NOTARY',
+            staple: false,
+            assess: true,
+          ),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(refusedCmds, isEmpty);
+
+      // stapleTargetPath pointing to .app succeeds and staples .app.
+      final appStapleCmds = <_RecordedCmd>[];
+      expect(
+        await notarizeMacos(
+          makeContext(
+            commands: appStapleCmds,
+            onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
+              exitCode: 0,
+              stdout: jsonEncode({'id': 'zip-1', 'status': 'Accepted'}),
+              stderr: '',
+            ),
+          ),
+          zip.path,
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+          stapleTargetPath: appDir.path,
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.success,
+      );
+      expect(
+        appStapleCmds.any(
+          (c) =>
+              c.argv.length == 4 &&
+              c.argv[1] == 'stapler' &&
+              c.argv[2] == 'staple' &&
+              c.argv[3] == appDir.path,
+        ),
+        isTrue,
+      );
+
+      // staple: false, assess: false on .zip succeeds without stapling.
+      expect(
+        await notarizeMacos(
+          makeContext(
+            onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
+              exitCode: 0,
+              stdout: jsonEncode({'id': 'zip-2', 'status': 'Accepted'}),
+              stderr: '',
+            ),
+          ),
+          zip.path,
+          const NotarizationOptions(
+            keychainProfile: 'AC_NOTARY',
+            staple: false,
+          ),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.success,
+      );
+    });
+
+    test('retries xcrun stapler staple on exit 65 and succeeds once ticket '
+        'propagates', () async {
+      final dmg = File(p.join(tempRoot.path, 'Retry.dmg'))
+        ..writeAsBytesSync(const [1, 2, 3]);
+      var stapleAttempts = 0;
+      final sleeps = <Duration>[];
+
       final ctx = makeContext(
         onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
           exitCode: 0,
-          stdout: jsonEncode({'id': 'acc-123', 'status': 'Accepted'}),
+          stdout: jsonEncode({'id': 'acc-retry', 'status': 'Accepted'}),
           stderr: '',
         ),
         onRun: (argv, {workingDirectory}) async {
-          if (argv[0] == 'xcrun' && argv[1] == 'stapler') {
-            return 65; // stapler ticket not yet propagated
+          if (argv[0] == 'xcrun' &&
+              argv[1] == 'stapler' &&
+              argv[2] == 'staple') {
+            stapleAttempts++;
+            return stapleAttempts < 3 ? 65 : ExitCode.success;
           }
           return ExitCode.success;
         },
@@ -918,53 +1478,105 @@ void main() {
         ctx,
         dmg.path,
         const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+        sleep: (delay) async => sleeps.add(delay),
         host: ShipHost.fake(isMacOS: true),
       );
-      expect(code, ExitCode.continuationFailed);
+      expect(code, ExitCode.success);
+      expect(stapleAttempts, 3);
+      expect(sleeps, hasLength(2));
+    });
 
-      // Also verify spctl --assess failure after Accepted + staple returns 4.
-      final assessFailCtx = makeContext(
-        onCapture: (argv, {workingDirectory, timeout, stdin}) async {
-          if (argv.first == 'xcrun') {
-            return (
-              exitCode: 0,
-              stdout: jsonEncode({'id': 'acc-456', 'status': 'Accepted'}),
-              stderr: '',
-            );
-          }
-          if (argv.first == 'spctl') {
-            return (exitCode: 3, stdout: '', stderr: 'rejected');
-          }
-          return (exitCode: 0, stdout: '', stderr: '');
-        },
-      );
-      expect(
-        await notarizeMacos(
-          assessFailCtx,
+    test(
+      'returns ExitCode.continuationFailed (4) when Accepted and stapler '
+      'exhausts exit-65 retries, spctl fails, or post-Accepted step throws',
+      () async {
+        final dmg = File(p.join(tempRoot.path, 'MyApp.dmg'))
+          ..writeAsBytesSync(const [1, 2, 3]);
+        var stapleCalls = 0;
+        final ctx = makeContext(
+          onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
+            exitCode: 0,
+            stdout: jsonEncode({'id': 'acc-123', 'status': 'Accepted'}),
+            stderr: '',
+          ),
+          onRun: (argv, {workingDirectory}) async {
+            if (argv[0] == 'xcrun' && argv[1] == 'stapler') {
+              stapleCalls++;
+              return 65; // stapler ticket never propagates
+            }
+            return ExitCode.success;
+          },
+        );
+
+        final code = await notarizeMacos(
+          ctx,
           dmg.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY', assess: true),
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
-        ),
-        ExitCode.continuationFailed,
-      );
-    });
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(stapleCalls, 4);
 
-    test('omits --options runtime when hardenedRuntime is false', () async {
-      final appBundle = Directory(p.join(tempRoot.path, 'Plain.app'))
-        ..createSync();
-      final commands = <_RecordedCmd>[];
-      await codesignInsideOut(
-        makeContext(commands: commands),
-        appBundle,
-        identity: 'Apple Development',
-        hardenedRuntime: false,
-        host: ShipHost.fake(isMacOS: true),
-      );
-      expect(commands, hasLength(1));
-      expect(commands.single.argv, isNot(contains('--options')));
-      expect(commands.single.argv, isNot(contains('runtime')));
-      expect(commands.single.argv, isNot(contains('--deep')));
-    });
+        // Also verify spctl --assess failure after Accepted + staple returns 4.
+        final assessFailCtx = makeContext(
+          onCapture: (argv, {workingDirectory, timeout, stdin}) async {
+            if (argv.first == 'xcrun') {
+              return (
+                exitCode: 0,
+                stdout: jsonEncode({'id': 'acc-456', 'status': 'Accepted'}),
+                stderr: '',
+              );
+            }
+            if (argv.first == 'spctl') {
+              return (exitCode: 3, stdout: '', stderr: 'rejected');
+            }
+            return (exitCode: 0, stdout: '', stderr: '');
+          },
+        );
+        expect(
+          await notarizeMacos(
+            assessFailCtx,
+            dmg.path,
+            const NotarizationOptions(
+              keychainProfile: 'AC_NOTARY',
+              assess: true,
+            ),
+            sleep: (_) async {},
+            host: ShipHost.fake(isMacOS: true),
+          ),
+          ExitCode.continuationFailed,
+        );
+
+        // Thrown exception (e.g. RunFailure when spctl is missing) inside the
+        // post-Accepted block MUST also return ExitCode.continuationFailed (4).
+        final spctlThrowsCtx = makeContext(
+          onCapture: (argv, {workingDirectory, timeout, stdin}) async {
+            if (argv.first == 'xcrun') {
+              return (
+                exitCode: 0,
+                stdout: jsonEncode({'id': 'acc-789', 'status': 'Accepted'}),
+                stderr: '',
+              );
+            }
+            throw StateError('spctl binary not found (RunFailure simulation)');
+          },
+        );
+        expect(
+          await notarizeMacos(
+            spctlThrowsCtx,
+            dmg.path,
+            const NotarizationOptions(
+              keychainProfile: 'AC_NOTARY',
+              staple: false,
+              assess: true,
+            ),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+          ExitCode.continuationFailed,
+        );
+      },
+    );
 
     test('rounds positive sub-second timeout up to at least 1s', () async {
       final dmg = File(p.join(tempRoot.path, 'SubSec.dmg'))
@@ -1065,21 +1677,88 @@ void main() {
       },
     );
 
-    test('tolerates binary bplist00 Info.plist while still enforcing profile '
-        'presence', () async {
+    test('parses binary bplist00 Info.plist in .ipa and strictly enforces '
+        'expected bundleId/version', () async {
       final ipa = File(p.join(tempRoot.path, 'binary.ipa'));
       _writeFakeIpa(
         ipa,
-        infoPlistBytes: Uint8List.fromList(utf8.encode('bplist00BINARY')),
+        infoPlistBytes: _buildBinaryPlistDict(const {
+          'CFBundleIdentifier': 'com.example.app',
+          'CFBundleShortVersionString': '3.4.5',
+          'CFBundleVersion': '120',
+        }),
       );
       final result = await verifyAppleArtifact(
         makeContext(),
         ipa.path,
         expectedBundleId: 'com.example.app',
-        expectedVersion: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+        expectedVersion: const AppVersion(
+          versionName: '3.4.5',
+          buildNumber: 120,
+        ),
+        host: ShipHost.fake(isLinux: true),
       );
       expect(result.hasEmbeddedProvisioningProfile, isTrue);
-      expect(result.bundleId, isNull);
+      expect(result.bundleId, 'com.example.app');
+      expect(result.shortVersion, '3.4.5');
+      expect(result.bundleVersion, '120');
+
+      // Mismatched expected bundle ID on binary bplist00 fails with
+      // invalidFile.
+      await expectLater(
+        verifyAppleArtifact(
+          makeContext(),
+          ipa.path,
+          expectedBundleId: 'com.wrong.app',
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      // Missing CFBundleIdentifier / version keys fail strictly when expected.
+      final sparseIpa = File(p.join(tempRoot.path, 'sparse.ipa'));
+      _writeFakeIpa(
+        sparseIpa,
+        infoPlistBytes: _buildBinaryPlistDict(const {
+          'CFBundleName': 'SparseApp',
+        }),
+      );
+      await expectLater(
+        verifyAppleArtifact(
+          makeContext(),
+          sparseIpa.path,
+          expectedBundleId: 'com.example.app',
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+      await expectLater(
+        verifyAppleArtifact(
+          makeContext(),
+          sparseIpa.path,
+          expectedVersion: const AppVersion(
+            versionName: '1.0.0',
+            buildNumber: 1,
+          ),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
     });
 
     test('rejects missing Info.plist, missing embedded.mobileprovision, and '
@@ -1145,41 +1824,119 @@ void main() {
       );
     });
 
-    test('checkCodesign invokes pkgutil for .pkg and codesign for .dmg on '
-        'macOS', () async {
-      final pkg = File(p.join(tempRoot.path, 'app.pkg'))
-        ..writeAsBytesSync(const [1, 2, 3]);
-      final commands = <_RecordedCmd>[];
-      final res = await verifyAppleArtifact(
-        makeContext(commands: commands),
-        pkg.path,
-        checkCodesign: true,
-        host: ShipHost.fake(isMacOS: true),
-      );
-      expect(res.codesignVerified, isTrue);
-      expect(commands.single.argv, ['pkgutil', '--check-signature', pkg.path]);
+    test(
+      'checkCodesign invokes pkgutil for .pkg, codesign --deep for '
+      '.app/.ipa/.zip, and codesign (without --deep) for .dmg on macOS',
+      () async {
+        final pkg = File(p.join(tempRoot.path, 'app.pkg'))
+          ..writeAsBytesSync(const [1, 2, 3]);
+        final commands = <_RecordedCmd>[];
+        final res = await verifyAppleArtifact(
+          makeContext(commands: commands),
+          pkg.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(res.codesignVerified, isTrue);
+        expect(commands.single.argv, [
+          'pkgutil',
+          '--check-signature',
+          pkg.path,
+        ]);
 
-      // .ipa extracts via ditto -x -k then runs codesign --verify --strict
-      final ipa = File(p.join(tempRoot.path, 'signed.ipa'));
-      _writeFakeIpa(ipa);
-      final ipaCmds = <_RecordedCmd>[];
-      final ipaRes = await verifyAppleArtifact(
-        makeContext(commands: ipaCmds),
-        ipa.path,
-        checkCodesign: true,
-        host: ShipHost.fake(isMacOS: true),
-      );
-      expect(ipaRes.codesignVerified, isTrue);
-      expect(ipaCmds, hasLength(2));
-      expect(ipaCmds[0].argv.take(4), ['ditto', '-x', '-k', ipa.path]);
-      expect(ipaCmds[1].argv.take(4), [
-        'codesign',
-        '--verify',
-        '--strict',
-        '--verbose=2',
-      ]);
-      expect(ipaCmds[1].argv.last, endsWith(p.join('Payload', 'Runner.app')));
-    });
+        // .ipa extracts via ditto -x -k then runs codesign --verify --deep
+        // --strict
+        final ipa = File(p.join(tempRoot.path, 'signed.ipa'));
+        _writeFakeIpa(ipa);
+        final ipaCmds = <_RecordedCmd>[];
+        final ipaRes = await verifyAppleArtifact(
+          makeContext(commands: ipaCmds),
+          ipa.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(ipaRes.codesignVerified, isTrue);
+        expect(ipaCmds, hasLength(2));
+        expect(ipaCmds[0].argv.take(4), ['ditto', '-x', '-k', ipa.path]);
+        expect(ipaCmds[1].argv.take(5), [
+          'codesign',
+          '--verify',
+          '--deep',
+          '--strict',
+          '--verbose=2',
+        ]);
+        expect(ipaCmds[1].argv.last, endsWith(p.join('Payload', 'Runner.app')));
+
+        // .app runs codesign --verify --deep --strict --verbose=2
+        final appBundle = Directory(p.join(tempRoot.path, 'Signed.app'));
+        File(p.join(appBundle.path, 'Contents', 'Info.plist'))
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync(_infoPlistXml());
+        final appCmds = <_RecordedCmd>[];
+        final appRes = await verifyAppleArtifact(
+          makeContext(commands: appCmds),
+          appBundle.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(appRes.codesignVerified, isTrue);
+        expect(appCmds.single.argv, [
+          'codesign',
+          '--verify',
+          '--deep',
+          '--strict',
+          '--verbose=2',
+          appBundle.path,
+        ]);
+
+        // .zip extracts via ditto -x -k and verifies contained .app with --deep
+        final zipFile = File(p.join(tempRoot.path, 'MyApp.zip'));
+        ZipWriter.writeFile(zipFile, [
+          ZipEntry(
+            name: 'MyApp.app/Contents/Info.plist',
+            bytes: Uint8List.fromList(utf8.encode(_infoPlistXml())),
+          ),
+        ]);
+        final zipCmds = <_RecordedCmd>[];
+        final zipRes = await verifyAppleArtifact(
+          makeContext(commands: zipCmds),
+          zipFile.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(zipRes.codesignVerified, isTrue);
+        expect(zipRes.appBundleName, 'MyApp.app');
+        expect(zipCmds, hasLength(2));
+        expect(zipCmds[0].argv.take(4), ['ditto', '-x', '-k', zipFile.path]);
+        expect(zipCmds[1].argv.take(5), [
+          'codesign',
+          '--verify',
+          '--deep',
+          '--strict',
+          '--verbose=2',
+        ]);
+        expect(zipCmds[1].argv.last, endsWith('MyApp.app'));
+
+        // .dmg runs codesign --verify --strict --verbose=2 (without --deep)
+        final dmg = File(p.join(tempRoot.path, 'Signed.dmg'))
+          ..writeAsBytesSync(const [1, 2, 3]);
+        final dmgCmds = <_RecordedCmd>[];
+        final dmgRes = await verifyAppleArtifact(
+          makeContext(commands: dmgCmds),
+          dmg.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(dmgRes.codesignVerified, isTrue);
+        expect(dmgCmds.single.argv, [
+          'codesign',
+          '--verify',
+          '--strict',
+          '--verbose=2',
+          dmg.path,
+        ]);
+      },
+    );
 
     test('wraps corrupt Info.plist CRC mismatch and invalid expectedVersion '
         'as ShipException(ExitCode.invalidFile)', () async {

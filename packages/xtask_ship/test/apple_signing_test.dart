@@ -19,6 +19,65 @@ typedef _RecordedCmd = ({
   String? stdin,
 });
 
+String _profilePlistXml({
+  String uuid = '11111111-2222-3333-4444-555555555555',
+  String name = 'Example App Store Profile',
+  List<String> teamIds = const ['TEAM123456'],
+  List<String> appIdPrefixes = const ['TEAM123456'],
+  String creationDate = '2026-01-01T00:00:00Z',
+  String expirationDate = '2028-06-01T12:00:00Z',
+  String appIdKey = 'application-identifier',
+  String appIdValue = 'TEAM123456.com.example.app',
+  List<String>? platforms,
+}) {
+  final certBase64 = base64.encode(const [0x30, 0x82, 0x01, 0x0a, 0xde, 0xad]);
+  final platformBlock = platforms == null
+      ? ''
+      : '''
+  <key>Platform</key>
+  <array>
+${platforms.map((item) => '    <string>$item</string>').join('\n')}
+  </array>
+''';
+  return '''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>ApplicationIdentifierPrefix</key>
+  <array>
+${appIdPrefixes.map((id) => '    <string>$id</string>').join('\n')}
+  </array>
+  <key>CreationDate</key>
+  <date>$creationDate</date>
+  <key>DeveloperCertificates</key>
+  <array>
+    <data>
+      $certBase64
+    </data>
+  </array>
+  <key>Entitlements</key>
+  <dict>
+    <key>$appIdKey</key>
+    <string>$appIdValue</string>
+    <key>get-task-allow</key>
+    <false/>
+  </dict>
+  <key>ExpirationDate</key>
+  <date>$expirationDate</date>
+  <key>Name</key>
+  <string>$name</string>
+$platformBlock  <key>TeamIdentifier</key>
+  <array>
+${teamIds.map((id) => '    <string>$id</string>').join('\n')}
+  </array>
+  <key>UUID</key>
+  <string>$uuid</string>
+</dict>
+</plist>
+''';
+}
+
 String _profileJson({
   String uuid = '11111111-2222-3333-4444-555555555555',
   String name = 'Example App Store Profile',
@@ -75,6 +134,7 @@ void main() {
       String? stdin,
     })?
     onCapture,
+    String? Function(String name)? onLocate,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
   }) => VerbContext(
@@ -156,7 +216,7 @@ void main() {
           env,
           unsetEnv,
           includeParentEnvironment = true,
-        }) => '/usr/bin/$name',
+        }) => onLocate != null ? onLocate(name) : '/usr/bin/$name',
   );
 
   group('ProvisioningProfileInfo & parseProvisioningProfileJson', () {
@@ -212,61 +272,90 @@ void main() {
     });
   });
 
+  group('parseProvisioningProfilePlist', () {
+    test(
+      'parses real Apple XML provisioning profile containing <date> and '
+      '<data>',
+      () {
+        final info = parseProvisioningProfilePlist(
+          _profilePlistXml(
+            name: 'Acme &amp; Co &lt;Prod&gt;',
+            platforms: const ['OSX'],
+            appIdKey: 'com.apple.application-identifier',
+            appIdValue: 'TEAM123456.com.example.*',
+          ),
+        );
+        expect(info.uuid, '11111111-2222-3333-4444-555555555555');
+        expect(info.name, 'Acme & Co <Prod>');
+        expect(info.teamIds, ['TEAM123456']);
+        expect(info.bundleIdPattern, 'com.example.*');
+        expect(info.expirationDate, DateTime.utc(2028, 6, 1, 12));
+        expect(info.entitlements['get-task-allow'], isFalse);
+        expect(info.fileExtension, 'provisionprofile');
+      },
+    );
+
+    test('rejects malformed XML, non-dict plist, or missing fields', () {
+      expect(
+        () => parseProvisioningProfilePlist('not-xml'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseProvisioningProfilePlist('<plist><array/></plist>'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseProvisioningProfilePlist(
+          '<plist><dict><key>UUID</key><string>1</string></dict></plist>',
+        ),
+        throwsFormatException,
+      );
+    });
+  });
+
   group('inspectProvisioningProfile', () {
     test(
-      'pipes security cms -D stdout into plutil stdin without a shell',
+      'parses security cms -D XML stdout directly without invoking plutil',
       () async {
         final profileFile = File(p.join(tempRoot.path, 'app.mobileprovision'))
           ..writeAsBytesSync(const [1, 2, 3, 4]);
         final commands = <_RecordedCmd>[];
-        const fakePlistXml = '<plist><dict><key>UUID</key></dict></plist>';
+        final plistXml = _profilePlistXml();
         final ctx = makeContext(
           commands: commands,
           onCapture: (argv, {workingDirectory, env, stdin}) async {
             if (argv.first == 'security') {
-              return (exitCode: 0, stdout: fakePlistXml, stderr: '');
+              return (exitCode: 0, stdout: plistXml, stderr: '');
             }
-            if (argv.first == 'plutil') {
-              expect(stdin, fakePlistXml);
-              return (exitCode: 0, stdout: _profileJson(), stderr: '');
-            }
-            return (exitCode: 1, stdout: '', stderr: 'unexpected');
+            fail('must not invoke ${argv.first}');
           },
         );
 
         final info = await inspectProvisioningProfile(ctx, profileFile);
         expect(info.uuid, '11111111-2222-3333-4444-555555555555');
-        expect(commands, hasLength(2));
-        expect(commands[0].argv, [
+        expect(info.name, 'Example App Store Profile');
+        expect(info.expirationDate, DateTime.utc(2028, 6, 1, 12));
+        expect(info.bundleIdPattern, 'com.example.app');
+        expect(commands, hasLength(1));
+        expect(commands.single.argv, [
           'security',
           'cms',
           '-D',
           '-i',
           profileFile.path,
         ]);
-        expect(commands[1].argv, [
-          'plutil',
-          '-convert',
-          'json',
-          '-o',
-          '-',
-          '-',
-        ]);
-        expect(commands[1].stdin, fakePlistXml);
       },
     );
 
     test(
-      'preserves ExitCode.missingTool when security or plutil is absent',
+      'preserves ExitCode.missingTool when security is absent from PATH or '
+      'capture',
       () async {
         final profileFile = File(p.join(tempRoot.path, 'app.mobileprovision'))
           ..writeAsBytesSync(const [1, 2, 3]);
-        final missingSecurity = makeContext(
-          onCapture: (argv, {workingDirectory, env, stdin}) async =>
-              (exitCode: ExitCode.missingTool, stdout: '', stderr: 'not found'),
-        );
+        final missingViaWhich = makeContext(onLocate: (_) => null);
         await expectLater(
-          inspectProvisioningProfile(missingSecurity, profileFile),
+          inspectProvisioningProfile(missingViaWhich, profileFile),
           throwsA(
             isA<ShipException>().having(
               (e) => e.exitCode,
@@ -276,20 +365,12 @@ void main() {
           ),
         );
 
-        final missingPlutil = makeContext(
-          onCapture: (argv, {workingDirectory, env, stdin}) async {
-            if (argv.first == 'security') {
-              return (exitCode: 0, stdout: '<plist/>', stderr: '');
-            }
-            return (
-              exitCode: ExitCode.missingTool,
-              stdout: '',
-              stderr: 'not found',
-            );
-          },
+        final missingViaCapture = makeContext(
+          onCapture: (argv, {workingDirectory, env, stdin}) async =>
+              (exitCode: ExitCode.missingTool, stdout: '', stderr: 'not found'),
         );
         await expectLater(
-          inspectProvisioningProfile(missingPlutil, profileFile),
+          inspectProvisioningProfile(missingViaCapture, profileFile),
           throwsA(
             isA<ShipException>().having(
               (e) => e.exitCode,
@@ -303,20 +384,23 @@ void main() {
   });
 
   group('parseKeychainSearchList & buildExportOptionsPlist', () {
-    test('parses indented quoted macOS keychain list', () {
+    test('parses indented quoted macOS keychain list and preserves spaces '
+        'inside quotes', () {
       const output = '''
     "/Users/ci/Library/Keychains/login.keychain-db"
     "/Library/Keychains/System.keychain"
     "/Users/ci/Library/Keychains/login.keychain-db"
+    " /Users/ci/ spaced dir /custom.keychain-db "
 ''';
       expect(parseKeychainSearchList(output), [
         '/Users/ci/Library/Keychains/login.keychain-db',
         '/Library/Keychains/System.keychain',
+        ' /Users/ci/ spaced dir /custom.keychain-db ',
       ]);
     });
 
-    test('maps every AppleExportMethod to Xcode 15.4+ plist strings and '
-        'strictly escapes XML entities', () {
+    test('maps every AppleExportMethod to Xcode 15.4+ plist strings, emits '
+        'destination=export, and strictly escapes XML entities', () {
       final expectedMethods = {
         AppleExportMethod.appStoreConnect: 'app-store-connect',
         AppleExportMethod.adHoc: 'ad-hoc',
@@ -338,6 +422,10 @@ void main() {
           signingCertificate: 'Apple Distribution: A & B <Co>',
           stripSwiftSymbols: false,
           manageAppVersionAndBuildNumber: true,
+        );
+        expect(
+          plist,
+          contains('<key>destination</key>\n  <string>export</string>'),
         );
         expect(plist, contains('<string>$expected</string>'));
         expect(plist, contains('<key>teamID</key>'));
@@ -375,6 +463,41 @@ void main() {
       }
     });
 
+    test('omits manual-only keys when signingStyle is automatic and rejects '
+        'empty provisioningProfiles for manual signingStyle', () {
+      final autoPlist = buildExportOptionsPlist(
+        method: AppleExportMethod.appStoreConnect,
+        teamId: 'TEAM123456',
+        signingStyle: 'automatic',
+        provisioningProfiles: const {'com.example.app': 'Ignored'},
+        signingCertificate: 'Apple Distribution',
+      );
+      expect(
+        autoPlist,
+        contains('<key>destination</key>\n  <string>export</string>'),
+      );
+      expect(
+        autoPlist,
+        contains('<key>signingStyle</key>\n  <string>automatic</string>'),
+      );
+      expect(autoPlist, isNot(contains('<key>provisioningProfiles</key>')));
+      expect(autoPlist, isNot(contains('<key>signingCertificate</key>')));
+
+      expect(
+        () => buildExportOptionsPlist(
+          method: AppleExportMethod.appStoreConnect,
+          teamId: 'TEAM123456',
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+    });
+
     test('rejects empty teamId and illegal XML control characters', () {
       expect(
         () => buildExportOptionsPlist(
@@ -387,8 +510,15 @@ void main() {
         () => buildExportOptionsPlist(
           method: AppleExportMethod.appStoreConnect,
           teamId: 'TEAM\x001',
+          signingStyle: 'automatic',
         ),
-        throwsArgumentError,
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
       );
     });
   });
@@ -454,12 +584,9 @@ void main() {
         commands: commands,
         onCapture: (argv, {workingDirectory, env, stdin}) async {
           if (argv[0] == 'security' && argv[1] == 'cms') {
-            return (exitCode: 0, stdout: '<plist/>', stderr: '');
-          }
-          if (argv[0] == 'plutil') {
             return (
               exitCode: 0,
-              stdout: _profileJson(uuid: profileUuid),
+              stdout: _profilePlistXml(uuid: profileUuid),
               stderr: '',
             );
           }
@@ -579,12 +706,14 @@ void main() {
         'delete-keychain', // delete ephemeral in finally
       ]);
 
-      // Verify p12 import flags
+      // Verify p12 import flags (including productbuild and pkgbuild)
       final p12Import = securityCmds[4];
       expect(p12Import, containsAllInOrder(['-f', 'pkcs12']));
       expect(p12Import, containsAllInOrder(['-T', '/usr/bin/codesign']));
       expect(p12Import, containsAllInOrder(['-T', '/usr/bin/security']));
       expect(p12Import, containsAllInOrder(['-T', '/usr/bin/productsign']));
+      expect(p12Import, containsAllInOrder(['-T', '/usr/bin/productbuild']));
+      expect(p12Import, containsAllInOrder(['-T', '/usr/bin/pkgbuild']));
 
       // Verify partition list flags
       final partitionCmd = securityCmds[6];
@@ -620,25 +749,97 @@ void main() {
       ]);
     });
 
-    test('always cleans up keychain, search list, and newly installed profiles '
-        'when body throws or is interrupted', () async {
-      const profileUuid = '99999999-8888-7777-6666-555555555555';
+    test('imports optional installerCertificateP12 for Mac App Store .pkg '
+        'signing and validates paired password', () async {
       final commands = <_RecordedCmd>[];
-      var interrupted = false;
-      final interruptCompleter = Completer<void>();
-
+      final logs = <String>[];
       final ctx = makeContext(
+        env: const {'GITHUB_ACTIONS': 'true'},
+        logs: logs,
         commands: commands,
-        isInterrupted: () => interrupted,
-        interrupted: interruptCompleter.future,
         onCapture: (argv, {workingDirectory, env, stdin}) async {
-          if (argv[0] == 'security' && argv[1] == 'cms') {
-            return (exitCode: 0, stdout: '<plist/>', stderr: '');
-          }
-          if (argv[0] == 'plutil') {
+          if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              !argv.contains('-s')) {
             return (
               exitCode: 0,
-              stdout: _profileJson(uuid: profileUuid),
+              stdout: '    "/Users/ci/Library/Keychains/login.keychain-db"\n',
+              stderr: '',
+            );
+          }
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+
+      // Missing installerCertificatePassword fails pre-flight.
+      await expectLater(
+        withAppleSigning(
+          ctx,
+          const AppleSigningConfig(
+            certificateP12: InlineSecret('app-p12'),
+            certificatePassword: InlineSecret('app-pass-1234'),
+            installerCertificateP12: InlineSecret('inst-p12'),
+          ),
+          (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+      expect(commands, isEmpty);
+
+      // Paired installerCertificateP12 + installerCertificatePassword imports
+      // both .p12s with -T /usr/bin/productbuild and /usr/bin/pkgbuild.
+      await withAppleSigning(
+        ctx,
+        const AppleSigningConfig(
+          certificateP12: InlineSecret('app-p12'),
+          certificatePassword: InlineSecret('app-pass-1234'),
+          installerCertificateP12: InlineSecret('inst-p12'),
+          installerCertificatePassword: InlineSecret('inst-pass-5678'),
+          signingIdentity: 'Apple Distribution: Example',
+          installerIdentity: '3rd Party Mac Developer Installer: Example',
+        ),
+        (_) async {},
+        host: ShipHost.fake(isMacOS: true),
+      );
+
+      final importCmds = commands
+          .where((c) => c.argv[0] == 'security' && c.argv[1] == 'import')
+          .map((c) => c.argv)
+          .toList();
+      expect(importCmds, hasLength(2));
+      expect(p.basename(importCmds[0][2]), 'signing_cert.p12');
+      expect(p.basename(importCmds[1][2]), 'installer_cert.p12');
+      expect(importCmds[1], containsAllInOrder(['-P', 'inst-pass-5678']));
+      expect(importCmds[1], containsAllInOrder(['-f', 'pkcs12']));
+      expect(
+        importCmds[1],
+        containsAllInOrder(['-T', '/usr/bin/productbuild']),
+      );
+      expect(importCmds[1], containsAllInOrder(['-T', '/usr/bin/pkgbuild']));
+      expect(logs, contains('::add-mask::inst-pass-5678'));
+    });
+
+    test('always cleans up keychain, search list, and newly installed profiles '
+        'when body throws (normal capture) or on Ctrl-C interrupt '
+        '(interruptTeardown)', () async {
+      const profileUuid = '99999999-8888-7777-6666-555555555555';
+
+      // 1. Normal exception (not interrupted) -> teardown via context.capture.
+      final normalCmds = <_RecordedCmd>[];
+      final normalCtx = makeContext(
+        commands: normalCmds,
+        onCapture: (argv, {workingDirectory, env, stdin}) async {
+          if (argv[0] == 'security' && argv[1] == 'cms') {
+            return (
+              exitCode: 0,
+              stdout: _profilePlistXml(uuid: profileUuid),
               stderr: '',
             );
           }
@@ -663,10 +864,9 @@ void main() {
 
       late List<String> installedPaths;
       late String kcPath;
-
       await expectLater(
         withAppleSigning<void>(
-          ctx,
+          normalCtx,
           config,
           (session) {
             installedPaths = session.installedProfilePaths;
@@ -675,9 +875,7 @@ void main() {
             for (final path in installedPaths) {
               expect(File(path).existsSync(), isTrue);
             }
-            interrupted = true;
-            interruptCompleter.complete();
-            throw StateError('simulated build crash after Ctrl-C');
+            throw StateError('simulated build crash');
           },
           host: ShipHost.fake(isMacOS: true),
           homeDirectory: fakeHome,
@@ -685,18 +883,14 @@ void main() {
         ),
         throwsStateError,
       );
-
-      // Both newly installed profile files (Xcode 16+ and legacy) removed.
       for (final path in installedPaths) {
         expect(File(path).existsSync(), isFalse);
       }
-
-      // Search list restored and keychain deleted even after interrupt + throw.
-      final securityCmds = commands
+      final normalSecurity = normalCmds
           .where((c) => c.argv.first == 'security')
           .map((c) => c.argv)
           .toList();
-      expect(securityCmds[securityCmds.length - 2], [
+      expect(normalSecurity[normalSecurity.length - 2], [
         'security',
         'list-keychains',
         '-d',
@@ -704,7 +898,129 @@ void main() {
         '-s',
         '/Users/ci/Library/Keychains/login.keychain-db',
       ]);
-      expect(securityCmds.last, ['security', 'delete-keychain', kcPath]);
+      expect(normalSecurity.last, ['security', 'delete-keychain', kcPath]);
+
+      // 2. Ctrl-C interrupt -> runTeardownCommand routes through
+      //    interruptTeardown instead of short-circuited context.capture.
+      final interruptCmds = <_RecordedCmd>[];
+      final teardownArgvs = <List<String>>[];
+      var interrupted = false;
+      final interruptCompleter = Completer<void>();
+
+      final interruptCtx = makeContext(
+        commands: interruptCmds,
+        isInterrupted: () => interrupted,
+        interrupted: interruptCompleter.future,
+        onCapture: (argv, {workingDirectory, env, stdin}) async {
+          if (interrupted) {
+            fail('xtask short-circuits context.capture after interrupt');
+          }
+          if (argv[0] == 'security' && argv[1] == 'cms') {
+            return (
+              exitCode: 0,
+              stdout: _profilePlistXml(uuid: profileUuid),
+              stderr: '',
+            );
+          }
+          if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              !argv.contains('-s')) {
+            return (
+              exitCode: 0,
+              stdout: '    "/Users/ci/Library/Keychains/login.keychain-db"\n',
+              stderr: '',
+            );
+          }
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+
+      late String interruptKcPath;
+      await expectLater(
+        withAppleSigning<void>(
+          interruptCtx,
+          config,
+          (session) {
+            interruptKcPath = session.keychainPath;
+            interrupted = true;
+            interruptCompleter.complete();
+            throw StateError('simulated build crash after Ctrl-C');
+          },
+          host: ShipHost.fake(isMacOS: true),
+          homeDirectory: fakeHome,
+          now: () => DateTime.utc(2026, 12, 2),
+          interruptTeardown: (argv, {env, workingDirectory}) async {
+            teardownArgvs.add(List<String>.from(argv));
+          },
+        ),
+        throwsStateError,
+      );
+
+      expect(teardownArgvs, [
+        [
+          'security',
+          'list-keychains',
+          '-d',
+          'user',
+          '-s',
+          '/Users/ci/Library/Keychains/login.keychain-db',
+        ],
+        ['security', 'delete-keychain', interruptKcPath],
+      ]);
+
+      // 3. Interrupted mid-call during `security list-keychains -d user -s`
+      //    still restores original keychains because searchListModified is set
+      //    BEFORE invoking list-keychains -s.
+      final midCallTeardowns = <List<String>>[];
+      var midInterrupted = false;
+      final midCtx = makeContext(
+        isInterrupted: () => midInterrupted,
+        onCapture: (argv, {workingDirectory, env, stdin}) async {
+          if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              !argv.contains('-s')) {
+            return (
+              exitCode: 0,
+              stdout: '    "/Users/ci/Library/Keychains/login.keychain-db"\n',
+              stderr: '',
+            );
+          }
+          if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              argv.contains('-s')) {
+            midInterrupted = true;
+            return (exitCode: 130, stdout: '', stderr: 'interrupted');
+          }
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+
+      await expectLater(
+        withAppleSigning<void>(
+          midCtx,
+          const AppleSigningConfig(
+            certificateP12: InlineSecret('p12'),
+            certificatePassword: InlineSecret('pass1234'),
+          ),
+          (_) async => fail('body must not run after interrupt'),
+          host: ShipHost.fake(isMacOS: true),
+          interruptTeardown: (argv, {env, workingDirectory}) async {
+            midCallTeardowns.add(List<String>.from(argv));
+          },
+        ),
+        throwsA(isA<ShipException>()),
+      );
+
+      expect(midCallTeardowns, hasLength(2));
+      expect(midCallTeardowns[0], [
+        'security',
+        'list-keychains',
+        '-d',
+        'user',
+        '-s',
+        '/Users/ci/Library/Keychains/login.keychain-db',
+      ]);
+      expect(midCallTeardowns[1].take(2), ['security', 'delete-keychain']);
     });
 
     test(
@@ -715,12 +1031,11 @@ void main() {
           commands: commands,
           onCapture: (argv, {workingDirectory, env, stdin}) async {
             if (argv[0] == 'security' && argv[1] == 'cms') {
-              return (exitCode: 0, stdout: '<plist/>', stderr: '');
-            }
-            if (argv[0] == 'plutil') {
               return (
                 exitCode: 0,
-                stdout: _profileJson(expirationDate: '2026-01-15T00:00:00Z'),
+                stdout: _profilePlistXml(
+                  expirationDate: '2026-01-15T00:00:00Z',
+                ),
                 stderr: '',
               );
             }
