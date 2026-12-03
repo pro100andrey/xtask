@@ -20,11 +20,6 @@ import 'version.dart';
 import 'windows_config.dart';
 import 'zip.dart';
 
-/// Maximum release-notes length per locale accepted by Microsoft Store Partner
-/// Center (`1500` characters).
-const int microsoftStoreMaxReleaseNotesLength =
-    microsoftStoreReleaseNotesMaxChars;
-
 final _controlOrWhitespace = RegExp(r'[\s\x00-\x1F\x7F]');
 
 const _maxAzureBlockCount = 50000;
@@ -813,7 +808,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
     );
     assertValidReleaseNotes(
       loadedNotes,
-      maxChars: microsoftStoreMaxReleaseNotesLength,
+      maxChars: microsoftStoreReleaseNotesMaxChars,
       storeName: 'Microsoft Store',
     );
   }

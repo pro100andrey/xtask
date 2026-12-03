@@ -40,14 +40,18 @@ environments, and every upload honors `xtask`'s 5-exit-code contract.
 - **HTTP & polling:** `ShipHttpTransport`, `DartIoShipHttpClient` (streaming
   uploads with single total deadline and query-token redaction),
   `sendWithRetry`, `pollUntil`, `cancellableDelay`.
-- **Pure-Dart crypto & ZIP:** `Rs256JwtSigner`, `Es256JwtSigner` (NIST P-256
-  with RFC 6979 deterministic nonces), `buildJwt`, `Aes256GcmCipher`,
-  `FastlaneMatchCipher`, `pbkdf2HmacSha256`, `generateSecurePassword`,
-  `ZipReader` / `ZipWriter` (ZIP64, zip-slip and zip-bomb safe).
-- **Store & signing building blocks:** `AscApiClient`, `withAppleSigning`,
-  `codesignInsideOut`, `verifyAppleArtifact`, `withAndroidSigning`,
-  `packNativeDebugSymbols`, `verifyAndroidArtifact`, `withWindowsSigning`,
-  `signWindowsBinary`, `CertVault`, `AppleProvisioningClient`.
+- **Pure-Dart crypto, plist & ZIP:** `Rs256JwtSigner`, `Es256JwtSigner` (NIST
+  P-256 with RFC 6979 deterministic nonces), `buildJwt`, `Aes256GcmCipher`,
+  `FastlaneMatchCipher`, `FastlaneMatchV2Cipher`, `pbkdf2HmacSha256`,
+  `generateSecurePassword`, `parsePlistBytes` / `parsePlistXml` /
+  `parseBinaryPlist` (XML + binary `bplist00`), and `ZipReader` / `ZipWriter`
+  (ZIP64, random-access file reads, streaming stored writer, zip-slip and
+  zip-bomb safe).
+- **Store & signing building blocks:** `AscApiClient` (with `getPaginated`),
+  `withAppleSigning`, `parseProvisioningProfilePlist`, `codesignInsideOut`,
+  `verifyAppleArtifact`, `withAndroidSigning`, `packNativeDebugSymbols`,
+  `verifyAndroidArtifact`, `withWindowsSigning`, `signWindowsBinary`,
+  `CertVault`, `AppleProvisioningClient`.
 
 ## Quick Start
 

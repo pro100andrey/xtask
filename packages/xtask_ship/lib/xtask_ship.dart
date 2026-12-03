@@ -103,13 +103,13 @@ export 'src/apple_signing.dart'
         inspectProvisioningProfile,
         parseKeychainSearchList,
         parseProvisioningProfileJson,
+        parseProvisioningProfilePlist,
         withAppleSigning;
 export 'src/apple_store.dart'
     show
         AppStoreConnectReleaseClient,
         AppStoreReleaseResult,
         AscBuild,
-        appStoreMaxReleaseNotesLength,
         appStoreUpload,
         uploadToAppStore;
 export 'src/asc_auth.dart'
@@ -156,6 +156,7 @@ export 'src/crypto.dart'
         Es256JwtSigner,
         FastlaneMatchCipher,
         FastlaneMatchKdf,
+        FastlaneMatchV2Cipher,
         JwtSigner,
         PemBlock,
         Rs256JwtSigner,
@@ -206,6 +207,7 @@ export 'src/http_transport.dart'
         ShipHttpResponse,
         ShipHttpTransport,
         defaultRetryStatusCodes,
+        maxRetryAfterSeconds,
         parseRetryAfter,
         sendWithRetry;
 export 'src/microsoft_store.dart'
@@ -214,11 +216,11 @@ export 'src/microsoft_store.dart'
         MicrosoftStoreSubmissionStatus,
         MicrosoftStoreUploadResult,
         microsoftStoreCliUpload,
-        microsoftStoreMaxReleaseNotesLength,
         microsoftStoreUpload,
         msstoreCliUpload,
         uploadToMicrosoftStore;
 export 'src/platform.dart' show ShipHost;
+export 'src/plist.dart' show parseBinaryPlist, parsePlistBytes, parsePlistXml;
 export 'src/polling.dart'
     show PollOutcome, PollResult, cancellableDelay, pollUntil;
 export 'src/release_notes.dart'
@@ -304,6 +306,8 @@ export 'src/zip.dart'
         ZipReader,
         ZipWriter,
         crc32,
+        defaultMaxEntryUncompressedBytes,
+        defaultMaxTotalUncompressedBytes,
         readZipBytes,
         readZipFile,
         validateZipEntryName,

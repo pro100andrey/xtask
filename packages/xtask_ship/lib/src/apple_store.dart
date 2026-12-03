@@ -17,10 +17,6 @@ import 'release_notes.dart';
 import 'secret.dart';
 import 'version.dart';
 
-/// Maximum release-notes length per locale on App Store Connect and TestFlight
-/// (`4000` characters).
-const int appStoreMaxReleaseNotesLength = appStoreReleaseNotesMaxChars;
-
 const _editableAppVersionStates =
     'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
     'METADATA_REJECTED,INVALID_BINARY';
@@ -297,7 +293,7 @@ final class AppStoreConnectReleaseClient {
       notes = await loadReleaseNotes(context, notesSource, version: version);
       assertValidReleaseNotes(
         notes,
-        maxChars: appStoreMaxReleaseNotesLength,
+        maxChars: appStoreReleaseNotesMaxChars,
         storeName: 'TestFlight',
       );
     }
@@ -433,7 +429,7 @@ final class AppStoreConnectReleaseClient {
       );
       assertValidReleaseNotes(
         notes,
-        maxChars: appStoreMaxReleaseNotesLength,
+        maxChars: appStoreReleaseNotesMaxChars,
         storeName: 'App Store',
       );
     }
@@ -854,7 +850,7 @@ Future<int> uploadToAppStore(
         );
         assertValidReleaseNotes(
           loaded,
-          maxChars: appStoreMaxReleaseNotesLength,
+          maxChars: appStoreReleaseNotesMaxChars,
           storeName: 'TestFlight',
         );
       }
@@ -866,7 +862,7 @@ Future<int> uploadToAppStore(
         );
         assertValidReleaseNotes(
           loaded,
-          maxChars: appStoreMaxReleaseNotesLength,
+          maxChars: appStoreReleaseNotesMaxChars,
           storeName: 'App Store',
         );
       }

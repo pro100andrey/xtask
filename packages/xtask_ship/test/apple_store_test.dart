@@ -339,7 +339,7 @@ void main() {
           version: '1.2.3',
           options: TestFlightOptions(
             releaseNotes: InlineReleaseNotes({
-              'en-US': 'x' * (appStoreMaxReleaseNotesLength + 1),
+              'en-US': 'x' * (appStoreReleaseNotesMaxChars + 1),
             }),
           ),
         ),
@@ -951,7 +951,7 @@ void main() {
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
           testFlight: TestFlightOptions(
             releaseNotes: InlineReleaseNotes({
-              'en-US': 'a' * (appStoreMaxReleaseNotesLength + 1),
+              'en-US': 'a' * (appStoreReleaseNotesMaxChars + 1),
             }),
           ),
           host: ShipHost.fake(isMacOS: true),

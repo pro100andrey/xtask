@@ -26,24 +26,32 @@
   - `ShipHttpTransport`, streaming `DartIoShipHttpClient` with single total
     deadline and query-token redaction, `parseRetryAfter`, `sendWithRetry`, and
     bounded interruption-aware `pollUntil` / `cancellableDelay`.
-- **Pure-Dart cryptography and ZIP:**
+- **Pure-Dart cryptography, plist, and ZIP:**
   - PEM and strict ASN.1 DER parser/encoder, `Rs256JwtSigner` and
     `Es256JwtSigner` (NIST P-256 with deterministic RFC 6979 nonces),
     `buildJwt`, `pbkdf2HmacSha256`, FIPS-197 AES-256, NIST SP 800-38D
     AES-256-GCM (`Aes256GcmCipher` with versioned `XSHP` envelope and
-    constant-time tag verification), AES-256-CBC `FastlaneMatchCipher`
-    (OpenSSL `Salted__` compatibility), and `generateSecurePassword`.
+    constant-time tag verification), Fastlane `match` V2 AES-256-GCM
+    `FastlaneMatchV2Cipher`, AES-256-CBC `FastlaneMatchCipher` (OpenSSL
+    `Salted__` and `legacyV1()` compatibility), and `generateSecurePassword`.
+  - Pure-Dart Apple property list parser (`parsePlistBytes`, `parsePlistXml`,
+    `parseBinaryPlist`) supporting both UTF-8 XML plists and binary `bplist00`
+    archives with cycle, depth, and DAG expansion protection.
   - Pure-Dart `ZipReader` and `ZipWriter` supporting Store and raw Deflate,
-    ZIP64, IEEE 802.3 CRC-32 validation, zip-slip traversal rejection, and
-    bounded chunked inflation.
+    ZIP64, `RandomAccessFile`-backed `ZipReader.fromFile`, streaming
+    `ZipWriter.writeSingleStoredFile`, IEEE 802.3 CRC-32 validation, zip-slip
+    and overlapping-span rejection, and configurable zip-bomb caps.
 - **App Store Connect authentication (`AscApiKey`, `AscApiClient`):**
   - `.p8` key resolution and `0600` `AuthKey_<keyId>.p8` materialization,
-    cached ES256 JWT minting (20-minute TTL, 60-second refresh leeway),
-    same-origin host enforcement, and structured Apple `errors` parsing.
+    cached ES256 JWT minting (18-minute TTL, 60-second refresh leeway, automatic
+    401 invalidation), same-origin host enforcement, `getPaginated` pagination
+    with cycle protection, and structured Apple `errors` parsing.
 - **Apple (iOS and macOS):**
   - `withAppleSigning` ephemeral macOS keychain lifecycle with search-list
-    restoration, expired provisioning-profile refusal, dual Xcode 16+ and legacy
-    profile directory installation, and XML-escaped `buildExportOptionsPlist`.
+    restoration, bounded Ctrl-C teardown fallback, optional Mac Installer
+    Distribution `.p12` support, pure-Dart `parseProvisioningProfilePlist`
+    inspection with expired profile refusal, dual Xcode 16+ and legacy profile
+    directory installation, and XML-escaped `buildExportOptionsPlist`.
   - `appleBuildIpa` / `buildIosIpa`, `codesignInsideOut` (deepest-first nested
     signing without `--deep`), `appleBuildMacosPkg` / `buildMacosMasPkg`,
     `appleBuildMacosDmg` / `buildMacosDmg`, `appleNotarize` / `notarizeMacos`
@@ -76,6 +84,8 @@
   - `directReleaseUpload` / `shipDirectRelease` and `generateSha256Sums` for
     cross-platform GitHub Releases with `SHA256SUMS.txt`.
 - **Certificate vault and Apple provisioning:**
-  - `CertVault`, `GitVaultBackend` / `withGitVault`, `MemoryVaultBackend`,
+  - `CertVault` (with `CertHealthStatus.invalid` for non-expired `INVALID`
+    provisioning profiles and `FastlaneMatchV2Cipher` / `FastlaneMatchCipher`
+    match interop), `GitVaultBackend` / `withGitVault`, `MemoryVaultBackend`,
     `AppleProvisioningClient`, `generateRsaCsr`, `buildPkcs12`, and the
     `certsSync`, `certsCheck`, and `appleDevicesRegister` verbs.

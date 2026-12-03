@@ -829,7 +829,7 @@ void main() {
             applicationId: '9APP',
             auth: testAuth,
             releaseNotes: InlineReleaseNotes({
-              'en-US': 'a' * (microsoftStoreMaxReleaseNotesLength + 1),
+              'en-US': 'a' * (microsoftStoreReleaseNotesMaxChars + 1),
             }),
           ),
           packagePath: msix.path,

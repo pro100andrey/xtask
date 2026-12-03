@@ -46,8 +46,15 @@ void main() {
         passphrase: const InlineSecret('vault-passphrase'),
       );
 
+      const sharedDefines = <String, String>{'ENV': 'prod', 'FLAVOR': 'main'};
+      const sharedDefineFiles = <String>['config/prod.json'];
+
       final verbs = <String, Verb>{
-        'apple-ipa': appleBuildIpa(appleApp),
+        'apple-ipa': appleBuildIpa(
+          appleApp,
+          dartDefines: sharedDefines,
+          dartDefineFromFile: sharedDefineFiles,
+        ),
         'apple-pkg': appleBuildMacosPkg(
           appleApp,
           outputPkgPath: 'build/demo.pkg',
@@ -61,8 +68,16 @@ void main() {
           appleApp,
           artifactPath: 'build/demo.ipa',
         ),
-        'android-aab': androidBuildBundle(androidApp),
-        'android-apk': androidBuildApk(androidApp),
+        'android-aab': androidBuildBundle(
+          androidApp,
+          dartDefines: sharedDefines,
+          dartDefineFromFile: sharedDefineFiles,
+        ),
+        'android-apk': androidBuildApk(
+          androidApp,
+          dartDefines: sharedDefines,
+          dartDefineFromFile: sharedDefineFiles,
+        ),
         'play-upload': googlePlayUpload(
           target: playTarget,
           bundlePath: 'build/demo.aab',
@@ -70,6 +85,8 @@ void main() {
         'windows-msix': windowsBuildMsix(
           config: msixConfig,
           outputPath: 'build/demo.msix',
+          dartDefines: sharedDefines,
+          dartDefineFromFile: sharedDefineFiles,
         ),
         'windows-installer': windowsBuildInstaller(
           installer: const InnoSetupConfig(
@@ -139,10 +156,78 @@ version: 2.3.4+56
         ),
         isEmpty,
       );
-      expect(appStoreMaxReleaseNotesLength, appStoreReleaseNotesMaxChars);
+      expect(googlePlayReleaseNotesMaxChars, 500);
+      expect(appStoreReleaseNotesMaxChars, 4000);
+      expect(microsoftStoreReleaseNotesMaxChars, 1500);
+      expect(maxRetryAfterSeconds, 365 * 86400);
+      expect(defaultMaxEntryUncompressedBytes, 256 * 1024 * 1024);
+      expect(defaultMaxTotalUncompressedBytes, 1024 * 1024 * 1024);
+
+      // Parse XML plist & provisioning profile via barrel exports.
+      const profileXml = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>UUID</key><string>11111111-2222-3333-4444-555555555555</string>
+  <key>Name</key><string>Demo AppStore</string>
+  <key>TeamIdentifier</key><array><string>TEAM123456</string></array>
+  <key>ExpirationDate</key><date>2099-01-01T00:00:00Z</date>
+  <key>Entitlements</key>
+  <dict>
+    <key>application-identifier</key>
+    <string>TEAM123456.com.example.demo</string>
+  </dict>
+</dict>
+</plist>
+''';
+      final parsedPlist =
+          parsePlistBytes(Uint8List.fromList(utf8.encode(profileXml)))!
+              as Map<String, Object?>;
+      expect(parsedPlist['Name'], 'Demo AppStore');
       expect(
-        microsoftStoreMaxReleaseNotesLength,
-        microsoftStoreReleaseNotesMaxChars,
+        (parsePlistXml(profileXml)! as Map<String, Object?>)['UUID'],
+        '11111111-2222-3333-4444-555555555555',
+      );
+      final profileInfo = parseProvisioningProfilePlist(profileXml);
+      expect(profileInfo.uuid, '11111111-2222-3333-4444-555555555555');
+      expect(profileInfo.matchesBundleId('com.example.demo'), isTrue);
+
+      // Binary bplist00 minimal single-boolean fixture via barrel export.
+      final bplistTrailer = Uint8List(32)
+        ..[6] = 1
+        ..[7] = 1;
+      ByteData.sublistView(bplistTrailer)
+        ..setUint64(8, 1)
+        ..setUint64(16, 0)
+        ..setUint64(24, 9);
+      final minimalBplist = Uint8List.fromList([
+        ...ascii.encode('bplist00'),
+        0x09, // true at offset 8
+        0x08, // offset table entry 0 -> 8
+        ...bplistTrailer,
+      ]);
+      expect(parseBinaryPlist(minimalBplist), isTrue);
+      expect(parsePlistBytes(minimalBplist), isTrue);
+
+      // FastlaneMatchV2Cipher & const FastlaneMatchCipher.legacyV1() round-trip
+      // via barrel exports.
+      final v2Cipher = FastlaneMatchV2Cipher(iterations: 200);
+      final v2Sealed = v2Cipher.encrypt(
+        Uint8List.fromList(utf8.encode('match-v2-cert')),
+        'match-pass',
+      );
+      expect(
+        utf8.decode(v2Cipher.decrypt(v2Sealed, 'match-pass')),
+        'match-v2-cert',
+      );
+      const v1Cipher = FastlaneMatchCipher.legacyV1();
+      final v1Sealed = v1Cipher.encrypt(
+        Uint8List.fromList(utf8.encode('match-v1-cert')),
+        'match-pass',
+      );
+      expect(
+        utf8.decode(v1Cipher.decrypt(v1Sealed, 'match-pass')),
+        'match-v1-cert',
       );
 
       // Build a minimal MSIX ZIP via ZipWriter and verify via
@@ -201,6 +286,29 @@ version: 2.3.4+56
       );
       expect(audit.hasIssues, isFalse);
       expect(audit.valid, hasLength(1));
+      expect(audit.invalid, isEmpty);
+
+      // Verify CertHealthStatus.invalid reporting via CertAuditReport.
+      final invalidReport = CertAuditReport([
+        ...audit.findings,
+        CertAuditFinding(
+          path: 'asc://profiles/PROF_INVALID',
+          metadata: CertMetadata(
+            id: 'PROF_INVALID',
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleProfile,
+            identifier: 'com.example.demo',
+            displayName: 'Invalid Profile',
+            expiresAt: DateTime.utc(2099),
+          ),
+          status: CertHealthStatus.invalid,
+          remaining: const Duration(days: 300),
+        ),
+      ]);
+      expect(invalidReport.hasIssues, isTrue);
+      expect(invalidReport.valid, hasLength(1));
+      expect(invalidReport.invalid, hasLength(1));
+      expect(invalidReport.formatTable(), contains('INVALID'));
     });
   });
 }
