@@ -1,127 +1,165 @@
-# Apple: iOS, macOS, Notarization, and App Store Connect
+# Apple: iOS, macOS, notarization and App Store Connect
 
-`xtask_ship` handles iOS and macOS signing, building, notarization, and App
-Store Connect / TestFlight releases using Apple's native command-line tools on
-macOS plus a pure-Dart ES256 App Store Connect REST API v1 client.
+The Apple verbs run Apple's own tools — `xcodebuild`, `codesign`,
+`productbuild`, `notarytool`, `altool` — and talk to the App Store Connect API
+directly. Everything that builds, signs or uploads needs a Mac with Xcode; on
+any other machine the verb refuses with `2` before it starts.
 
-## Configuration & Authentication
+## Before the first run
 
-- `AppleApp` describes an iOS (`ApplePlatform.ios`) or macOS
-  (`ApplePlatform.macos`) target: `bundleId`, `teamId`, `exportMethod` (Xcode
-  15.4+ values: `appStoreConnect` -> `app-store-connect`, `adHoc` -> `ad-hoc`,
-  `development`, `enterprise`, `developerId` -> `developer-id`,
-  `macApplication` -> `mac-application`), `ascApiKey`, `signing`, `projectDir`,
-  `appleId`, `flavor`, `scheme`, and `workspace`.
-- `AscApiKey.env()` reads `ASC_KEY_ID`, `ASC_ISSUER_ID`, and base64-encoded
-  `ASC_KEY_P8_BASE64`. `AscApiClient` mints ES256 JWTs with deterministic RFC
-  6979 nonces (`alg: ES256`, `exp = iat + 1080`, `aud: appstoreconnect-v1`),
-  caches tokens until `< 60s` remain, enforces same-origin requests, supports
-  paginated `getPaginated` queries, and parses Apple `errors` arrays into
-  concise `ShipHttpException` messages without leaking credentials.
-- `AppleSigningConfig` installs `certificateP12` (plus optional
-  `installerCertificateP12` / `installerCertificatePassword` for a separate
-  `Mac Installer Distribution` certificate when signing Mac App Store `.pkg`
-  installers, and optional `wwdrCertificates`) into an ephemeral macOS keychain
-  with `-T` access for `codesign`, `security`, `productsign`, `productbuild`,
-  and `pkgbuild`. Provisioning profiles are decoded via `security cms -D` and
-  parsed directly in pure Dart (handling `<date>` and `<data>` elements that
-  `plutil -convert json` rejects). Keychain search-list restoration and
-  ephemeral keychain deletion run unconditionally in `finally`, including on
-  `Ctrl-C` / `SIGTERM` interruption.
-- `AppVersion` supplies `iosShortVersion` (`Major.Minor.Patch`, stripping
-  pre-release tags for `CFBundleShortVersionString`) and `iosBundleVersion`
-  (`CFBundleVersion >= 1`).
+### An App Store Connect API key
 
-## iOS IPA Builds (`appleBuildIpa`)
+Uploading, TestFlight, App Store releases, notarization with a key, and the
+certificate verbs all sign in with one API key.
 
-`appleBuildIpa` (`buildIosIpa`) runs inside `withAppleSigning` when
-`app.signing` is configured, writes an XML-escaped `ExportOptions.plist`
-(`buildExportOptionsPlist`, always emitting `destination: export`, omitting
-manual-only keys when `signingStyle` is `automatic`, and failing pre-flight
-with `ExitCode.invalidFile` if `signingStyle` is `manual` without provisioning
-profiles) into scratch, and runs either:
+1. In App Store Connect, open **Users and Access → Integrations → App Store
+   Connect API**, and generate a team key. **App Manager** is enough for
+   uploads, TestFlight and releases; give it **Admin** if `certsSync` is to
+   create certificates and profiles.
+2. Download the `.p8`. Apple lets you download it once.
+3. Note the **Key ID** from the key's row and the **Issuer ID** above the
+   list.
+4. Store the three as CI secrets. `AscApiKey.env()` reads them from
+   `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8_BASE64`, the last being the
+   `.p8` base64-encoded (`base64 -i AuthKey_XXXX.p8` on macOS, `base64 -w0` on
+   Linux).
 
-- `flutter build ipa --release --export-options-plist=<path>` (default),
-  forwarding `--build-name`, `--build-number`, `--flavor`, `--obfuscate`,
-  `--split-debug-info`, `--dart-define`, and `--dart-define-from-file`; or
-- `xcodebuild archive` followed by `xcodebuild -exportArchive` when
-  `useXcodebuild: true` (passing `-allowProvisioningUpdates` and API-key
-  authentication flags when `signingStyle` is `automatic`).
+### The signing certificate and profile
 
-## macOS Builds & Inside-Out Code Signing
+`AppleSigningConfig` takes the distribution certificate as a `.p12` with its
+password, and the provisioning profiles. Export the certificate from Keychain
+Access (**My Certificates**, right-click, **Export**), download the profile
+from the developer portal, and store both base64-encoded. Or let `certsSync`
+keep them, see [signing-and-certs.md](signing-and-certs.md).
 
-- **Inside-out signing (`codesignInsideOut`):** Walks a `.app` bundle with
-  `followLinks: false`, detects Mach-O and Universal binaries by inspecting
-  their 4-byte magic header (ignoring shell scripts, `.pak`, `.DS_Store`, and
-  resource files), resolves each bundle's main executable from `Info.plist`
-  (`CFBundleExecutable`), signs non-symlink framework `Versions/<ver>`
-  subdirectories before their `.framework` wrapper, skips resource-only
-  `*.bundle` directories, and signs nested binaries and sub-bundles
-  **deepest-first** (never `--deep`). Nested `.appex`, `.xpc`, and `.app`
-  bundles preserve their existing entitlements via
-  `--preserve-metadata=entitlements` unless an explicit override is supplied in
-  `nestedEntitlements`. Finally signs the outer `.app` bundle with
-  `--force --timestamp` and `--options runtime` when hardened runtime is
-  enabled.
-- **Mac App Store `.pkg` (`appleBuildMacosPkg` / `buildMacosMasPkg`):** Builds
-  the macOS release app (locating `build/macos/Build/Products/Release-<flavor>`
-  when a flavor is configured), signs it inside-out, and packages it with
-  `productbuild --component <app> /Applications --sign <installerIdentity>`.
-- **Direct distribution `.dmg` / `.zip` (`appleBuildMacosDmg` /
-  `buildMacosDmg`):** Signs the `.app` inside-out, creates either a signed
-  `.dmg` (validating pre-flight that `outputPath` ends with `.dmg`) via
-  `hdiutil create` (optionally with an `/Applications` symlink) or a `.zip` via
-  `ditto -c -k --keepParent` (`MacosArchiveFormat.dmg` /
-  `MacosArchiveFormat.zip`).
+```dart
+const iosApp = AppleApp(
+  bundleId: 'com.example.myapp',
+  teamId: 'ABCDE12345',
+  platform: ApplePlatform.ios,
+  ascApiKey: AscApiKey.env(),
+  signing: AppleSigningConfig(
+    certificateP12: EnvSecret(
+      'APPLE_DIST_P12_BASE64',
+      encoding: SecretEncoding.base64,
+    ),
+    certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
+    provisioningProfiles: [
+      EnvSecret(
+        'APPLE_PROVISIONING_PROFILE_BASE64',
+        encoding: SecretEncoding.base64,
+      ),
+    ],
+  ),
+);
+```
 
-## Notarization & Artifact Verification
+`AppleApp.exportMethod` is the distribution the build is for:
+`appStoreConnect` (the default), `adHoc`, `development`, `enterprise`, or, on
+macOS, `developerId` and `macApplication`.
 
-- `appleNotarize` (`notarizeMacos`) submits the artifact via
-  `xcrun notarytool submit <artifact> --wait --output-format json` using either
-  a `0600` scratch `.p8` key (`NotarizationOptions.ascApiKey`) or a named
-  keychain profile (`NotarizationOptions.keychainProfile`).
-  - When notarizing a `.zip` archive with `staple: true` or `assess: true`,
-    pass `stapleTargetPath` pointing to the `.app` bundle (or set
-    `staple: false, assess: false`); attempting to staple or assess a `.zip`
-    directly fails pre-flight with `ExitCode.invalidFile`.
-  - On `Invalid`, logs `statusSummary` and fetches `xcrun notarytool log <id>`
-    so Apple's rejection reasons appear directly in the task log.
-  - On `Accepted`, runs `xcrun stapler staple` (with bounded retries on exit
-    code `65` while CloudKit tickets propagate) + `xcrun stapler validate`
-    (when `staple: true`) and optional `spctl --assess` (when `assess: true`).
-    If notarization succeeded and any subsequent stapling or assessment step
-    fails or throws, returns `ExitCode.continuationFailed` (`4`).
-- `verifyAppleArtifact` inspects `.ipa` archives using pure-Dart `ZipReader`,
-  verifying `Payload/*.app/Info.plist` (both UTF-8 XML and binary `bplist00`
-  via pure-Dart plist parsing) and `embedded.mobileprovision`, strictly
-  enforcing `expectedBundleId` and `expectedVersion` when requested, and
-  running `codesign --verify --deep --strict --verbose=2` on `.app` bundles
-  (including `.app` bundles extracted via `ditto -x -k` from `.ipa` and `.zip`
-  archives) when `checkCodesign: true`.
+## iOS
 
-## App Store Connect & TestFlight Uploads (`appStoreUpload`)
+`appleBuildIpa` builds a signed `.ipa` inside a signing session (see
+[signing-and-certs.md](signing-and-certs.md#signing-sessions)): it writes the
+`ExportOptions.plist` from the config and runs `flutter build ipa`.
 
-`appStoreUpload` (`uploadToAppStore`) works for both iOS `.ipa` and macOS
-`.pkg` artifacts:
+The version comes from `pubspec.yaml`, or from `version:`; the build number
+from there too, or from `buildNumber:` — `EnvBuildNumber('GITHUB_RUN_NUMBER')`
+gives every CI run a new one, which App Store Connect requires. Flavors, dart
+defines, obfuscation and split debug info are passed through to `flutter`.
 
-1. **Pre-flight checks (`ExitCode.invalidFile` on failure):** Validates the
-   artifact and (unless `validateOnly: true`) any
-   `TestFlightOptions.releaseNotes` / `AppStoreReleaseOptions.releaseNotes`
-   against the 4,000-character App Store limit before uploading.
-2. **Upload / Validate:** Materializes `AuthKey_<keyId>.p8` with mode `0600` in
-   scratch and runs `xcrun altool --upload-package` (or `--upload-app`), or
-   `xcrun altool --validate-app` when `validateOnly: true`.
-3. **Post-upload (`ExitCode.continuationFailed` on failure):** Uses
-   `AppStoreConnectReleaseClient` to poll platform-filtered build processing
-   (`PROCESSING` -> `VALID`) via `pollUntil`, configure TestFlight
-   (`usesNonExemptEncryption`, paginated `betaBuildLocalizations` and
-   `betaGroups`, idempotent external Beta App Review), or prepare an App Store
-   release (reusing or `PATCH`ing an existing editable `appStoreVersions`
-   record, build attachment, `INACTIVE` phased release when enabled and not yet
-   present, paginated `whatsNew` updates, and idempotent `reviewSubmissions`
-   when `submitForReview: true` — `false` by default).
+With `useXcodebuild: true` it runs `xcodebuild archive` and `-exportArchive`
+instead, for a project whose signing `flutter build ipa` does not handle.
+`signingStyle: 'automatic'` lets Xcode manage the profiles, using the API key.
+With manual signing the archive step signs as the Xcode project is configured
+— the config only shapes the export — so the Runner target has to be set up
+for manual signing in Xcode first.
 
-## Example `xtask.yaml`
+## macOS
+
+`appleBuildMacosPkg` builds a `.pkg` for the Mac App Store;
+`appleBuildMacosDmg` a `.dmg` or `.zip` for distributing yourself, which
+then needs notarizing. Both build the app with `flutter build macos` (or
+take an `appBundlePath` and `skipBuild: true`), then sign it.
+
+The app is signed from the inside out, never with `codesign --deep`: every
+Mach-O binary, framework version, XPC service, app extension and helper app
+is signed first, deepest first, then the bundle around them. Nested bundles
+keep the entitlements they were built with unless `nestedEntitlements` names
+a replacement; the app keeps its own unless `entitlementsPath` is given.
+Hardened runtime is on unless `hardenedRuntime: false`, which notarization
+will not accept.
+
+The Mac App Store `.pkg` is signed with an installer certificate
+(**Mac Installer Distribution**), given as `installerCertificateP12` and
+`installerCertificatePassword` beside the application certificate.
+
+## Notarization
+
+`appleNotarize` sends an artifact to Apple's notary service with `notarytool`,
+waits for the verdict, staples the ticket to it and checks the staple. It
+signs in with the API key, or with a `keychainProfile` already stored on the
+machine.
+
+A `.dmg` or `.pkg` is notarized and stapled as it is. A `.zip` cannot be
+stapled; notarize the `.zip`, and give the `.app` it came from as
+`stapleTargetPath`. A bare `.app` cannot be sent at all — zip it first.
+
+When Apple rejects the artifact, Apple's log of the reasons is printed. When
+Apple accepts it and stapling then fails, the verb answers `4`: the artifact
+is notarized, and only the staple needs another try. Apple's ticket takes a
+moment to reach the stapler, so a "ticket not found" is retried a few times
+before it counts as a failure.
+
+## App Store Connect
+
+`appStoreUpload` uploads an `.ipa` or `.pkg` with `altool`, then waits for App
+Store Connect to finish processing the build, and does what was asked with it:
+
+- **`testFlight:`** sets the export compliance answer
+  (`usesNonExemptEncryption`), the "What to Test" notes, adds the build to the
+  `betaGroups` (by name or ID; one that does not exist refuses), and with `distributeExternal: true` submits it for Beta
+  App Review.
+- **`appStoreRelease:`** prepares the release: the App Store version with this
+  version string (an existing one, or a draft still in "Prepare for
+  Submission", or a new one), the build attached, the "What's New" notes, a
+  phased release if asked, and with `submitForReview: true` the submission
+  for review. A version that was rejected or is in review is not renamed; a
+  review submission already running for another version refuses with `1`.
+- **`validateOnly: true`** asks `altool` to validate the artifact and uploads
+  nothing.
+
+Before the upload, release notes are checked against the App Store's
+4,000-character limit, and the version and the artifact's type against the
+platform; either refuses with `2`.
+
+Once the upload has happened, it cannot be repeated: App Store Connect
+refuses a build number it has seen. Every failure after it answers `4`, and
+the message says what is left to do.
+
+## Example
+
+```dart
+'build-dmg': appleBuildMacosDmg(
+  macApp,
+  outputPath: 'build/MyApp.dmg',
+  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
+),
+'notarize-dmg': appleNotarize(
+  'build/MyApp.dmg',
+  const NotarizationOptions(ascApiKey: AscApiKey.env()),
+),
+'ship-ios': appStoreUpload(
+  iosApp,
+  artifactPath: 'build/ios/ipa/myapp.ipa',
+  testFlight: const TestFlightOptions(
+    betaGroups: ['Internal Testers'],
+    releaseNotes: ChangelogReleaseNotes(),
+    usesNonExemptEncryption: false,
+  ),
+),
+```
 
 ```yaml
 version: 1
@@ -133,25 +171,25 @@ secret-env:
   - APPLE_PROVISIONING_PROFILE_BASE64
 
 tasks:
-  build-macos-dmg:
-    desc: build and inside-out sign macOS DMG
+  build-dmg:
+    desc: build and sign the macOS app as a DMG
     platforms: [macos]
-    do: build-macos-dmg
+    do: build-dmg
 
-  notarize-macos:
-    desc: notarize and staple macOS DMG
+  notarize-dmg:
+    desc: notarize and staple the DMG
     platforms: [macos]
-    needs: [build-macos-dmg]
-    do: notarize-macos
+    needs: [build-dmg]
+    do: notarize-dmg
 
-  build-ios:
-    desc: build signed iOS IPA
+  build-ipa:
+    desc: build a signed release iOS IPA
     platforms: [macos]
-    do: build-ios
+    do: build-ipa
 
-  upload-testflight:
-    desc: upload IPA to App Store Connect and distribute to TestFlight
+  ship-ios:
+    desc: upload the IPA and hand it to TestFlight testers
     platforms: [macos]
-    needs: [build-ios]
-    do: upload-testflight
+    needs: [build-ipa]
+    do: ship-ios
 ```

@@ -1,105 +1,161 @@
-# Windows: Authenticode, MSIX/Installers, Microsoft Store, and Direct Releases
+# Windows, the Microsoft Store and GitHub releases
 
-`xtask_ship` supports Authenticode code signing, MSIX and Inno Setup/WiX
-installer packaging, Microsoft Store Partner Center submissions (REST API and
-`msstore` CLI), and cross-platform direct GitHub Releases with SHA-256
-checksums.
+The Windows build verbs sign with Authenticode and package an `.msix` or an
+installer; they need Windows and the Windows SDK, and refuse with `2`
+anywhere else. Submitting to the Microsoft Store through its API and
+publishing a GitHub release work from any machine.
 
-## Code Signing (`withWindowsSigning`)
+## Signing
 
-`withWindowsSigning` locates `signtool.exe` (via `PATH` or Windows Kits root
-scanning via `locateWindowsSdkTool`, falling back from `x64` to `arm64` and
-`x86` when needed) and supports four `WindowsSigner` strategies:
+Every signing verb takes a `WindowsSigner`:
 
-| Strategy | How it signs |
+| Signer | Signs with |
 | --- | --- |
-| `PfxSigner` | Default `ephemeralCertStore: true` imports `.pfx` into `CurrentUser\My` via PowerShell (`powershell.exe` or `pwsh.exe`) with the password passed strictly through the child environment (never CLI arguments), signs by SHA-1 thumbprint (`/s My`), and removes the certificate from `CurrentUser\My` in `finally` (including on interruption) only if newly imported — pre-existing certificates are preserved. |
-| `AzureTrustedSigner` | Writes `metadata.json` (`Endpoint`, `CodeSigningAccountName`, `CertificateProfileName`) into scratch and invokes `signtool sign /dlib <Azure.CodeSigning.Dlib.dll> /dmdf <metadata.json>` with Microsoft's RFC 3161 timestamp server (`http://timestamp.acs.microsoft.com`). |
-| `StoreThumbprintSigner` | Signs with a certificate already installed in a Windows certificate store by 40-char SHA-1 thumbprint (`/sha1`). |
-| `CustomSignCommand` | Invokes a caller-supplied argument vector builder (for hardware HSM / cloud KMS signers). |
+| `PfxSigner` | A `.pfx` and its password. For the run the certificate is imported into the current user's certificate store and used by thumbprint, so the password reaches PowerShell through its environment and never `signtool`'s command line. A certificate that was already in the store is left there afterwards; one the run imported is removed, after Ctrl-C too. |
+| `AzureTrustedSigner` | Azure Trusted Signing, through Microsoft's signing dlib (`dlibPath`). The dlib signs in to Azure the way the Azure SDK does: environment variables such as `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or a managed identity. |
+| `StoreThumbprintSigner` | A certificate already installed on the machine, by its SHA-1 thumbprint. |
+| `CustomSignCommand` | A command you build yourself, for a hardware token or a cloud key the others do not cover. |
 
-Every `signtool.exe` invocation timestamps signatures with RFC 3161 (`/tr` +
-`/td SHA256`). Use `verifyWindowsSignature` (`signtool verify /pa /v`) to
-confirm signatures after signing.
+```dart
+const signer = PfxSigner(
+  pfx: EnvSecret('WINDOWS_PFX_BASE64', encoding: SecretEncoding.base64),
+  password: EnvSecret('WINDOWS_PFX_PASSWORD'),
+);
+```
 
-## MSIX & Installer Packaging
+`signtool` is found on `PATH` or in the Windows SDK. Every signature is
+timestamped, so it stays valid after the certificate expires; a timestamp
+server that fails is retried twice before the signing fails.
 
-- **4-part MSIX version rules:** `AppVersion.msixStoreVersion` validates each
-  component is in `0..65535` and forces the 4th component to `0`
-  (`Major.Minor.Patch.0`), which Microsoft Store Partner Center reserves.
-  `AppVersion.msixSideloadVersion` produces `Major.Minor.Patch.Build` when
-  `0 <= buildNumber <= 65535`.
-- **`windowsBuildMsix` (`buildWindowsMsix`):** Runs `flutter build windows
-  --release` when needed (forwarding `dartDefines` as `Map<String, String>` and
-  `dartDefineFromFile` as `List<String>`), generates an XML-1.0-validated
-  `AppxManifest.xml` (`generateAppxManifestXml`) with XSD-ordered
-  `<Capabilities>`, packages via `MakeAppx.exe` (`MsixPackagingTool.makeAppx`)
-  or `dart run msix:create --build-windows false --version ...`
-  (`MsixPackagingTool.dartMsix`), signs sideload builds when
-  `forMicrosoftStore: false` (Store builds are re-signed by Microsoft on
-  ingestion), and validates the archive via `verifyWindowsArtifact` (pure-Dart
-  `ZipReader` reading `AppxManifest.xml`).
-- **`windowsBuildInstaller` (`buildWindowsInstaller`):** Signs application
-  binaries first (`binariesToSign`), compiles either an Inno Setup script
-  (`InnoSetupConfig` -> `ISCC.exe`) or WiX v4+ sources (`WixInstallerConfig`
-  -> `wix build` for `x86`, `x64`, or `arm64`), then Authenticode-signs and
-  verifies the resulting `.exe` or `.msi` installer.
+## MSIX
 
-## Microsoft Store Submissions
+`windowsBuildMsix` runs `flutter build windows --release`, writes the
+`AppxManifest.xml` from an `MsixConfig`, packages the build with `MakeAppx`
+(or with the `msix` package, `packagingTool: MsixPackagingTool.dartMsix`),
+and checks the result.
 
-### Partner Center REST API (`microsoftStoreUpload`)
+```dart
+const msixConfig = MsixConfig(
+  identityName: 'Example.MyApp',
+  publisher: 'CN=00000000-0000-0000-0000-000000000000',
+  displayName: 'My App',
+  publisherDisplayName: 'Example',
+  executable: 'myapp.exe',
+  logoPath: r'Assets\StoreLogo.png',
+);
+```
 
-`microsoftStoreUpload` (`uploadToMicrosoftStore`) authenticates with Azure AD
-(`MicrosoftStoreAuth.env()`: `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`,
-`MS_STORE_CLIENT_SECRET`) and drives the Partner Center Submission API v1.0 via
-`MicrosoftStoreClient` (works from any OS):
+For the Store, `identityName`, `publisher` and `publisherDisplayName` are the
+values Partner Center shows under **Product identity**. A Flutter project has
+no Store logo: add one at `logoPath` (`Assets\StoreLogo.png` when not given),
+relative to the project, and it is copied into the package. A manifest that
+names a file the package would not contain refuses with `2` before `MakeAppx`
+runs.
 
-1. Pre-flight validates package extension (`.msix`, `.msixbundle`, `.appx`,
-   `.appxbundle`, or `.msixupload`) and localized release notes (<= 1,500
-   characters per locale).
-2. Refuses an existing pending submission unless `deletePendingSubmission: true`.
-3. Creates a submission, streams `.msix`/`.appx` inputs into a `.msixupload`
-   ZIP via `ZipWriter.writeSingleStoredFile` without buffering the whole package
-   in RAM, updates existing listing release notes and publish settings
-   (`MicrosoftStorePublishMode.immediate`, `manual`, or `specificDate`, plus
-   optional `gradualRolloutPercentage` nested under `packageDeliveryOptions`),
-   normalizes Partner Center SAS query `+` characters to `%2B`, and streams the
-   `.msixupload` to the Azure Blob SAS URL (single-shot `Put Blob` up to 32 MiB
-   `chunkThresholdBytes`, or automatic chunked 4 MiB `Put Block` + `Put Block
-   List` uploads for larger packages, with query tokens redacted from logs and
-   errors).
-4. Commits the submission and optionally polls certification status via
-   `pollUntil` until `Published` (or `PendingPublication` for `manual` and
-   `specificDate` publish modes). If commit succeeded and polling fails or
-   times out, returns `ExitCode.continuationFailed` (`4`).
+The Store requires the fourth part of the version to be `0`, so a Store
+package of `2.3.4+56` is `2.3.4.0`, and a new build number alone is not a new
+Store version. A package for sideloading (`forMicrosoftStore: false`) keeps
+the build number, `2.3.4.56`, and is signed with `signer:`; a Store package
+need not be signed, the Store signs it.
 
-### `msstore` CLI (`microsoftStoreCliUpload`)
+## Installers
 
-`microsoftStoreCliUpload` (`msstoreCliUpload`) wraps Microsoft's official
-`msstore publish` CLI for teams already configured with `msstore reconfigure`:
+`windowsBuildInstaller` signs the executables you list in `binariesToSign`,
+compiles the installer — an Inno Setup script (`InnoSetupConfig`, with
+`ISCC.exe`) or WiX sources (`WixInstallerConfig`, with `wix build`) — then
+signs the installer and checks its signature.
 
-- Local `.msix`, `.msixbundle`, `.msixupload`, `.appx`, and `.appxbundle`
-  packages are passed via `-i <path>`.
-- HTTPS download URLs (for developer-hosted Win32/PWA listings), `.exe`/`.msi`
-  installers, and project directories are passed positionally.
-- `packageRolloutPercentage` accepts an integer (`1..100`) passed as `-prp`.
-- Non-zero `msstore` exit codes normalize to `ExitCode.taskFailed` (`1`), while
-  a missing `msstore` binary returns `ExitCode.missingTool` (`3`).
+## Microsoft Store
 
-## Direct GitHub Releases
+### Before the first run
 
-`directReleaseUpload` (`shipDirectRelease`) publishes release artifacts from
-any platform (macOS `.dmg`, Windows `.exe`/`.msi`/`.msix`, Linux `.AppImage` /
-`.tar.gz`, Android `.apk`) to GitHub Releases via `gh`:
+The Store's submission API signs in as an application in your Microsoft Entra
+ID (formerly Azure AD) tenant.
 
-- Computes streaming SHA-256 digests (`generateSha256Sums`) and attaches
-  `SHA256SUMS.txt` alongside the declared assets.
-- Passes release notes over `stdin` (`--notes-file -`) so Unicode and shell
-  metacharacters are preserved on Windows and POSIX alike.
-- Updates an existing release with `gh release upload` (with `--clobber` by
-  default) or creates a new one with `gh release create`.
+1. In Partner Center, **Account settings → User management → Microsoft Entra
+   applications**, add an application (Partner Center can create one), and
+   give it the **Manager** role.
+2. On the application's page, add a key. Note the key, the client ID and the
+   tenant ID.
+3. Store them as the CI secrets `MS_STORE_CLIENT_SECRET`,
+   `MS_STORE_CLIENT_ID` and `MS_STORE_TENANT_ID`, which
+   `MicrosoftStoreAuth.env()` reads.
+4. The API cannot make an app's first submission. Submit the first version in
+   Partner Center by hand; after that the verb can submit the next ones.
 
-## Example `xtask.yaml`
+`MicrosoftStoreTarget.applicationId` is the app's Store ID, the one that
+starts with `9`, from **Product identity**.
+
+### `microsoftStoreUpload`
+
+Submits an `.msix` (or `.msixbundle`, `.appx`, `.appxbundle`,
+`.msixupload`) through the submission API:
+
+1. Refuses with `2` when a submission is already pending, which is often
+   one somebody is editing in Partner Center. `deletePendingSubmission: true`
+   deletes it instead.
+2. Creates a submission from the last published one, and refuses with `2`
+   when the package's version is not higher than a version already in it.
+3. Uploads the package, replacing the previous submission's packages
+   (`deleteOldPackages: false` keeps them, for a listing with one package per
+   architecture), sets the release notes in the listing's languages, and the
+   publish mode — `immediate`, `manual`, or `specificDate` with
+   `targetPublishDate` — and a `gradualRolloutPercentage` if given.
+4. Commits the submission.
+
+If anything fails before the commit, the verb deletes the submission it
+created, and the run answers `1`; running it again is safe. Once the Store
+has accepted the commit, the submission is with Microsoft: with
+`waitForCertification: true` the verb waits for it to be certified, and a
+failure from then on answers `4`. A commit the Store refuses outright answers
+`1`.
+
+### `microsoftStoreCliUpload`
+
+Runs Microsoft's own `msstore publish` CLI, for a project already set up with
+`msstore reconfigure`. It takes the package or project as `inputPath`, an
+optional flight and rollout percentage, and answers `1` when `msstore` fails.
+
+## GitHub releases
+
+`directReleaseUpload` publishes assets to a GitHub release with the `gh`
+CLI, from any machine, and is not limited to Windows: a `.dmg`, an
+`.AppImage` or an `.apk` go the same way.
+
+```dart
+'release-github': directReleaseUpload(
+  const DirectReleaseConfig(
+    tag: 'v2.3.4',
+    assets: ['dist/MyApp-setup.exe', 'dist/MyApp.dmg'],
+    releaseNotes: ChangelogReleaseNotes(),
+  ),
+),
+```
+
+It writes a `SHA256SUMS.txt` of the assets and attaches it too. When the
+release exists, the assets are added to it, replacing ones of the same name
+(with `clobber: false`, `gh` fails instead); when it does not, it is created, at
+`target` if the tag does not exist yet. On CI, `gh` needs a token with write
+access to the repository in `GH_TOKEN`.
+
+If the release was created and uploading an asset failed, the run answers
+`4`: the release exists, and running again uploads the rest to it.
+
+## Example
+
+```dart
+'build-msix': windowsBuildMsix(
+  config: msixConfig,
+  outputPath: 'build/MyApp.msix',
+),
+'ship-windows': microsoftStoreUpload(
+  target: const MicrosoftStoreTarget(
+    applicationId: '9NBLGGH4R315',
+    releaseNotes: ChangelogReleaseNotes(),
+  ),
+  packagePath: 'build/MyApp.msix',
+),
+```
 
 ```yaml
 version: 1
@@ -107,28 +163,20 @@ version: 1
 secret-env:
   - WINDOWS_PFX_BASE64
   - WINDOWS_PFX_PASSWORD
-  - MS_STORE_TENANT_ID
-  - MS_STORE_CLIENT_ID
   - MS_STORE_CLIENT_SECRET
 
 tasks:
   build-msix:
-    desc: build a Windows MSIX package for Microsoft Store
+    desc: build the MSIX package for the Microsoft Store
     platforms: [windows]
     do: build-msix
 
-  upload-ms-store:
-    desc: submit MSIX package to Microsoft Store Partner Center
+  ship-windows:
+    desc: submit the MSIX to the Microsoft Store
     needs: [build-msix]
-    do: upload-ms-store
-
-  build-installer:
-    desc: compile and sign Windows Inno Setup installer
-    platforms: [windows]
-    do: build-installer
+    do: ship-windows
 
   release-github:
-    desc: publish signed release artifacts and SHA256SUMS.txt to GitHub
-    needs: [build-installer]
+    desc: publish the installers and SHA256SUMS.txt to a GitHub release
     do: release-github
 ```

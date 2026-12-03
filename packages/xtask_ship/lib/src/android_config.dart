@@ -233,7 +233,7 @@ final class ServiceAccountPlayAuth extends GooglePlayAuth {
 }
 
 /// Short-lived OAuth 2.0 bearer access token authentication, ideal for GitHub
-/// Actions OIDC Workload Identity Federation with zero static JSON keys.
+/// Actions OIDC Workload Identity Federation, with no JSON key stored.
 final class OAuthTokenPlayAuth extends GooglePlayAuth {
   /// Creates an [OAuthTokenPlayAuth] from [accessToken].
   const OAuthTokenPlayAuth(SecretSource accessToken)

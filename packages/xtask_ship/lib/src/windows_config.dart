@@ -34,7 +34,7 @@ sealed class WindowsSigner {
 ///
 /// When [ephemeralCertStore] is `true` (the default), the certificate is
 /// imported into `CurrentUser\My` via PowerShell with the password passed
-/// strictly through the child process environment (never CLI arguments),
+/// only through the child process environment (never CLI arguments),
 /// signed by SHA-1 thumbprint, and deleted from `CurrentUser\My` in a
 /// `finally` block (only when newly imported; pre-existing certificates are
 /// preserved).

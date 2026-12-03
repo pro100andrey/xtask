@@ -437,7 +437,7 @@ Verb appleBuildIpa(
       now: now,
     );
 
-/// Signs a macOS `.app` bundle strictly inside-out (deepest nested Mach-O
+/// Signs a macOS `.app` bundle inside-out (deepest nested Mach-O
 /// binaries, framework versions, and sub-bundles first, outer `.app` bundle
 /// last) without ever passing `--deep`.
 ///
@@ -1394,7 +1394,7 @@ Verb appleNotarize(
 /// both `Payload/*.app/Info.plist` and `Payload/*.app/embedded.mobileprovision`
 /// to exist, parses `Info.plist` (both UTF-8 XML and binary `bplist00`) via
 /// [parsePlistBytes], and enforces [expectedBundleId] and [expectedVersion]
-/// strictly when supplied.
+/// when supplied.
 ///
 /// When [checkCodesign] is `true`, additionally verifies code signatures on
 /// macOS using `codesign --verify --deep --strict --verbose=2` for `.app`

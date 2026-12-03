@@ -933,7 +933,7 @@ _syncMutableApple(
     }
     final target = config.appleTargets[i];
 
-    // 1. Ensure a healthy certificate exists in both the vault and ASC.
+    // The certificate first: the profile has to name it.
     var activeCert = activeCertByType[target.certificateType];
     if (activeCert == null) {
       final reusableCert = reusableCertByType[target.certificateType];
@@ -976,7 +976,7 @@ _syncMutableApple(
       activeCertByType[target.certificateType] = activeCert;
     }
 
-    // 2. Ensure a healthy, ACTIVE provisioning profile bound to activeCert.
+    // Then an active profile that names that certificate.
     var activeProfile = healthyProfileByIndex[i];
     if (activeProfile != null) {
       context.log(

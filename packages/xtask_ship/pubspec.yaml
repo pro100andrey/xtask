@@ -1,7 +1,7 @@
 name: xtask_ship
 description: >-
-  Fastlane-style release, signing, certificate, build, and store-upload verbs
-  and primitives for xtask across iOS, macOS, Android, and Windows.
+  Release verbs for xtask: build, sign, notarize and upload iOS, macOS,
+  Android and Windows apps, and keep signing certificates in git, encrypted.
 version: 0.1.0
 repository: https://github.com/pro100andrey/xtask/tree/main/packages/xtask_ship
 issue_tracker: https://github.com/pro100andrey/xtask/issues

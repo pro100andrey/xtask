@@ -103,7 +103,7 @@ final class CertMetadata {
     }
   }
 
-  /// Parses [CertMetadata] strictly from a decoded JSON object.
+  /// Parses [CertMetadata] from a decoded JSON object.
   ///
   /// Throws [FormatException] when any required field is missing or has an
   /// invalid type or enum value.

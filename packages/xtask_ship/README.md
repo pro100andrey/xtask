@@ -1,61 +1,37 @@
 # xtask_ship
 
-Fastlane-style release, signing, certificate, build, and store-upload verbs
-and primitives for [`xtask`](https://pub.dev/packages/xtask) across iOS, macOS,
-Android, and Windows.
+Release verbs for [`xtask`](https://pub.dev/packages/xtask): build, sign,
+notarize and upload iOS, macOS, Android and Windows apps, and keep the signing
+certificates they need in an encrypted git repository.
 
-No Ruby runtime, no shell wrappers, and no credentials written into the
-repository tree: every target is configured as typed Dart data, secrets are
-resolved at execution time into `0600` scratch files or per-call child
-environments, and every upload honors `xtask`'s 5-exit-code contract.
+A release pipeline is mostly the same steps in every project: unlock a
+keychain, build, sign, upload, wait for the store to process it, clean up. The
+steps are easy to get almost right and expensive to get wrong — a password in
+a command line, a keychain left on a shared runner, a build number uploaded
+twice. This package is those steps written once, configured with Dart data and
+registered like any verb of the project's own. It needs no Ruby and writes no
+credentials into the repository: secrets are read from the environment when
+the verb runs and put on disk only inside the task's scratch directory.
 
 ## Verbs
 
 | Verb | What it does | Details |
 | --- | --- | --- |
-| `appleBuildIpa` | Builds and exports a signed iOS `.ipa` inside an ephemeral macOS keychain (`flutter build ipa` or `xcodebuild`). | [doc/apple.md](doc/apple.md) |
-| `appleBuildMacosPkg` | Builds and signs a Mac App Store `.pkg` installer with `productbuild`. | [doc/apple.md](doc/apple.md) |
-| `appleBuildMacosDmg` | Signs a macOS `.app` inside-out and packages a signed `.dmg` or `.zip` for direct distribution. | [doc/apple.md](doc/apple.md) |
-| `appleNotarize` | Submits a macOS artifact to `xcrun notarytool`, staples with `xcrun stapler`, and optionally runs `spctl --assess`. | [doc/apple.md](doc/apple.md) |
-| `appStoreUpload` | Uploads an iOS `.ipa` or macOS `.pkg` to App Store Connect via `xcrun altool`, then polls processing and configures TestFlight or an App Store release. | [doc/apple.md](doc/apple.md) |
-| `androidBuildBundle`, `androidBuildApk` | Builds a release `.aab` or `.apk` with ephemeral keystore materialization and per-call environment injection. | [doc/android.md](doc/android.md) |
-| `googlePlayUpload` | Uploads an `.aab` (plus optional mapping and native debug symbols) to Google Play Developer API v3 with resumable streaming and transactional edits. | [doc/android.md](doc/android.md) |
-| `windowsBuildMsix` | Generates `AppxManifest.xml` (4-part Store or sideload version) and packages an `.msix` via `MakeAppx.exe` or `dart run msix:create`. | [doc/windows.md](doc/windows.md) |
-| `windowsBuildInstaller` | Compiles and Authenticode-signs an Inno Setup (`.exe`) or WiX v4+ (`.msi`) installer. | [doc/windows.md](doc/windows.md) |
-| `microsoftStoreUpload`, `microsoftStoreCliUpload` | Submits an `.msix`/`.msixupload` to Microsoft Store Partner Center via REST API + Azure Blob streaming or `msstore` CLI. | [doc/windows.md](doc/windows.md) |
-| `directReleaseUpload` | Generates `SHA256SUMS.txt` and publishes release assets to a GitHub Release via `gh`. | [doc/windows.md](doc/windows.md#direct-github-releases) |
-| `certsSync`, `certsCheck`, `appleDevicesRegister` | Manages an encrypted git certificate vault (`AES-256-GCM` + `fastlane match` read/write compatibility), audits expirations, and registers Apple test devices. | [doc/signing-and-certs.md](doc/signing-and-certs.md) |
+| `appleBuildIpa` | A signed iOS `.ipa`, built with `flutter build ipa` or `xcodebuild` inside a temporary keychain. | [doc/apple.md](doc/apple.md) |
+| `appleBuildMacosPkg`, `appleBuildMacosDmg` | A macOS app signed from the inside out, packaged as a Mac App Store `.pkg`, or as a `.dmg` or `.zip` for direct download. | [doc/apple.md](doc/apple.md#macos) |
+| `appleNotarize` | A macOS artifact notarized with `notarytool`, then stapled. | [doc/apple.md](doc/apple.md#notarization) |
+| `appStoreUpload` | An `.ipa` or `.pkg` uploaded to App Store Connect, then handed to TestFlight testers or prepared as an App Store release. | [doc/apple.md](doc/apple.md#app-store-connect) |
+| `androidBuildBundle`, `androidBuildApk` | A signed release `.aab` or `.apk`, with the keystore present only while the build runs. | [doc/android.md](doc/android.md) |
+| `googlePlayUpload` | An `.aab` published to a Google Play track through the Play Developer API. | [doc/android.md](doc/android.md#google-play) |
+| `windowsBuildMsix`, `windowsBuildInstaller` | An `.msix`, or an Inno Setup or WiX installer, Authenticode-signed. | [doc/windows.md](doc/windows.md) |
+| `microsoftStoreUpload`, `microsoftStoreCliUpload` | An `.msix` submitted to the Microsoft Store, through Partner Center's API or the `msstore` CLI. | [doc/windows.md](doc/windows.md#microsoft-store) |
+| `directReleaseUpload` | Release assets and a `SHA256SUMS.txt` published to a GitHub release with `gh`. | [doc/windows.md](doc/windows.md#github-releases) |
+| `certsSync`, `certsCheck`, `appleDevicesRegister` | Signing certificates and profiles kept in an encrypted git repository, checked for expiry, and test devices registered with Apple. | [doc/signing-and-certs.md](doc/signing-and-certs.md) |
 
-### Composable Helpers
+Each verb also exists as a plain function (`buildIosIpa`, `uploadToGooglePlay`,
+…) for a project that composes its own verb from several steps.
 
-- **Secrets & host seams:** `SecretSource` (`EnvSecret`, `FileSecret` with
-  git-tracked refusal, `InlineSecret`), `resolveSecretBytes`,
-  `resolveSecretString`, `materializeSecretFile` (`0600` on POSIX),
-  `emitCiMask`, `ShipHost`, `ShipException`.
-- **Versioning & release notes:** `AppVersion`, `resolveAppVersion`,
-  `BuildNumberSource` (`PubspecBuildNumber`, `EnvBuildNumber`,
-  `GitCommitCountBuildNumber`, `FixedBuildNumber`), `LocalizedNotes`,
-  `ReleaseNotesSource` (`ChangelogReleaseNotes`, `DirectoryReleaseNotes`,
-  `InlineReleaseNotes`), `loadReleaseNotes`, `validateReleaseNotes`.
-- **HTTP & polling:** `ShipHttpTransport`, `DartIoShipHttpClient` (streaming
-  uploads with single total deadline and query-token redaction),
-  `sendWithRetry`, `pollUntil`, `cancellableDelay`.
-- **Pure-Dart crypto, plist & ZIP:** `Rs256JwtSigner`, `Es256JwtSigner` (NIST
-  P-256 with RFC 6979 deterministic nonces), `buildJwt`, `Aes256GcmCipher`,
-  `FastlaneMatchCipher`, `FastlaneMatchV2Cipher`, `pbkdf2HmacSha256`,
-  `generateSecurePassword`, `parsePlistBytes` / `parsePlistXml` /
-  `parseBinaryPlist` (XML + binary `bplist00`), and `ZipReader` / `ZipWriter`
-  (ZIP64, random-access file reads, streaming stored writer, zip-slip and
-  zip-bomb safe).
-- **Store & signing building blocks:** `AscApiClient` (with `getPaginated`),
-  `withAppleSigning`, `parseProvisioningProfilePlist`, `codesignInsideOut`,
-  `verifyAppleArtifact`, `withAndroidSigning`, `packNativeDebugSymbols`,
-  `verifyAndroidArtifact`, `withWindowsSigning`, `signWindowsBinary`,
-  `CertVault`, `AppleProvisioningClient`.
-
-## Quick Start
-
-Register release verbs in `bin/xtask.dart`:
+## Quick start
 
 ```dart
 import 'dart:io';
@@ -67,7 +43,6 @@ const iosApp = AppleApp(
   bundleId: 'com.example.myapp',
   teamId: 'ABCDE12345',
   platform: ApplePlatform.ios,
-  appleId: '1234567890',
   ascApiKey: AscApiKey.env(),
   signing: AppleSigningConfig(
     certificateP12: EnvSecret(
@@ -76,7 +51,10 @@ const iosApp = AppleApp(
     ),
     certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
     provisioningProfiles: [
-      EnvSecret('APPLE_PROVISIONING_PROFILE_BASE64', encoding: SecretEncoding.base64),
+      EnvSecret(
+        'APPLE_PROVISIONING_PROFILE_BASE64',
+        encoding: SecretEncoding.base64,
+      ),
     ],
   ),
 );
@@ -122,11 +100,10 @@ Future<void> main(List<String> args) async {
 }
 ```
 
-Declare the tasks and `secret-env:` in `xtask.yaml`:
-
 ```yaml
 version: 1
 
+# Masked in every line xtask prints, and on GitHub Actions.
 secret-env:
   - ASC_KEY_P8_BASE64
   - APPLE_DIST_P12_BASE64
@@ -144,7 +121,7 @@ tasks:
     do: build-ipa
 
   ship-ios:
-    desc: upload iOS IPA to TestFlight
+    desc: upload the IPA and hand it to TestFlight testers
     platforms: [macos]
     needs: [build-ipa]
     do: ship-ios
@@ -154,29 +131,60 @@ tasks:
     do: build-aab
 
   ship-android:
-    desc: upload Android App Bundle to Google Play internal track
+    desc: publish the bundle to the Google Play internal track
     needs: [build-aab]
     do: ship-android
 ```
 
-## Exit-Code Contract
+The guides say where each credential comes from and what the verb does with
+it.
 
-`xtask_ship` preserves `xtask`'s five exit codes across every verb:
+## Versions and release notes
 
-| Code | Constant | Meaning in `xtask_ship` |
+The verbs read the version from `pubspec.yaml` (`version: 2.3.4+56`) unless
+given one, and turn it into what each store calls it: `2.3.4` and `56` for
+Apple, version name and code for Android, `2.3.4.0` for the Microsoft Store.
+Every store refuses a build number it has already seen, so on CI the build
+number usually comes from `buildNumber:` instead —
+`EnvBuildNumber('GITHUB_RUN_NUMBER')`, `GitCommitCountBuildNumber()` or
+`FixedBuildNumber(57)`.
+
+Release notes come from a `ReleaseNotesSource`:
+
+- `ChangelogReleaseNotes()` — this version's section of `CHANGELOG.md`, as
+  `en-US`.
+- `DirectoryReleaseNotes('metadata/notes')` — one file per language,
+  `en-US.txt`, or fastlane's `en-US/release_notes.txt`.
+- `InlineReleaseNotes({'en-US': '…'})` — written in code.
+
+They are checked against the store's length limit before anything is
+uploaded.
+
+## Exit codes
+
+The verbs answer with `xtask`'s five codes, and the last one matters most
+here: an upload cannot be taken back.
+
+| Code | Means | For example |
 | --- | --- | --- |
-| `0` | `ExitCode.success` | Everything requested succeeded. |
-| `1` | `ExitCode.taskFailed` | A build, signing step, store API call, or audit check failed before irreversible upload (or the run was interrupted). |
-| `2` | `ExitCode.invalidFile` | Pre-flight refusal before work begins: missing secret env var, git-tracked secret file, expired profile, oversized release notes, invalid version or artifact. |
-| `3` | `ExitCode.missingTool` | A required native tool (`flutter`, `xcodebuild`, `xcrun`, `security`, `keytool`, `signtool`, `MakeAppx`, `gh`, `git`, `openssl`) is not installed. |
-| `4` | `ExitCode.continuationFailed` | The irreversible step succeeded (store upload, notarization acceptance, edit commit, or tag/release creation) and a follow-up step (polling, stapling, TestFlight setup, or `onCommitted` hook) failed. Do not blindly re-upload the same build number. |
+| `0` | Everything asked for happened. | |
+| `1` | A step failed and nothing irreversible had happened. Re-running is safe. | a build error, a store API refusing the request, a failed signature check |
+| `2` | Refused before anything ran. The configuration or the machine is wrong. | a missing secret, a secret file tracked by git, an expired profile, release notes over the store's limit, a store version that is not higher than the last, an Apple verb on Linux |
+| `3` | A tool the verb needs is not installed. | `xcrun`, `keytool`, `signtool`, `gh`, `git`, `openssl` |
+| `4` | The irreversible step happened, and something after it failed. **Do not re-run the upload.** | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
+
+## Status
+
+0.1.0 is tested against recorded tool invocations and API responses, not yet
+against the live stores and Apple's tools. Before relying on a path in a
+release, run it once on a project you can afford to experiment with.
 
 ## Guides
 
-- [Signing, Secrets, and Certificate Vault](doc/signing-and-certs.md)
-- [Apple: iOS, macOS, Notarization, and App Store Connect](doc/apple.md)
-- [Android: Keystores, AAB/APK, and Google Play](doc/android.md)
-- [Windows: Authenticode, MSIX/Installers, Microsoft Store, and Direct Releases](doc/windows.md)
+- [Signing, secrets and the certificate vault](doc/signing-and-certs.md)
+- [Apple: iOS, macOS, notarization and App Store Connect](doc/apple.md)
+- [Android and Google Play](doc/android.md)
+- [Windows, the Microsoft Store and GitHub releases](doc/windows.md)
 
 ## License
 

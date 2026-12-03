@@ -153,7 +153,7 @@ String escapeXmlStrict(String input, {required String fieldName}) {
 }
 
 /// Validates and trims a store/API resource identifier [raw] (matching
-/// `^[A-Za-z0-9._-]+$` and strictly rejecting `.` and `..` to prevent URL path
+/// `^[A-Za-z0-9._-]+$` and rejecting `.` and `..` to prevent URL path
 /// traversal).
 String validateResourceId(String raw, String fieldName) {
   final trimmed = raw.trim();

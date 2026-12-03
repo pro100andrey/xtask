@@ -1,107 +1,97 @@
-# Signing, Secrets, and Certificate Vault
+# Signing, secrets and the certificate vault
 
-`xtask_ship` keeps signing credentials out of git and out of process command
-lines. Every secret is declared via `SecretSource`, resolved at runtime inside a
-scoped `VerbContext.withScratchDir` session, and cleaned up in `finally` blocks
-even on failure or `SIGINT`/`SIGTERM`.
+Every verb in this package that signs something needs a secret: a `.p12` and
+its password, a keystore, an API key. This page is about how those reach the
+verb, what is done with them, and how the certificates themselves can be kept
+in a git repository instead of on one person's machine.
 
-## Secret Sources
+## Secrets
 
-| Source | Behavior |
+A verb never takes a secret as a string. It takes a `SecretSource`, which
+says where the secret is read from when the verb runs:
+
+| Source | Read from |
 | --- | --- |
-| `EnvSecret(envVar, {encoding})` | Reads from `VerbContext.env` (case-insensitive on Windows). `encoding` supports `SecretEncoding.utf8`, `SecretEncoding.base64` (whitespace/newlines stripped), and `SecretEncoding.rawFilePath`. |
-| `FileSecret(path, {refuseGitTracked: true})` | Reads raw bytes from a repository-relative or absolute path. By default runs `git ls-files --error-unmatch` (including symlink targets) and refuses any git-tracked secret file with `ExitCode.invalidFile` (`2`). |
-| `InlineSecret(value, {encoding})` | In-memory value for tests or programmatically derived secrets; `toString()` always redacts the payload. |
+| `EnvSecret('NAME')` | The task's environment: what the CI sets, and `env:` in `xtask.yaml`. Binary files (a `.p12`, a keystore, a `.p8`) are stored base64-encoded and read with `encoding: SecretEncoding.base64`. On Windows the name matches case-insensitively, as the environment does. |
+| `FileSecret('path')` | A file. Refused with `2` when git tracks it, so a keystore committed by accident is caught before it is used rather than after it is leaked; `refuseGitTracked: false` turns the check off. |
+| `InlineSecret('value')` | The value itself, for tests and for values a project derives in code. Its `toString()` never shows the value. |
 
-Helpers:
+A secret that is missing or malformed refuses the verb with `2`, naming the
+variable or file and never the value.
 
-- `resolveSecretBytes(context, source)` / `resolveSecretString(context, source)`
-  throw `SecretException` (`ExitCode.invalidFile`) with actionable messages
-  naming the missing environment variable, never leaking secret bytes.
-- `materializeSecretFile(context, source, scratchDir, fileName)` validates that
-  `fileName` is flat (no `/`, `\`, `:`, `..`, or NUL), creates the file, runs
-  `chmod 0600` via `VerbContext.run` on POSIX hosts **before** writing bytes,
-  and deletes the file on failure or interruption.
-- `emitCiMask(context, secret)` emits GitHub Actions `::add-mask::` lines for
-  runtime-generated or decrypted secrets (length >= 4, escaping `%`, `\r`, and
-  `\n` in order) that were not present in startup `secret-env:`.
+List every secret variable under `secret-env:` in `xtask.yaml`: `xtask` then
+prints its value as `***` in every line, and asks GitHub Actions to mask it.
+Values the verbs make themselves — the password of a temporary keychain, a
+decrypted `.p12` password — are masked on GitHub Actions as they are created.
 
-## Scoped Signing Sessions
+When a tool can only read a secret from a file, the verb writes it into the
+task's scratch directory, permission `0600` before the first byte is written,
+and the file goes when the scratch directory does: at the end of the verb, on
+failure, or on Ctrl-C.
 
-- **Apple (`withAppleSigning`):** Creates an ephemeral macOS keychain with a
-  `generateSecurePassword()` password masked via `emitCiMask`, imports `.p12`
-  and optional WWDR certificates, configures key partition lists, prepends the
-  keychain to the user's search list, validates that provisioning profiles are
-  not expired, installs profiles into both Xcode 16+
-  (`~/Library/Developer/Xcode/UserData/Provisioning Profiles`) and legacy
-  (`~/Library/MobileDevice/Provisioning Profiles`) directories, and restores
-  the original search list + deletes only newly installed profiles and the
-  keychain in `finally`.
-- **Android (`withAndroidSigning`):** Materializes the keystore to mode `0600`
-  in scratch, optionally verifies it with `keytool -list -storepass:env` (no
-  passwords in argv), exposes per-call signing environment variables
-  (`session.env`), and optionally writes an escaped `0600` scratch
-  `key.properties` without mutating the repository tree.
-- **Windows (`withWindowsSigning`):** Supports `PfxSigner` (importing into
-  `CurrentUser\My` via PowerShell with the password passed strictly through
-  the environment and deleting the certificate by thumbprint in `finally`),
-  `AzureTrustedSigner` (generating `metadata.json` for
-  `Azure.CodeSigning.Dlib.dll`), `StoreThumbprintSigner`, and
-  `CustomSignCommand`.
+### What still reaches a command line
 
-## Encrypted Certificate Vault (`CertVault`)
+Where a tool can read a password from its environment, it does: `keytool
+-storepass:env`, the PowerShell script that imports a `.pfx`, `openssl`. The
+macOS `security` tool cannot. The password of the temporary keychain and the
+`.p12` password are passed as arguments to `security create-keychain`,
+`unlock-keychain`, `import` and `set-key-partition-list`, and any process on
+the same machine can read them while those commands run. The keychain password
+is random and lives for one run; the `.p12` password does not. On a runner
+shared with code you do not trust, that is the exposure to weigh.
 
-`CertVault` stores signing certificates, keys, provisioning profiles, Android
-keystores, and Windows `.pfx` files encrypted at rest over any `VaultBackend`
-(`GitVaultBackend` via `withGitVault` for private git repositories, or
-`MemoryVaultBackend` for tests).
+`PfxSigner(ephemeralCertStore: false)` also passes the `.pfx` password to
+`signtool` with `/p`; the default imports the certificate instead and signs by
+thumbprint.
 
-- **Native encryption (`Aes256GcmCipher`):** Versioned `XSHP` v1 envelope using
-  PBKDF2-HMAC-SHA256 (210,000 iterations by default), random 16-byte salt and
-  12-byte nonce, 37-byte header authenticated as AAD, and constant-time tag
-  verification.
-- **Fastlane `match` V2 compatibility (`FastlaneMatchV2Cipher`):** Reads and
-  writes authenticated AES-256-GCM payloads prefixed with `match_encrypted_v2__`
-  (PBKDF2-HMAC-SHA256, 10,000 iterations). `CertVault.readFastlaneMatchEntry`
-  detects V2 payloads automatically before falling back to V1.
-- **Fastlane `match` V1 compatibility (`FastlaneMatchCipher`):** Reads and
-  writes legacy OpenSSL `Salted__` AES-256-CBC blobs
-  (`FastlaneMatchCipher.legacyV1()` using `EVP_BytesToKey` MD5 with Base64
-  armor, plus `PBKDF2-SHA256` and `EVP_BytesToKey` SHA-256). During multi-KDF
-  fallback, decrypted bytes are validated against known certificate/key/profile
-  signatures (ASN.1 DER/BER, PEM, JSON, or XML/plist) so unauthenticated CBC
-  padding collisions never silently return corrupted data.
+## Signing sessions
 
-## Certificate Verbs
+The build verbs open a signing session around the build and close it after,
+whatever happened in between. A project composing its own verb can open one
+itself.
 
-- `certsSync(CertSyncConfig)` (`syncCertificates`): Defaults to `readonly: true`
-  for safe CI runs — clones the vault, verifies required entries exist, are not
-  expired, and have matching certificate/profile bindings, and optionally
-  exports decrypted material into a directory inside the repository root, system
-  temp, or `$RUNNER_TEMP`. Exported `.p12` bundles and any auto-generated
-  `.p12.pass` password file referenced by `metadata.extra['p12PassPath']` are
-  locked to mode `0600` on POSIX hosts, with password bytes masked via
-  `emitCiMask`. With `readonly: false` and an `AscApiKey`, pre-flight validates
-  Bundle IDs and required devices before creating or repairing missing/expired
-  Apple certificates (via `generateRsaCsr` + macOS-compatible `buildPkcs12`) and
-  provisioning profiles through `AppleProvisioningClient`, then commits and
-  pushes to the vault repository (bootstrapping empty repos or new branches
-  automatically).
-- `certsCheck(CertCheckConfig)` (`checkCertificates`): Always opens git vaults
-  read-only, audits expiration dates against `warnBeforeExpiry` (default 30
-  days), optionally cross-checks live App Store Connect certificates and
-  profiles, and returns `ExitCode.taskFailed` (`1`) when any entry is expired,
-  invalid, or expiring soon. Non-expired App Store Connect profiles whose state
-  is not `ACTIVE` (for example `INVALID`) are reported as
-  `CertHealthStatus.invalid` (`INVALID`) with their true positive remaining
-  duration.
-- `appleDevicesRegister(AppleDevicesRegisterConfig)` (`registerAppleDevices`):
-  Parses Fastlane-compatible TSV (`Device ID\tDevice Name`) or CSV
-  (`udid,name`) files, validates Apple UDID formats upfront before calling App
-  Store Connect, warns on already-registered `DISABLED` devices, and
-  idempotently registers missing test devices in App Store Connect.
+- **`withAppleSigning`** creates a keychain for this run, imports the
+  certificate (and the installer certificate, for a Mac App Store `.pkg`),
+  allows `codesign` and `productbuild` to use the key without a prompt, puts
+  the keychain first in the user's search list, and installs the provisioning
+  profiles into both the Xcode 16 and the older profile directories. A profile
+  that has expired refuses the build with `2`. Afterwards it restores the
+  search list it found, deletes the keychain, and removes only the profiles it
+  installed — after Ctrl-C too, so a shared Mac is left as it was.
+- **`withAndroidSigning`** writes the keystore into the scratch directory,
+  checks with `keytool` that the alias and passwords open it, and hands the
+  build the environment variables your Gradle file reads (see
+  [android.md](android.md)).
+- **`withWindowsSigning`** signs with one of four signers: a `.pfx`
+  (`PfxSigner`, imported into the current user's certificate store for the
+  run and removed afterwards, unless it was there already), Azure Trusted
+  Signing (`AzureTrustedSigner`), a certificate already installed
+  (`StoreThumbprintSigner`), or a command of your own for a hardware or cloud
+  key (`CustomSignCommand`). Every signature is timestamped; a timestamp
+  server that fails is retried twice before the signing fails.
 
-### Example Configuration
+## The certificate vault
+
+`CertVault` keeps certificates, private keys, provisioning profiles,
+keystores and `.pfx` files encrypted in a git repository, so that every
+machine that builds gets the same ones and nobody's laptop is the only copy.
+
+Each file is encrypted with AES-256-GCM under a key derived from one
+passphrase (PBKDF2-HMAC-SHA256, 210,000 iterations). Beside each file the vault
+keeps a small metadata file — what the entry is, which bundle identifier it
+belongs to, when it expires — which is what lets `certsCheck` report
+expiries without decrypting anything.
+
+### fastlane match
+
+`CertVault.readFastlaneMatchEntry` decrypts a single file written by fastlane
+`match`, in either of its formats (`match_encrypted_v2__`, and the older
+OpenSSL `Salted__`). The vault's own layout is not a `match` repository's,
+though: `certsSync` and `certsCheck` do not read a `match` repository as
+their vault. Moving from `match` means reading each file with
+`readFastlaneMatchEntry` and writing it into a `CertVault`.
+
+## `certsSync`
 
 ```dart
 final certSync = CertSyncConfig.git(
@@ -111,7 +101,6 @@ final certSync = CertSyncConfig.git(
   ),
   passphrase: const EnvSecret('MATCH_PASSWORD'),
   readonly: true,
-  // Supply `ascApiKey: const AscApiKey.env()` only when `readonly: false`.
   appleTargets: const [
     AppleCertSyncTarget(
       bundleId: 'com.example.myapp',
@@ -124,6 +113,44 @@ final certSync = CertSyncConfig.git(
 );
 ```
 
+By default (`readonly: true`) it only reads: it clones the vault, checks that
+every target has a certificate and a profile, that neither has expired, and
+that the profile names the certificate, and can export the decrypted files to
+`exportDirectory` for the build to use. This is the mode for CI.
+
+With `readonly: false` and an `ascApiKey`, it also repairs: a missing or
+expired certificate is created in App Store Connect (the key and signing
+request are made with `openssl`), and a missing or stale profile is created
+for it. Each change is pushed to the vault as soon as it is made, because
+until then the new private key exists only on this machine:
+
+- If storing or pushing a new certificate fails, the certificate is revoked
+  again. When that works the run failed with nothing left behind (`1`); when
+  it does not, the run answers `4` and names the certificate, so a person can
+  revoke it.
+- A profile is replaced by creating the new one and pushing it first, and
+  deleting the old one only then, so a failure in between never leaves the
+  app without a profile.
+- Once App Store Connect was changed or the vault pushed, any later failure
+  answers `4`.
+
+## `certsCheck`
+
+Reports every vault entry that has expired, is invalid, or expires within
+`warnBeforeExpiry` (30 days by default), and answers `1` when there is one —
+so a scheduled CI job turns red a month before a release would. With an
+`ascApiKey` it also checks the certificates and profiles App Store Connect
+holds for the configured `appleTargets`; `auditWholeTeam: true` checks every
+one in the team instead, including the ones Xcode manages.
+
+## `appleDevicesRegister`
+
+Registers test devices in App Store Connect from a file — fastlane's
+tab-separated `devices.txt` or a `udid,name` CSV — or from a list in code.
+Every UDID is checked before App Store Connect is called; a device already
+registered is skipped, and one registered but disabled is reported. If some
+devices were registered and a later one failed, it answers `4`.
+
 ```yaml
 version: 1
 
@@ -133,14 +160,14 @@ secret-env:
 
 tasks:
   certs-check:
-    desc: audit signing certificate and profile expirations
+    desc: report signing certificates and profiles that expire within 30 days
     do: certs-check
 
   certs-sync:
-    desc: sync signing certificates in read-only CI mode
+    desc: fetch the signing certificates and profiles a build needs
     do: certs-sync
 
   devices-register:
-    desc: register iOS test devices in App Store Connect
+    desc: register the test devices in devices.txt with Apple
     do: devices-register
 ```

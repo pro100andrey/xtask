@@ -212,7 +212,7 @@ Future<File> materializeSecretFile(
     throw ArgumentError.value(
       fileName,
       'fileName',
-      'must resolve strictly inside scratchDir',
+      'must resolve inside scratchDir',
     );
   }
   if (FileSystemEntity.isLinkSync(targetPath)) {

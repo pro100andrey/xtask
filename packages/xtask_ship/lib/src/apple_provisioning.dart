@@ -83,7 +83,7 @@ enum AppleCertificateType {
     return null;
   }
 
-  /// Parses [value] strictly into an [AppleCertificateType], throwing
+  /// Parses [value] into an [AppleCertificateType], throwing
   /// [FormatException] when unrecognized.
   static AppleCertificateType fromApiValue(String value) =>
       tryFromApiValue(value) ??
@@ -177,7 +177,7 @@ enum AppleProfileType {
     return null;
   }
 
-  /// Parses [value] strictly into an [AppleProfileType], throwing
+  /// Parses [value] into an [AppleProfileType], throwing
   /// [FormatException] when unrecognized.
   static AppleProfileType fromApiValue(String value) =>
       tryFromApiValue(value) ??
@@ -208,7 +208,7 @@ enum AppleDevicePlatform {
     return null;
   }
 
-  /// Parses [value] strictly into an [AppleDevicePlatform], throwing
+  /// Parses [value] into an [AppleDevicePlatform], throwing
   /// [FormatException] when unrecognized.
   static AppleDevicePlatform fromApiValue(String value) =>
       tryFromApiValue(value) ??
@@ -935,7 +935,7 @@ Future<({String privateKeyPem, String csrPem})> generateRsaCsr(
 /// macOS `security import` while remaining compatible with macOS LibreSSL
 /// without requiring `-legacy`.
 ///
-/// Passes [exportPassword] strictly through the environment variable
+/// Passes [exportPassword] only through the environment variable
 /// `XTASK_P12_EXPORT_PASS` (`-passout env:XTASK_P12_EXPORT_PASS`) — never in
 /// `argv` — emits [emitCiMask] for both [exportPassword] and [privateKeyPem],
 /// secures temporary files with `chmod 0600` on POSIX hosts, deletes temporary

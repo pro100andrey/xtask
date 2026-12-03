@@ -204,7 +204,7 @@ String generateAppxManifestXml(MsixConfig config, AppVersion version) {
     fieldName: 'MsixConfig.description',
   );
 
-  // Resolve, deduplicate, and sort capabilities strictly in
+  // Resolve, deduplicate, and sort capabilities in
   // AppxManifestSchema.xsd CT_Capabilities sequence order:
   // tier 0: <Capability>
   // tier 1: <uap:Capability>

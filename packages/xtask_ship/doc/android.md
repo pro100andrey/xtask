@@ -1,92 +1,153 @@
-# Android: Keystores, AAB/APK, and Google Play
+# Android and Google Play
 
-`xtask_ship` signs and builds Android App Bundles (`.aab`) and APKs (`.apk`)
-without committing `key.properties` or passing passwords on command lines, and
-uploads directly to the Google Play Developer API v3 (`androidpublisher/v3`)
-from any OS (Linux, macOS, or Windows).
+The Android verbs build a signed `.aab` or `.apk` with `flutter` and publish
+the bundle to Google Play through the Play Developer API. They run on Linux,
+macOS and Windows alike; the build needs the Android SDK and a JDK, the
+upload nothing but the network.
 
-## Keystore Signing (`withAndroidSigning`)
+## Before the first run
 
-`AndroidKeystoreConfig.env()` reads signing material from environment variables:
+### The upload keystore
 
-- `ANDROID_KEYSTORE_BASE64` (base64-encoded JKS or PKCS#12 keystore)
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
+Store the keystore base64-encoded, and its passwords and alias, as CI
+secrets. `AndroidKeystoreConfig.env()` reads them from:
 
-Inside `withAndroidSigning`:
+| Variable | Holds |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | The keystore (JKS or PKCS#12), base64-encoded. |
+| `ANDROID_KEYSTORE_PASSWORD` | The keystore password. |
+| `ANDROID_KEY_ALIAS` | The alias of the key in it. |
+| `ANDROID_KEY_PASSWORD` | The key's password. |
 
-1. Materializes the keystore inside `VerbContext.withScratchDir` with POSIX
-   mode `0600`.
-2. Optionally verifies the keystore and alias using
-   `keytool -list -keystore <path> -storepass:env <envVar>` so passwords never
-   appear in process arguments.
-3. Injects `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
-   `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` into the child process
-   environment (`session.env`) for `android/app/build.gradle.kts` to read.
-4. When `writeScratchKeyProperties: true`, also writes an escaped `0600`
-   `key.properties` inside the scratch directory and includes both
-   `ANDROID_KEY_PROPERTIES_PATH` and `ORG_GRADLE_PROJECT_keyPropertiesPath` in
-   `session.env` so the repository tree stays clean (on Windows, Gradle builds
-   rely on `ORG_GRADLE_PROJECT_keyPropertiesPath` in `env` rather than passing
-   `-PkeyPropertiesPath=...` through `gradlew.bat` arguments).
+### Gradle reads the key from the environment
 
-## Building AABs, APKs, and Native Debug Symbols
+The verb does not edit your Gradle files. While the build runs it puts the
+keystore in the task's scratch directory and gives Gradle four variables;
+`android/app/build.gradle.kts` signs the release with them:
 
-- `androidBuildBundle` (`buildAndroidBundle`): Resolves `AppVersion`
-  (`androidVersionName`, `androidVersionCode` validated to `1..2100000000`),
-  accepts `dartDefines` (`Map<String, String>`) and `dartDefineFromFile`
-  (`List<String>`), runs `flutter build appbundle --release` (or
-  `./gradlew bundleRelease` when `useGradle: true`) inside
-  `withAndroidSigning`, and verifies the resulting `.aab` ZIP structure via
-  `verifyAndroidArtifact`.
-- `androidBuildApk` (`buildAndroidApk`): Builds release `.apk` outputs
-  (optionally `--split-per-abi`) and verifies signatures with
-  `verifyAndroidSignature` (`apksigner verify` for `.apk`, or
-  `jarsigner -verify -strict` for `.aab` and optional APK fallback, accepting
-  self-signed upload keystores while rejecting unsigned, expired, weak, or
-  disabled certificates).
-- `packNativeDebugSymbols`: Packages unstripped native `.so` files from ABI
-  subdirectories (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) into a clean
-  Google Play-compatible `native-debug-symbols.zip` using pure-Dart `ZipWriter`
-  (refusing symlinks and self-referential outputs).
+```kotlin
+android {
+    signingConfigs {
+        create("release") {
+            System.getenv("ANDROID_KEYSTORE_PATH")?.let { path ->
+                storeFile = file(path)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+```
 
-## Google Play Developer API v3 (`googlePlayUpload`)
+A project that already reads a `key.properties` can keep doing so:
+`writeScratchKeyProperties: true` writes one into the scratch directory and
+passes its path as the Gradle property `keyPropertiesPath` (and as
+`ANDROID_KEY_PROPERTIES_PATH`), so the file never lands in the repository.
 
-`googlePlayUpload` (`uploadToGooglePlay`) talks directly to
-`androidpublisher/v3` via `GooglePlayClient` with zero external CLI tools:
+### A Google Play service account
 
-- **Authentication:**
-  - `ServiceAccountPlayAuth.env()` (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`): signs
-    an RS256 RFC 7523 JWT bearer assertion in pure Dart (`Rs256JwtSigner`),
-    validates `token_uri` against `GooglePlayClient.allowedTokenHosts`
-    (defaulting to Google OAuth hosts), exchanges it for an OAuth 2.0 access
-    token, and automatically refreshes tokens nearing expiry mid-transaction.
-  - `OAuthTokenPlayAuth.env()` (`GOOGLE_PLAY_ACCESS_TOKEN`): accepts a
-    short-lived bearer token directly (ideal for GitHub Actions OIDC Workload
-    Identity Federation with no static JSON key).
-- **Pre-flight validation (`ExitCode.invalidFile`):** Validates package name,
-  track (`PlayTrack.internal`, `alpha`, `beta`, `production`, or
-  `PlayTrack.custom` including form-factor tracks like `wear:production` and
-  `automotive:beta`), staged rollout `userFraction` (required when status is
-  `PlayReleaseStatus.inProgress`), `inAppUpdatePriority` (`0..5`), `.aab` ZIP
-  integrity, and localized release notes (<= 500 characters per locale).
-- **Transactional upload:**
-  1. Opens an edit (`POST /edits`).
-  2. Streams the `.aab` using Google's resumable upload protocol (constant RAM
-     for large bundles, HTTPS `Location` host allowlisting to same-origin /
-     `*.googleapis.com` / `allowedUploadHosts`, and same-origin Bearer guards).
-  3. Optionally uploads ProGuard/R8 `mapping.txt` (`proguard`) and native debug
-     symbols `.zip` (`nativeCode`) via resumable streaming uploads to
-     `/deobfuscationFiles/{type}`.
-  4. Updates the target track (`PUT /edits/{id}/tracks/{track}`).
-  5. Calls `:validate` + `DELETE` when `validateOnly: true`, or `:commit`
-     (with optional `changesNotSentForReview: true`). If any step fails before
-     commit, deletes the dangling edit in cleanup.
-  6. If commit succeeds and a post-commit `onCommitted` callback fails, returns
-     `ExitCode.continuationFailed` (`4`).
+1. In Google Cloud, in a project of your choice, enable the **Google Play
+   Android Developer API**.
+2. Create a service account there, and a JSON key for it.
+3. In Play Console, **Users and permissions → Invite new users**, invite the
+   service account's e-mail address, and give it the release permissions for
+   the app — releasing to testing tracks, and to production if it is to.
+4. Store the JSON key as the CI secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`,
+   which `ServiceAccountPlayAuth.env()` reads.
 
-## Example `xtask.yaml`
+A CI that gets short-lived Google tokens through workload identity federation
+needs no JSON key: `OAuthTokenPlayAuth.env()` takes the access token from
+`GOOGLE_PLAY_ACCESS_TOKEN`.
+
+## Building
+
+`androidBuildBundle` runs `flutter build appbundle --release`,
+`androidBuildApk` runs `flutter build apk --release` (`splitPerAbi: true` for
+one APK per ABI). Before the build, `keytool` checks that the alias and
+passwords open the keystore, so a wrong password fails in a second rather than
+at the end of a Gradle build.
+
+The version name and code come from `pubspec.yaml`, or from `version:` and
+`buildNumber:`. Google Play refuses a version code it has seen, so on CI give
+it one that grows, such as `EnvBuildNumber('GITHUB_RUN_NUMBER')`.
+
+`useGradle: true` runs `./gradlew bundleRelease` instead of `flutter`. Gradle
+then takes the version from the Gradle files, so `version:` and
+`buildNumber:` with it refuse with `2` rather than be silently ignored.
+
+After the build the bundle is checked to be a well-formed `.aab`.
+`verifySignature: true` also checks its signature — `apksigner` for an `.apk`,
+found in the SDK's build-tools, `jarsigner` for an `.aab`. The warnings
+`jarsigner` raises for a self-signed upload key are accepted; an unsigned
+artifact or an expired, weak or disabled certificate is not.
+
+`packNativeDebugSymbols` packs the unstripped `.so` files of a build into the
+`native-debug-symbols.zip` Play Console expects, for `nativeDebugSymbols:`
+below.
+
+## Google Play
+
+`googlePlayUpload` publishes an `.aab` to one track:
+
+```dart
+const playTarget = GooglePlayTarget(
+  packageName: 'com.example.myapp',
+  auth: ServiceAccountPlayAuth.env(),
+  track: PlayTrack.beta,
+  status: PlayReleaseStatus.inProgress,
+  userFraction: 0.1,
+  releaseNotes: ChangelogReleaseNotes(),
+  mappingFile: 'build/app/outputs/mapping/release/mapping.txt',
+);
+```
+
+- **`track`** is `internal` (the default), `alpha`, `beta`, `production`, or
+  `PlayTrack.custom('…')` for a closed testing track of your own or a
+  form-factor track such as `wear:production`.
+- **`status`** is `completed` (the default), `draft`, `halted`, or
+  `inProgress` for a staged rollout, which then needs `userFraction`.
+- **`releaseNotes`** per language, at most 500 characters each;
+  **`releaseName`** at most 50.
+- **`mappingFile`** and **`nativeDebugSymbols`** are uploaded with the bundle,
+  so Play Console can deobfuscate crashes.
+- **`validateOnly: true`** has Google Play check the whole release and
+  discards it.
+- **`changesNotSentForReview: true`** is for an app whose changes Play
+  Console sends for review by hand.
+
+Everything that can be checked locally — the options, the bundle, the notes —
+is checked before Google Play is called, and refuses with `2`.
+
+The upload happens in a Play "edit": the bundle, the symbols and the track
+change are collected in it, and nothing is public until the edit is
+committed. A failure before the commit deletes the edit, and the run answers
+`1`; running it again is safe.
+
+The commit is sent once. If its answer is lost, the verb reads the track to
+see whether the release landed: if it did, the run answers `4`, and running it
+again would fail on the version code; if it did not, `1`. A callback given as
+`onCommitted` runs after a commit, and its failure answers `4` as well.
+
+## Example
+
+```dart
+'build-aab': androidBuildBundle(
+  androidApp,
+  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
+  obfuscate: true,
+  splitDebugInfo: 'build/symbols',
+),
+'ship-android': googlePlayUpload(
+  target: playTarget,
+  bundlePath: 'build/app/outputs/bundle/release/app-release.aab',
+),
+```
 
 ```yaml
 version: 1
@@ -102,8 +163,8 @@ tasks:
     desc: build a signed release Android App Bundle
     do: build-aab
 
-  upload-play-internal:
-    desc: upload Android App Bundle to Google Play internal track
+  ship-android:
+    desc: publish the bundle to the Google Play beta track
     needs: [build-aab]
-    do: upload-play-internal
+    do: ship-android
 ```

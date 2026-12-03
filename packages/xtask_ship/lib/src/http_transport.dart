@@ -170,7 +170,7 @@ final class ShipHttpResponse {
   /// Looks up [name] case-insensitively in [headers].
   String? header(String name) => headers[name.toLowerCase()];
 
-  /// Decodes [bodyBytes] strictly as UTF-8 JSON and requires a top-level JSON
+  /// Decodes [bodyBytes] as UTF-8 JSON and requires a top-level JSON
   /// object.
   ///
   /// Throws a [FormatException] if the body is not valid UTF-8, not valid JSON,

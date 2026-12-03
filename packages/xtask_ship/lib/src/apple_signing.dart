@@ -331,9 +331,11 @@ final class AppleSigningSession {
 
 /// Sets up an ephemeral macOS signing keychain, imports certificates and
 /// provisioning profiles, optionally materializes an App Store Connect `.p8`
-/// key, runs [body], and unconditionally tears everything down in `finally`.
+/// key, runs [body], and tears everything down in `finally`, whatever [body]
+/// did.
 ///
-/// Refuses immediately off macOS (`ShipException` with [ExitCode.taskFailed]).
+/// Refuses immediately off macOS (`ShipException` with
+/// [ExitCode.invalidFile]).
 ///
 /// Cleanup in `finally` always runs even on exception or interruption:
 /// - restores the original user keychain search list;
@@ -386,8 +388,8 @@ Future<T> withAppleSigning<T>(
   return context.withScratchDir((scratchDir) async {
     final secretsToRedact = <String>[];
 
-    // 1. Resolve and materialize secrets in scratch dir before modifying
-    //    system keychain state.
+    // Secrets are resolved before the keychain is touched, so a missing one
+    // leaves the machine as it was.
     final p12Password = await resolveSecretString(
       context,
       config.certificatePassword,
@@ -456,8 +458,7 @@ Future<T> withAppleSigning<T>(
       ascIssuerId = resolvedKey.issuerId;
     }
 
-    // 2. Inspect and validate all provisioning profiles before mutating
-    //    keychains or profile directories.
+    // Profiles are checked before anything changes, for the same reason.
     final currentNow = (now ?? DateTime.now)().toUtc();
     final stagedProfiles =
         <({ProvisioningProfileInfo info, Uint8List bytes, String ext})>[];
@@ -492,7 +493,7 @@ Future<T> withAppleSigning<T>(
       ));
     }
 
-    // 3. Create, configure, and populate ephemeral keychain.
+    // The run's own keychain: created, unlocked, and first in the search list.
     ensureToolAvailable(
       context,
       'security',
@@ -619,8 +620,9 @@ Future<T> withAppleSigning<T>(
         ...originalKeychains,
       ], action: 'prepend ephemeral keychain to user search list');
 
-      // 4. Install provisioning profiles into BOTH Xcode 16+ and legacy
-      //    locations, recording ONLY newly created file paths.
+      // Xcode 16 reads profiles from a new directory, older Xcode from the
+      // old one. Only files created here are recorded, so teardown removes
+      // nothing that was there before.
       if (stagedProfiles.isNotEmpty) {
         final homePath = resolvedHome!.path;
         final targetDirs = <String>[

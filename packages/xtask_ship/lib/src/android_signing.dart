@@ -1,10 +1,10 @@
 /// Ephemeral Android keystore materialization, Java `.properties` escaping,
 /// `keytool` verification, and APK/AAB signature verification.
 ///
-/// Keystores and optional `key.properties` files are materialized strictly
+/// Keystores and optional `key.properties` files are materialized only
 /// inside [VerbContext.withScratchDir] with mode `0600` on POSIX hosts and
 /// removed automatically when the signing session finishes. Passwords are
-/// passed strictly through per-call process `env:` maps and never appear in
+/// passed only through per-call process `env:` maps and never appear in
 /// command-line arguments, logs, or exception messages.
 library;
 
@@ -141,7 +141,7 @@ String formatAndroidKeyProperties({
 /// files in `finally`.
 ///
 /// Never mutates files inside the repository. Secrets are masked via
-/// [emitCiMask] and passed strictly via per-call process `env:` maps (including
+/// [emitCiMask] and passed only via per-call process `env:` maps (including
 /// `keytool -storepass:env XTASK_KEYTOOL_STOREPASS`). Preserves
 /// [ExitCode.missingTool] (`3`) if `keytool` or `chmod` is absent.
 Future<T> withAndroidSigning<T>(
