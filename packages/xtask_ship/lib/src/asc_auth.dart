@@ -15,6 +15,7 @@ import 'platform.dart';
 import 'secret.dart';
 
 final _safeKeyId = RegExp(r'^[A-Za-z0-9_-]+$');
+final _versionedApiPath = RegExp(r'^/v[0-9]+(/|$|\?)');
 
 /// Credential specification for an App Store Connect API key.
 final class AscApiKey {
@@ -440,7 +441,9 @@ final class AscApiClient {
             (trimmed.startsWith(basePath) ||
                 trimmed == baseNoSlash ||
                 trimmed.startsWith('$baseNoSlash?'));
-        if (alreadyHasBasePrefix) {
+        // `/v2/...` is App Store Connect's own next version, not a path under
+        // the base's `/v1/`.
+        if (alreadyHasBasePrefix || _versionedApiPath.hasMatch(trimmed)) {
           resolved = baseUri.resolve(trimmed);
         } else {
           resolved = baseUri.resolve(trimmed.substring(1));

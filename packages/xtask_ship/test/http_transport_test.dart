@@ -273,6 +273,69 @@ void main() {
       expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
     });
 
+    test('lets a streaming upload outlast defaultTimeout while bytes move, '
+        'and abandons one that stalls for idleTimeout', () async {
+      server.listen((req) async {
+        try {
+          final bytes = await req.expand((chunk) => chunk).toList();
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write('${bytes.length}');
+          await req.response.close();
+        } on HttpException {
+          // The client abandoned the stalled upload.
+        }
+      });
+      final slowClient = DartIoShipHttpClient(
+        defaultTimeout: const Duration(milliseconds: 150),
+        idleTimeout: const Duration(milliseconds: 150),
+      );
+      addTearDown(() => slowClient.close(force: true));
+      final uri = Uri.parse('http://127.0.0.1:${server.port}/upload');
+
+      Stream<List<int>> trickle() async* {
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          yield List<int>.filled(1024, i);
+        }
+      }
+
+      final healthy = await slowClient.send(
+        ShipHttpRequest(
+          method: 'PUT',
+          uri: uri,
+          bodyStream: trickle(),
+          contentLength: 10 * 1024,
+        ),
+      );
+      expect(healthy.statusCode, 200);
+      expect(healthy.bodyText, '${10 * 1024}');
+
+      Stream<List<int>> stall() async* {
+        yield List<int>.filled(1024, 1);
+        await Future<void>.delayed(const Duration(seconds: 3));
+        yield List<int>.filled(1024, 2);
+      }
+
+      final stopwatch = Stopwatch()..start();
+      await expectLater(
+        slowClient.send(
+          ShipHttpRequest(
+            method: 'PUT',
+            uri: uri,
+            bodyStream: stall(),
+            contentLength: 2 * 1024,
+          ),
+        ),
+        throwsA(
+          isA<ShipHttpException>()
+              .having((e) => e.isTransient, 'isTransient', isTrue)
+              .having((e) => e.message, 'message', contains('no progress')),
+        ),
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
     test(
       'aborts in-flight HTTP request immediately when cancel completes',
       () async {
@@ -586,8 +649,122 @@ void main() {
       },
     );
 
-    test('retries transient transport exceptions and clamps Retry-After to '
-        'maxBackoff', () async {
+    test(
+      'retries transient transport exceptions for idempotent methods',
+      () async {
+        final logs = <String>[];
+        final sleeps = <Duration>[];
+        var attempts = 0;
+
+        final res = await sendWithRetry(
+          makeContext(logs: logs),
+          (_) async {
+            attempts++;
+            if (attempts == 1) {
+              throw const SocketException('connection reset');
+            }
+            return ShipHttpResponse(statusCode: 200);
+          },
+          () => ShipHttpRequest(
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/apps'),
+          ),
+          maxAttempts: 3,
+          sleep: (delay) async => sleeps.add(delay),
+        );
+
+        expect(res.statusCode, 200);
+        expect(attempts, 2);
+        expect(sleeps, const [Duration(seconds: 1)]);
+      },
+    );
+
+    test('does not repeat POST or PATCH after a 5xx or a transport failure, '
+        'which the server may already have acted on', () async {
+      final logs = <String>[];
+      var attempts = 0;
+
+      final res = await sendWithRetry(
+        makeContext(logs: logs),
+        (_) async {
+          attempts++;
+          return ShipHttpResponse(statusCode: 503);
+        },
+        () => ShipHttpRequest(
+          method: 'POST',
+          uri: Uri.parse('https://api.example.com/v1/certificates'),
+        ),
+        sleep: (_) async {},
+      );
+      expect(res.statusCode, 503);
+      expect(attempts, 1);
+
+      for (final error in <Exception>[
+        const SocketException('connection reset'),
+        const ShipHttpException('timed out', isTransient: true),
+        TimeoutException('slow'),
+      ]) {
+        attempts = 0;
+        await expectLater(
+          sendWithRetry(
+            makeContext(logs: logs),
+            (_) {
+              attempts++;
+              return Future<ShipHttpResponse>.error(error);
+            },
+            () => ShipHttpRequest(
+              method: 'PATCH',
+              uri: Uri.parse('https://api.example.com/v1/reviewSubmissions/1'),
+            ),
+            sleep: (_) async {},
+          ),
+          throwsA(isA<ShipHttpException>()),
+        );
+        expect(attempts, 1, reason: '$error');
+      }
+      expect(logs, isEmpty);
+    });
+
+    test('repeats any method on 429, and POST on 5xx when the caller says it '
+        'is safe to repeat', () async {
+      final logs = <String>[];
+      var attempts = 0;
+
+      final throttled = await sendWithRetry(
+        makeContext(logs: logs),
+        (_) async {
+          attempts++;
+          return ShipHttpResponse(statusCode: attempts == 1 ? 429 : 201);
+        },
+        () => ShipHttpRequest(
+          method: 'POST',
+          uri: Uri.parse('https://api.example.com/v1/devices'),
+        ),
+        sleep: (_) async {},
+      );
+      expect(throttled.statusCode, 201);
+      expect(attempts, 2);
+
+      attempts = 0;
+      final token = await sendWithRetry(
+        makeContext(logs: logs),
+        (_) async {
+          attempts++;
+          return ShipHttpResponse(statusCode: attempts == 1 ? 502 : 200);
+        },
+        () => ShipHttpRequest(
+          method: 'POST',
+          uri: Uri.parse('https://oauth2.example.com/token'),
+        ),
+        retryNonIdempotent: true,
+        sleep: (_) async {},
+      );
+      expect(token.statusCode, 200);
+      expect(attempts, 2);
+    });
+
+    test('waits the whole Retry-After even past maxBackoff, and returns a '
+        'response that asks for longer than maxRetryAfter', () async {
       final logs = <String>[];
       final sleeps = <Duration>[];
       var attempts = 0;
@@ -596,32 +773,44 @@ void main() {
         makeContext(logs: logs),
         (_) async {
           attempts++;
-          if (attempts == 1) {
-            throw const SocketException('connection reset');
-          }
-          if (attempts == 2) {
-            return ShipHttpResponse(
-              statusCode: 429,
-              headers: const {'retry-after': '9999'},
-            );
-          }
-          return ShipHttpResponse(statusCode: 200);
+          return attempts == 1
+              ? ShipHttpResponse(
+                  statusCode: 429,
+                  headers: const {'retry-after': '60'},
+                )
+              : ShipHttpResponse(statusCode: 200);
         },
         () => ShipHttpRequest(
-          method: 'POST',
-          uri: Uri.parse('https://api.example.com/upload'),
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/apps'),
         ),
-        maxAttempts: 3,
         maxBackoff: const Duration(seconds: 15),
         sleep: (delay) async => sleeps.add(delay),
       );
-
       expect(res.statusCode, 200);
-      expect(attempts, 3);
-      expect(sleeps, const [
-        Duration(seconds: 1),
-        Duration(seconds: 15),
-      ]);
+      expect(sleeps, const [Duration(seconds: 60)]);
+
+      attempts = 0;
+      sleeps.clear();
+      final tooLong = await sendWithRetry(
+        makeContext(logs: logs),
+        (_) async {
+          attempts++;
+          return ShipHttpResponse(
+            statusCode: 429,
+            headers: const {'retry-after': '9999'},
+          );
+        },
+        () => ShipHttpRequest(
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/apps'),
+        ),
+        sleep: (delay) async => sleeps.add(delay),
+      );
+      expect(tooLong.statusCode, 429);
+      expect(attempts, 1);
+      expect(sleeps, isEmpty);
+      expect(logs.last, contains('not retrying'));
     });
 
     test(
@@ -656,7 +845,7 @@ void main() {
               method: 'GET',
               uri: Uri.parse('https://api.example.com/poll'),
             ),
-            maxBackoff: const Duration(minutes: 10),
+            maxRetryAfter: const Duration(minutes: 10),
           ),
           throwsA(
             isA<ShipHttpException>().having(

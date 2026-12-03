@@ -633,6 +633,63 @@ void main() {
       expect(seenUris.single.queryParameters['limit'], '50');
     });
 
+    test(
+      'sends /v2/... to App Store Connect v2 rather than under /v1/',
+      () async {
+        final seenUris = <Uri>[];
+        final client = AscApiClient(
+          key: const ResolvedAscApiKey(
+            keyId: 'KEY1',
+            issuerId: 'ISS1',
+            privateKeyPem: 'unused',
+          ),
+          signer: _FakeJwtSigner(),
+          transport: (req) async {
+            seenUris.add(req.uri);
+            return ShipHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(utf8.encode('{"data":[]}')),
+            );
+          },
+        );
+
+        await client.getJson(makeContext(), '/v2/inAppPurchases/1');
+        await client.getJson(makeContext(), 'apps');
+        expect(seenUris.map((uri) => uri.path), [
+          '/v2/inAppPurchases/1',
+          '/v1/apps',
+        ]);
+      },
+    );
+
+    test('creates a resource once: a POST that answered 5xx is not repeated, '
+        'since App Store Connect may have created it', () async {
+      var attempts = 0;
+      final client = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (req) async {
+          attempts++;
+          return ShipHttpResponse(statusCode: 504);
+        },
+        sleep: (_) async {},
+      );
+
+      await expectLater(
+        client.postJson(makeContext(), '/v1/certificates', const {
+          'data': {'type': 'certificates'},
+        }),
+        throwsA(
+          isA<ShipHttpException>().having((e) => e.statusCode, 'status', 504),
+        ),
+      );
+      expect(attempts, 1);
+    });
+
     test('getPaginated follows links.next, enforces same-origin, detects '
         'cycles, and enforces maxPages', () async {
       final seen = <Uri>[];

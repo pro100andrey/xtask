@@ -16,6 +16,27 @@ import 'secret.dart';
 /// Default HTTP status codes considered transient by [sendWithRetry].
 const defaultRetryStatusCodes = <int>{429, 500, 502, 503, 504};
 
+/// Methods [sendWithRetry] repeats after an ambiguous failure.
+///
+/// RFC 9110 calls these idempotent: sending one twice leaves the server as
+/// sending it once would. A `POST` or `PATCH` that timed out, or answered
+/// `5xx`, may still have been carried out, and repeating it is how a second
+/// certificate or a second review submission gets created. A retried `DELETE`
+/// may answer `404` for what its first attempt removed; the caller reads that.
+const idempotentHttpMethods = <String>{
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'PUT',
+  'DELETE',
+};
+
+/// The longest `Retry-After` [sendWithRetry] waits for by default.
+///
+/// Longer than any backoff of its own, because the server's number is the one
+/// that works: retrying before it only spends an attempt on another `429`.
+const defaultMaxRetryAfter = Duration(minutes: 5);
+
 /// Upper bound (one year in seconds) applied by [parseRetryAfter] so huge
 /// integer headers cannot overflow 64-bit [Duration] microseconds.
 const int maxRetryAfterSeconds = 365 * 86400;
@@ -102,6 +123,12 @@ final class ShipHttpRequest {
   final int? contentLength;
 
   /// Optional per-request total deadline.
+  ///
+  /// When omitted, [DartIoShipHttpClient] gives a request with an in-memory
+  /// body its `defaultTimeout`, and a [bodyStream] upload its `idleTimeout`
+  /// instead: how long a multi-hundred-megabyte upload takes depends on the
+  /// uplink, so the only deadline that does not cut off a healthy one is
+  /// "nothing moved for this long".
   final Duration? timeout;
 
   /// Optional cancellation trigger (for example [VerbContext.interrupted])
@@ -178,6 +205,7 @@ final class DartIoShipHttpClient {
     HttpClient? client,
     this.connectionTimeout = const Duration(seconds: 30),
     this.defaultTimeout = const Duration(minutes: 5),
+    this.idleTimeout = const Duration(minutes: 5),
     this.followRedirects = false,
     this.maxRedirects = 5,
   }) : _ownsClient = client == null,
@@ -185,6 +213,7 @@ final class DartIoShipHttpClient {
          client: client,
          connectionTimeout: connectionTimeout,
          defaultTimeout: defaultTimeout,
+         idleTimeout: idleTimeout,
          maxRedirects: maxRedirects,
        );
 
@@ -192,6 +221,7 @@ final class DartIoShipHttpClient {
     required HttpClient? client,
     required Duration connectionTimeout,
     required Duration defaultTimeout,
+    required Duration idleTimeout,
     required int maxRedirects,
   }) {
     if (connectionTimeout <= Duration.zero) {
@@ -207,6 +237,9 @@ final class DartIoShipHttpClient {
         'defaultTimeout',
         'must be positive',
       );
+    }
+    if (idleTimeout <= Duration.zero) {
+      throw ArgumentError.value(idleTimeout, 'idleTimeout', 'must be positive');
     }
     if (maxRedirects < 0) {
       throw ArgumentError.value(
@@ -224,8 +257,14 @@ final class DartIoShipHttpClient {
   /// TCP/TLS connection timeout used when creating the default [HttpClient].
   final Duration connectionTimeout;
 
-  /// Default per-request timeout when [ShipHttpRequest.timeout] is omitted.
+  /// Total deadline for a request with an in-memory body whose
+  /// [ShipHttpRequest.timeout] is omitted.
   final Duration defaultTimeout;
+
+  /// How long a [ShipHttpRequest.bodyStream] upload without its own
+  /// [ShipHttpRequest.timeout] may go without a byte sent or received before
+  /// it is abandoned.
+  final Duration idleTimeout;
 
   /// Whether redirects are followed automatically.
   final bool followRedirects;
@@ -235,12 +274,15 @@ final class DartIoShipHttpClient {
 
   /// Sends [request] and returns its [ShipHttpResponse].
   ///
-  /// Enforces a single total deadline (`request.timeout ?? defaultTimeout`)
-  /// across connection, request streaming, response headers, and response body
-  /// reading, and aborts the underlying socket immediately if
-  /// [ShipHttpRequest.cancel] completes.
+  /// A request with [ShipHttpRequest.timeout], or with an in-memory body, gets
+  /// one total deadline (that timeout, else [defaultTimeout]) across
+  /// connecting, sending, and reading the response. A streaming upload without
+  /// its own timeout is abandoned only after [idleTimeout] without progress.
+  /// Either way the socket is aborted immediately if [ShipHttpRequest.cancel]
+  /// completes.
   Future<ShipHttpResponse> send(ShipHttpRequest request) async {
-    final timeout = request.timeout ?? defaultTimeout;
+    final totalTimeout =
+        request.timeout ?? (request.bodyStream == null ? defaultTimeout : null);
     final target = _redactedTarget(request.uri);
     final outcome = Completer<ShipHttpResponse>();
 
@@ -279,15 +321,35 @@ final class DartIoShipHttpClient {
       }
     }
 
-    final timer = Timer(timeout, () {
-      failOnce(
-        ShipHttpException(
-          'HTTP ${request.method} $target timed out after '
-          '${_formatDelay(timeout)}',
-          isTransient: true,
-        ),
-      );
-    });
+    Timer? timer;
+    var progress = _noop;
+    if (totalTimeout != null) {
+      timer = Timer(totalTimeout, () {
+        failOnce(
+          ShipHttpException(
+            'HTTP ${request.method} $target timed out after '
+            '${_formatDelay(totalTimeout)}',
+            isTransient: true,
+          ),
+        );
+      });
+    } else {
+      void armIdleTimer() {
+        timer?.cancel();
+        timer = Timer(idleTimeout, () {
+          failOnce(
+            ShipHttpException(
+              'HTTP ${request.method} $target made no progress for '
+              '${_formatDelay(idleTimeout)}',
+              isTransient: true,
+            ),
+          );
+        });
+      }
+
+      progress = armIdleTimer;
+      armIdleTimer();
+    }
 
     CancelSlot? cancelSlot;
     if (request.cancel case final cancelFuture?) {
@@ -370,6 +432,7 @@ final class DartIoShipHttpClient {
             unawaited(
               opened.flush().then<void>(
                 (_) {
+                  progress();
                   flushing = false;
                   needsPause = false;
                   if (aborted || needsCancel || done.isCompleted) {
@@ -444,6 +507,7 @@ final class DartIoShipHttpClient {
         }
 
         final ioResponse = await opened.close();
+        progress();
         if (aborted) {
           unawaited(
             ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
@@ -456,7 +520,10 @@ final class DartIoShipHttpClient {
         final done = Completer<void>();
         bodyDone = done;
         responseSub = ioResponse.listen(
-          builder.add,
+          (chunk) {
+            progress();
+            builder.add(chunk);
+          },
           onDone: () {
             if (!done.isCompleted) {
               done.complete();
@@ -538,7 +605,7 @@ final class DartIoShipHttpClient {
       return await outcome.future;
     } finally {
       aborted = true;
-      timer.cancel();
+      timer?.cancel();
       cancelSlot?.clear();
       unawaited(uploadSub?.cancel().catchError((Object _) {}));
       uploadSub = null;
@@ -608,10 +675,18 @@ Duration? parseRetryAfter(String? headerValue, {DateTime? now}) {
 /// transient HTTP statuses (`429`, `500`, `502`, `503`, `504`) and transient
 /// transport failures.
 ///
+/// Only [idempotentHttpMethods] are repeated after a `5xx` or a transport
+/// failure, because for any other method the first attempt may have been
+/// carried out. A `429` is repeated for every method: the server refused the
+/// request without acting on it. [retryNonIdempotent] lifts the restriction
+/// for a caller that knows its request is safe to send twice, such as an
+/// OAuth token exchange.
+///
 /// Rebuilds the request via [buildRequest] before each attempt so single-use
-/// [ShipHttpRequest.bodyStream] uploads can be retried cleanly. Honors
-/// `Retry-After` headers (clamped to [maxBackoff]) and cancels immediately on
-/// [VerbContext.isInterrupted] / [VerbContext.interrupted].
+/// [ShipHttpRequest.bodyStream] uploads can be retried cleanly. Waits the
+/// `Retry-After` a response names, up to [maxRetryAfter]; a response that asks
+/// for longer is returned as it is rather than retried early. Cancels
+/// immediately on [VerbContext.isInterrupted] / [VerbContext.interrupted].
 Future<ShipHttpResponse> sendWithRetry(
   VerbContext context,
   ShipHttpTransport transport,
@@ -619,7 +694,9 @@ Future<ShipHttpResponse> sendWithRetry(
   int maxAttempts = 4,
   Duration initialBackoff = const Duration(seconds: 1),
   Duration maxBackoff = const Duration(seconds: 30),
+  Duration maxRetryAfter = defaultMaxRetryAfter,
   Set<int> retryStatusCodes = defaultRetryStatusCodes,
+  bool retryNonIdempotent = false,
   Future<void> Function(Duration delay)? sleep,
   DateTime Function()? now,
 }) async {
@@ -636,6 +713,13 @@ Future<ShipHttpResponse> sendWithRetry(
   if (maxBackoff < Duration.zero) {
     throw ArgumentError.value(maxBackoff, 'maxBackoff', 'must not be negative');
   }
+  if (maxRetryAfter < Duration.zero) {
+    throw ArgumentError.value(
+      maxRetryAfter,
+      'maxRetryAfter',
+      'must not be negative',
+    );
+  }
 
   for (var attempt = 1; attempt <= maxAttempts; attempt++) {
     if (context.isInterrupted) {
@@ -644,6 +728,10 @@ Future<ShipHttpResponse> sendWithRetry(
     final bound = _withInterruptionCancel(buildRequest(), context.interrupted);
     final request = bound.request;
     final target = _redactedTarget(request.uri);
+    final repeatable =
+        retryNonIdempotent ||
+        idempotentHttpMethods.contains(request.method.toUpperCase());
+    final lastAttempt = attempt == maxAttempts;
 
     try {
       final response = await _raceTransportWithInterrupt(
@@ -654,8 +742,10 @@ Future<ShipHttpResponse> sendWithRetry(
       if (context.isInterrupted) {
         throw const ShipHttpException('HTTP request cancelled (interrupted)');
       }
-      if (!retryStatusCodes.contains(response.statusCode) ||
-          attempt == maxAttempts) {
+      final status = response.statusCode;
+      if (!retryStatusCodes.contains(status) ||
+          lastAttempt ||
+          (status != 429 && !repeatable)) {
         return response;
       }
 
@@ -663,10 +753,17 @@ Future<ShipHttpResponse> sendWithRetry(
         response.header('retry-after'),
         now: now?.call(),
       );
-      final delay = _clampDelay(
-        retryAfter ?? _exponentialBackoff(initialBackoff, attempt),
-        maxBackoff,
-      );
+      if (retryAfter != null && retryAfter > maxRetryAfter) {
+        context.log(
+          'HTTP $status on ${request.method} $target asks to wait '
+          '${_formatDelay(retryAfter)}, longer than '
+          '${_formatDelay(maxRetryAfter)}; not retrying',
+        );
+        return response;
+      }
+      final delay =
+          retryAfter ??
+          _clampDelay(_exponentialBackoff(initialBackoff, attempt), maxBackoff);
       context.log(
         'HTTP ${response.statusCode} on ${request.method} $target; '
         'retrying (attempt ${attempt + 1}/$maxAttempts) after '
@@ -680,7 +777,8 @@ Future<ShipHttpResponse> sendWithRetry(
       bound.dispose();
       if (context.isInterrupted ||
           !error.isTransient ||
-          attempt == maxAttempts) {
+          lastAttempt ||
+          !repeatable) {
         rethrow;
       }
       final delay = _clampDelay(
@@ -698,7 +796,7 @@ Future<ShipHttpResponse> sendWithRetry(
       }
     } on SocketException catch (error) {
       bound.dispose();
-      if (context.isInterrupted || attempt == maxAttempts) {
+      if (context.isInterrupted || lastAttempt || !repeatable) {
         throw ShipHttpException(
           'HTTP ${request.method} $target failed: '
           '${_sanitizeErrorMessage(error.message, request.uri)}',
@@ -720,7 +818,7 @@ Future<ShipHttpResponse> sendWithRetry(
       }
     } on HttpException catch (error) {
       bound.dispose();
-      if (context.isInterrupted || attempt == maxAttempts) {
+      if (context.isInterrupted || lastAttempt || !repeatable) {
         throw ShipHttpException(
           'HTTP ${request.method} $target failed: '
           '${_sanitizeErrorMessage(error.message, request.uri)}',
@@ -742,7 +840,7 @@ Future<ShipHttpResponse> sendWithRetry(
       }
     } on TimeoutException {
       bound.dispose();
-      if (context.isInterrupted || attempt == maxAttempts) {
+      if (context.isInterrupted || lastAttempt || !repeatable) {
         throw ShipHttpException(
           'HTTP ${request.method} $target timed out',
           isTransient: true,
