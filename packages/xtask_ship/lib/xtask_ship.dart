@@ -26,6 +26,7 @@
 /// ```
 library;
 
+export 'src/_internal.dart' show InterruptTeardownRunner;
 export 'src/android_build.dart'
     show
         AndroidBuildResult,
@@ -48,17 +49,9 @@ export 'src/android_config.dart'
         PlayReleaseStatus,
         PlayTrack,
         ServiceAccountPlayAuth,
-        validateAndroidEnvVarName,
-        validateAndroidFlavor,
-        validateAndroidPackageName;
+        googlePlayReleaseNameMaxChars;
 export 'src/android_signing.dart'
-    show
-        AndroidSigningSession,
-        escapeJavaPropertiesValue,
-        formatAndroidKeyProperties,
-        keytoolStorePasswordEnvVar,
-        verifyAndroidSignature,
-        withAndroidSigning;
+    show AndroidSigningSession, verifyAndroidSignature, withAndroidSigning;
 export 'src/apple_build.dart'
     show
         AppleArtifactVerification,
@@ -92,18 +85,13 @@ export 'src/apple_provisioning.dart'
         AscBundleId,
         AscCertificate,
         AscDevice,
-        AscProfile,
-        buildPkcs12,
-        generateRsaCsr;
+        AscProfile;
 export 'src/apple_signing.dart'
     show
         AppleSigningSession,
         ProvisioningProfileInfo,
         buildExportOptionsPlist,
         inspectProvisioningProfile,
-        parseKeychainSearchList,
-        parseProvisioningProfileJson,
-        parseProvisioningProfilePlist,
         withAppleSigning;
 export 'src/apple_store.dart'
     show
@@ -127,7 +115,6 @@ export 'src/cert_vault.dart'
         VaultBackend,
         VaultEntryKind,
         VaultPlatform,
-        validateVaultRelativePath,
         withGitVault;
 export 'src/certs_verbs.dart'
     show
@@ -149,54 +136,18 @@ export 'src/certs_verbs.dart'
 export 'src/crypto.dart'
     show
         Aes256GcmCipher,
-        AesGcmOutput,
-        Asn1Element,
         CryptoException,
-        EcPrivateKey,
-        Es256JwtSigner,
         FastlaneMatchCipher,
         FastlaneMatchKdf,
         FastlaneMatchV2Cipher,
         JwtSigner,
-        PemBlock,
-        Rs256JwtSigner,
-        RsaPrivateKey,
-        VaultCipher,
-        aes256CbcDecrypt,
-        aes256CbcEncrypt,
-        aes256DecryptBlock,
-        aes256EncryptBlock,
-        aes256GcmDecrypt,
-        aes256GcmEncrypt,
-        base64UrlDecode,
-        base64UrlNoPaddingEncode,
-        buildJwt,
-        constantTimeEquals,
-        decodePem,
-        decodePemBlocks,
-        derElementToBigInt,
-        derElementToOid,
-        derEncodeInteger,
-        derEncodeLength,
-        derEncodeSequence,
-        derEncodeTag,
-        ecdsaDerToRaw,
-        ecdsaP256SignDeterministic,
-        ecdsaP256Verify,
-        ecdsaRawToDer,
-        generateSecurePassword,
-        parseDer,
-        parseDerSequence,
-        pbkdf2HmacSha256,
-        rs256Verify;
+        VaultCipher;
 export 'src/direct_release.dart'
     show directReleaseUpload, generateSha256Sums, shipDirectRelease;
 export 'src/google_play.dart'
     show
         GooglePlayClient,
         GooglePlayUploadResult,
-        googleJwtBearerGrantType,
-        googlePlayPublisherScope,
         googlePlayUpload,
         uploadToGooglePlay;
 export 'src/http_transport.dart'
@@ -205,11 +156,7 @@ export 'src/http_transport.dart'
         ShipHttpException,
         ShipHttpRequest,
         ShipHttpResponse,
-        ShipHttpTransport,
-        defaultRetryStatusCodes,
-        maxRetryAfterSeconds,
-        parseRetryAfter,
-        sendWithRetry;
+        ShipHttpTransport;
 export 'src/microsoft_store.dart'
     show
         MicrosoftStoreClient,
@@ -220,9 +167,6 @@ export 'src/microsoft_store.dart'
         msstoreCliUpload,
         uploadToMicrosoftStore;
 export 'src/platform.dart' show ShipHost;
-export 'src/plist.dart' show parseBinaryPlist, parsePlistBytes, parsePlistXml;
-export 'src/polling.dart'
-    show PollOutcome, PollResult, cancellableDelay, pollUntil;
 export 'src/release_notes.dart'
     show
         ChangelogReleaseNotes,
@@ -245,7 +189,6 @@ export 'src/secret.dart'
         SecretException,
         SecretSource,
         ShipException,
-        ciMaskMinimumLength,
         emitCiMask,
         materializeSecretFile,
         resolveSecretBytes,
@@ -258,15 +201,12 @@ export 'src/version.dart'
         FixedBuildNumber,
         GitCommitCountBuildNumber,
         PubspecBuildNumber,
-        androidMaxVersionCode,
-        msixMaxComponent,
         resolveAppVersion;
 export 'src/windows_build.dart'
     show
         WindowsArtifactInfo,
         buildWindowsInstaller,
         buildWindowsMsix,
-        generateAppxManifestXml,
         verifyWindowsArtifact,
         windowsBuildInstaller,
         windowsBuildMsix;
@@ -292,25 +232,6 @@ export 'src/windows_config.dart'
 export 'src/windows_signing.dart'
     show
         WindowsSigningSession,
-        defaultWindowsKitsRoot,
-        locateWindowsSdkTool,
         signWindowsBinary,
         verifyWindowsSignature,
         withWindowsSigning;
-export 'src/zip.dart'
-    show
-        ZipCompressionMethod,
-        ZipEntry,
-        ZipEntryHeader,
-        ZipException,
-        ZipReader,
-        ZipWriter,
-        crc32,
-        defaultMaxEntryUncompressedBytes,
-        defaultMaxTotalUncompressedBytes,
-        readZipBytes,
-        readZipFile,
-        validateZipEntryName,
-        writeZipBytes,
-        writeZipFile,
-        zipDirectory;

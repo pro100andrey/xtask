@@ -327,7 +327,6 @@ Future<T> withWindowsSigning<T>(
           powershellPath: shellPath,
           pfxPath: pfxFile.path,
           password: resolvedPassword,
-          host: host,
           interruptTeardown: interruptTeardown,
         );
 
@@ -347,7 +346,6 @@ Future<T> withWindowsSigning<T>(
               context,
               powershellPath: shellPath,
               thumbprint: imported.thumbprint,
-              host: host,
               interruptTeardown: interruptTeardown,
             );
           }
@@ -625,7 +623,6 @@ Future<({String thumbprint, bool imported})> _importEphemeralPfx(
   required String powershellPath,
   required String pfxPath,
   required String password,
-  required ShipHost? host,
   required InterruptTeardownRunner? interruptTeardown,
 }) async {
   final result = await context.capture(
@@ -648,7 +645,6 @@ Future<({String thumbprint, bool imported})> _importEphemeralPfx(
         context,
         powershellPath: powershellPath,
         thumbprint: parsed.thumbprint,
-        host: host,
         interruptTeardown: interruptTeardown,
       );
     }
@@ -662,7 +658,6 @@ Future<({String thumbprint, bool imported})> _importEphemeralPfx(
         context,
         powershellPath: powershellPath,
         thumbprint: parsed.thumbprint,
-        host: host,
         interruptTeardown: interruptTeardown,
       );
     }
@@ -705,7 +700,6 @@ Future<void> _removeEphemeralCert(
   VerbContext context, {
   required String powershellPath,
   required String thumbprint,
-  required ShipHost? host,
   required InterruptTeardownRunner? interruptTeardown,
 }) async {
   try {
@@ -720,7 +714,6 @@ Future<void> _removeEphemeralCert(
       ],
       workingDirectory: context.root,
       env: {'XTASK_WIN_CERT_THUMBPRINT': thumbprint},
-      host: host,
       interruptTeardown: interruptTeardown,
     );
     if (result != null && result.exitCode != ExitCode.success) {

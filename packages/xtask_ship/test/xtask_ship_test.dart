@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/windows_build.dart' show generateAppxManifestXml;
+import 'package:xtask_ship/src/zip.dart' show ZipEntry, writeZipFile;
 import 'package:xtask_ship/xtask_ship.dart';
 
 void main() {
@@ -110,7 +112,7 @@ void main() {
       expect(verbs, hasLength(16));
     });
 
-    test('chains version, release notes, ZIP, crypto vault, and MSIX manifest '
+    test('chains version, release notes, match ciphers, vault, and MSIX check '
         'end-to-end', () async {
       final root = Directory.systemTemp.createTempSync('xtask_ship_barrel_');
       addTearDown(() => root.deleteSync(recursive: true));
@@ -159,55 +161,6 @@ version: 2.3.4+56
       expect(googlePlayReleaseNotesMaxChars, 500);
       expect(appStoreReleaseNotesMaxChars, 4000);
       expect(microsoftStoreReleaseNotesMaxChars, 1500);
-      expect(maxRetryAfterSeconds, 365 * 86400);
-      expect(defaultMaxEntryUncompressedBytes, 256 * 1024 * 1024);
-      expect(defaultMaxTotalUncompressedBytes, 1024 * 1024 * 1024);
-
-      // Parse XML plist & provisioning profile via barrel exports.
-      const profileXml = '''
-<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-<dict>
-  <key>UUID</key><string>11111111-2222-3333-4444-555555555555</string>
-  <key>Name</key><string>Demo AppStore</string>
-  <key>TeamIdentifier</key><array><string>TEAM123456</string></array>
-  <key>ExpirationDate</key><date>2099-01-01T00:00:00Z</date>
-  <key>Entitlements</key>
-  <dict>
-    <key>application-identifier</key>
-    <string>TEAM123456.com.example.demo</string>
-  </dict>
-</dict>
-</plist>
-''';
-      final parsedPlist =
-          parsePlistBytes(Uint8List.fromList(utf8.encode(profileXml)))!
-              as Map<String, Object?>;
-      expect(parsedPlist['Name'], 'Demo AppStore');
-      expect(
-        (parsePlistXml(profileXml)! as Map<String, Object?>)['UUID'],
-        '11111111-2222-3333-4444-555555555555',
-      );
-      final profileInfo = parseProvisioningProfilePlist(profileXml);
-      expect(profileInfo.uuid, '11111111-2222-3333-4444-555555555555');
-      expect(profileInfo.matchesBundleId('com.example.demo'), isTrue);
-
-      // Binary bplist00 minimal single-boolean fixture via barrel export.
-      final bplistTrailer = Uint8List(32)
-        ..[6] = 1
-        ..[7] = 1;
-      ByteData.sublistView(bplistTrailer)
-        ..setUint64(8, 1)
-        ..setUint64(16, 0)
-        ..setUint64(24, 9);
-      final minimalBplist = Uint8List.fromList([
-        ...ascii.encode('bplist00'),
-        0x09, // true at offset 8
-        0x08, // offset table entry 0 -> 8
-        ...bplistTrailer,
-      ]);
-      expect(parseBinaryPlist(minimalBplist), isTrue);
-      expect(parsePlistBytes(minimalBplist), isTrue);
 
       // FastlaneMatchV2Cipher & const FastlaneMatchCipher.legacyV1() round-trip
       // via barrel exports.
@@ -230,8 +183,8 @@ version: 2.3.4+56
         'match-v1-cert',
       );
 
-      // Build a minimal MSIX ZIP via ZipWriter and verify via
-      // verifyWindowsArtifact.
+      // A minimal MSIX built from the package's own manifest generator and
+      // checked by the public verifyWindowsArtifact.
       const msixConfig = MsixConfig(
         identityName: 'Example.Demo',
         publisher: 'CN=11111111-2222-3333-4444-555555555555',
@@ -258,7 +211,7 @@ version: 2.3.4+56
 
       // Store and audit an encrypted entry in CertVault with Aes256GcmCipher.
       final backend = MemoryVaultBackend();
-      final passphrase = generateSecurePassword();
+      const passphrase = 'vault-passphrase';
       final vault = CertVault(
         backend: backend,
         passphrase: passphrase,

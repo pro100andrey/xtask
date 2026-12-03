@@ -698,7 +698,6 @@ Future<T> withAppleSigning<T>(
               '-s',
               ...originalKeychains,
             ],
-            host: host,
             interruptTeardown: interruptTeardown,
           );
         } on Object {
@@ -710,7 +709,6 @@ Future<T> withAppleSigning<T>(
           await runTeardownCommand(
             context,
             ['security', 'delete-keychain', keychainPath],
-            host: host,
             interruptTeardown: interruptTeardown,
           );
         } on Object {

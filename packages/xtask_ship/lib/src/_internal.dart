@@ -11,16 +11,19 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'platform.dart';
 import 'secret.dart';
 
 final _safeResourceIdPattern = RegExp(r'^[A-Za-z0-9._-]+$');
 final _lineBreakPattern = RegExp(r'\r?\n');
 final _whitespaceRunPattern = RegExp(r'\s+');
 
-/// Callback used by [runTeardownCommand] when [VerbContext.isInterrupted] is
-/// already `true` and the caller wants deterministic test verification instead
-/// of spawning a real teardown subprocess.
+/// Runs a cleanup command after the verb was interrupted, in place of starting
+/// the real process.
+///
+/// `withAppleSigning` and `withWindowsSigning` take one so a test can record
+/// the keychain or certificate-store cleanup of an interrupted run instead of
+/// executing it on the machine running the test. Without one, the cleanup
+/// command is started for real, which is what a release needs.
 typedef InterruptTeardownRunner =
     Future<void> Function(
       List<String> argv, {
@@ -325,15 +328,18 @@ String ensureToolAvailable(
 /// When [VerbContext.isInterrupted] is `false`, delegates to
 /// [VerbContext.capture] (respecting `collectWith` vs `collect`). When
 /// [VerbContext.isInterrupted] is `true` — where `xtask` short-circuits
-/// `context.capture` to a no-op — invokes [interruptTeardown] if provided, or
-/// when [host] is `null` runs a bounded [timeout] (default 5 seconds) direct
-/// subprocess fallback so `Ctrl-C` never leaks machine-global state.
+/// `context.capture` to a no-op — invokes [interruptTeardown] if provided, and
+/// otherwise starts the command itself, bounded by [timeout] (default 5
+/// seconds), so `Ctrl-C` never leaks machine-global state such as the user's
+/// keychain search list.
+///
+/// Tests that interrupt a verb pass [interruptTeardown]; nothing else decides
+/// whether the real command runs.
 Future<Captured?> runTeardownCommand(
   VerbContext context,
   List<String> argv, {
   Map<String, String>? env,
   String? workingDirectory,
-  ShipHost? host,
   InterruptTeardownRunner? interruptTeardown,
   Duration timeout = const Duration(seconds: 5),
 }) async {
@@ -373,12 +379,6 @@ Future<Captured?> runTeardownCommand(
       env: env,
       workingDirectory: workingDirectory,
     );
-    return null;
-  }
-
-  if (host != null) {
-    // Synthetic ShipHost provided in a unit test without an interruptTeardown
-    // hook: never spawn a real host process during tests.
     return null;
   }
 

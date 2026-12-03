@@ -107,7 +107,6 @@ final _ipaInfoPlistPattern = RegExp(r'^Payload/([^/]+\.app)/Info\.plist$');
 final _zipInfoPlistPattern = RegExp(
   r'^((?:[^/]+/)*[^/]+\.app)/(?:Contents/)?Info\.plist$',
 );
-final _zipAppEntryPattern = RegExp(r'^((?:[^/]+/)*[^/]+\.app)/');
 final _safeNotarySubmissionId = RegExp(r'^[A-Za-z0-9-]+$');
 
 /// Builds an iOS `.ipa` archive for [app], optionally installing signing
@@ -2537,43 +2536,6 @@ String _locateExtractedZipApp({
     );
   }
 
-  // Fallback for mocked `ditto` in tests where the archive was not extracted
-  // to disk: inspect ZIP entries directly to locate the top-level `.app`.
-  final archiveApps = <String>{};
-  try {
-    final reader = ZipReader.fromFile(zipFile);
-    for (final header in reader.listEntries()) {
-      if (header.name.startsWith('__MACOSX/')) {
-        continue;
-      }
-      final match = _zipAppEntryPattern.firstMatch(header.name);
-      if (match != null) {
-        final appRel = match.group(1)!;
-        // Ignore nested .app inside another .app bundle.
-        final parentRel = p.posix.dirname(appRel);
-        if (!parentRel
-            .split('/')
-            .any((seg) => seg.toLowerCase().endsWith('.app'))) {
-          archiveApps.add(appRel);
-        }
-      }
-    }
-  } on Object {
-    // Fall through to error below.
-  }
-
-  if (archiveApps.length == 1) {
-    final relSegments = archiveApps.single.split('/');
-    return p.joinAll([scratch.path, ...relSegments]);
-  }
-  if (archiveApps.length > 1) {
-    final sorted = archiveApps.toList()..sort();
-    throw ShipException(
-      'ZIP archive `$artifactPath` contains multiple `.app` bundles '
-      '(${sorted.join(', ')})',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
   throw ShipException(
     'ZIP archive `$artifactPath` does not contain a `.app` bundle to verify',
     exitCode: ExitCode.invalidFile,

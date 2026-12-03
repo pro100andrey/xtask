@@ -1946,7 +1946,7 @@ void main() {
         ]);
         final zipCmds = <_RecordedCmd>[];
         final zipRes = await verifyAppleArtifact(
-          makeContext(commands: zipCmds),
+          makeContext(commands: zipCmds, onCapture: _extractLikeDitto),
           zipFile.path,
           checkCodesign: true,
           host: ShipHost.fake(isMacOS: true),
@@ -2058,4 +2058,22 @@ void main() {
       }
     });
   });
+}
+
+/// Stands in for `ditto -x -k <zip> <dir>`: unpacks the archive the way the
+/// real tool would, so the code under test finds the `.app` on disk.
+Future<Captured> _extractLikeDitto(
+  List<String> argv, {
+  String? workingDirectory,
+  Duration? timeout,
+  String? stdin,
+}) async {
+  if (argv.length >= 5 && argv[0] == 'ditto' && argv[1] == '-x') {
+    for (final entry in readZipFile(File(argv[3])).readAllEntries()) {
+      File(p.join(argv[4], p.joinAll(entry.name.split('/'))))
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(entry.bytes);
+    }
+  }
+  return (exitCode: ExitCode.success, stdout: '', stderr: '');
 }

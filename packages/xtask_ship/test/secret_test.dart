@@ -795,14 +795,13 @@ void main() {
       ]);
       expect(capturedCalls, hasLength(1));
 
-      // When interrupted on fake host without hook, skips spawning host
-      // process.
-      final fakeRes = await runTeardownCommand(
+      // Interrupted without a hook, it starts the command itself; a binary
+      // that does not exist answers null rather than throwing.
+      final fallback = await runTeardownCommand(
         teardownCtx,
         ['nonexistent-binary-for-test'],
-        host: ShipHost.fake(isLinux: true),
       );
-      expect(fakeRes, isNull);
+      expect(fallback, isNull);
     });
   });
 }
