@@ -423,16 +423,32 @@ String _readRawPubspecVersion(
   VerbContext context, {
   required String directory,
 }) {
+  final trimmedDir = directory.trim();
+  if (trimmedDir.isEmpty) {
+    throw const ShipException(
+      'package directory must not be empty',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
   final Directory resolvedDir;
+  final File pubspecFile;
   try {
-    resolvedDir = context.directory(directory);
+    resolvedDir = context.directory(trimmedDir);
+    if (p.isAbsolute(trimmedDir)) {
+      pubspecFile = context.file(p.join(resolvedDir.path, 'pubspec.yaml'));
+    } else {
+      final normalizedDir = p.posix.normalize(trimmedDir);
+      final pubspecRel = normalizedDir == '.' || normalizedDir.isEmpty
+          ? 'pubspec.yaml'
+          : p.posix.join(normalizedDir, 'pubspec.yaml');
+      pubspecFile = context.file(pubspecRel);
+    }
   } on Object catch (error) {
     throw ShipException(
       'invalid package directory `$directory`: $error',
       exitCode: ExitCode.invalidFile,
     );
   }
-  final pubspecFile = File(p.join(resolvedDir.path, 'pubspec.yaml'));
   if (!pubspecFile.existsSync()) {
     throw ShipException(
       'no pubspec.yaml found in `$directory`',

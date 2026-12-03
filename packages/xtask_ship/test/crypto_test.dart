@@ -557,15 +557,21 @@ void main() {
         throwsA(isA<CryptoException>()),
       );
 
-      // FastlaneMatchCipher base64Armor round-trip & acceptBase64=false
+      // FastlaneMatchCipher base64Armor wraps at 64 chars with '\n' and
+      // supports const FastlaneMatchCipher.legacyV1().
       final armored = FastlaneMatchCipher(
         iterations: 200,
         base64Armor: true,
         random: Random(11),
       );
-      final pt = Uint8List.fromList(utf8.encode('match cert payload'));
+      final pt = Uint8List.fromList(utf8.encode('match cert payload ' * 10));
       final b64Cipher = armored.encrypt(pt, 'pass');
-      expect(ascii.decode(b64Cipher), startsWith('U2FsdGVkX1'));
+      final armoredText = ascii.decode(b64Cipher);
+      expect(armoredText, startsWith('U2FsdGVkX1'));
+      expect(armoredText, endsWith('\n'));
+      for (final line in armoredText.trimRight().split('\n')) {
+        expect(line.length, lessThanOrEqualTo(64));
+      }
       expect(armored.decrypt(b64Cipher, 'pass'), pt);
       expect(
         () => FastlaneMatchCipher(
@@ -573,6 +579,73 @@ void main() {
           acceptBase64: false,
         ).decrypt(b64Cipher, 'pass'),
         throwsA(isA<CryptoException>()),
+      );
+
+      const legacyV1 = FastlaneMatchCipher.legacyV1();
+      expect(legacyV1.kdf, FastlaneMatchKdf.evpBytesToKeyMd5);
+      expect(legacyV1.base64Armor, isTrue);
+      final v1Enc = legacyV1.encrypt(pt, 'pass');
+      expect(ascii.decode(v1Enc), startsWith('U2FsdGVkX1'));
+      expect(legacyV1.decrypt(v1Enc, 'pass'), pt);
+
+      // FastlaneMatchV2Cipher (AES-256-GCM + PBKDF2-HMAC-SHA256)
+      final v2Cipher = FastlaneMatchV2Cipher(
+        iterations: 500,
+        random: Random(5),
+      );
+      for (final payload in <Uint8List>[
+        Uint8List(0),
+        Uint8List.fromList(utf8.encode('v2-short')),
+        pt,
+      ]) {
+        final sealed = v2Cipher.encrypt(payload, 'v2-passphrase');
+        expect(ascii.decode(sealed), startsWith(FastlaneMatchV2Cipher.prefix));
+        expect(FastlaneMatchV2Cipher.isV2Payload(sealed), isTrue);
+        expect(v2Cipher.decrypt(sealed, 'v2-passphrase'), payload);
+      }
+
+      // Raw binary V2 and whole-payload Base64 V2 also round-trip.
+      final v2RawCipher = FastlaneMatchV2Cipher(
+        iterations: 500,
+        base64Armor: false,
+        random: Random(6),
+      );
+      final rawSealed = v2RawCipher.encrypt(pt, 'v2-passphrase');
+      expect(FastlaneMatchV2Cipher.isV2Payload(rawSealed), isTrue);
+      expect(v2RawCipher.decrypt(rawSealed, 'v2-passphrase'), pt);
+      expect(v2Cipher.decrypt(rawSealed, 'v2-passphrase'), pt);
+
+      final wholeB64 = Uint8List.fromList(
+        ascii.encode(base64.encode(rawSealed)),
+      );
+      expect(FastlaneMatchV2Cipher.isV2Payload(wholeB64), isTrue);
+      expect(v2Cipher.decrypt(wholeB64, 'v2-passphrase'), pt);
+
+      // Tampering and wrong passphrase fail cleanly without leaking secrets.
+      final v2Sample = v2Cipher.encrypt(pt, 'SUPER_V2_SECRET');
+      try {
+        v2Cipher.decrypt(v2Sample, 'WRONG_V2_SECRET');
+        fail('expected CryptoException');
+      } on CryptoException catch (e) {
+        expect(e.message, isNot(contains('SUPER_V2_SECRET')));
+        expect(e.message, isNot(contains('WRONG_V2_SECRET')));
+      }
+      final tamperedRaw = Uint8List.fromList(rawSealed)
+        ..[rawSealed.length - 1] ^= 0x01;
+      expect(
+        () => v2RawCipher.decrypt(tamperedRaw, 'v2-passphrase'),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => v2Cipher.decrypt(
+          Uint8List.fromList(utf8.encode('not-v2-payload')),
+          'pass',
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => FastlaneMatchV2Cipher(iterations: 0),
+        throwsArgumentError,
       );
 
       // Aes256GcmCipher iteration constructor bounds
@@ -620,7 +693,7 @@ void main() {
         isFalse,
       );
 
-      // RsaPrivateKey rejects even or negative modulus
+      // RsaPrivateKey rejects even, negative, partial CRT, or invalid CRT
       expect(
         () => RsaPrivateKey(
           modulus: BigInt.one << 2048,
@@ -634,6 +707,29 @@ void main() {
           modulus: -(BigInt.one << 2048) - BigInt.one,
           publicExponent: BigInt.from(65537),
           privateExponent: BigInt.from(5),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      final oddMod = (BigInt.one << 512) + BigInt.one;
+      expect(
+        () => RsaPrivateKey(
+          modulus: oddMod,
+          publicExponent: BigInt.from(65537),
+          privateExponent: BigInt.from(5),
+          prime1: BigInt.from(3),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => RsaPrivateKey(
+          modulus: oddMod,
+          publicExponent: BigInt.from(65537),
+          privateExponent: BigInt.from(5),
+          prime1: BigInt.from(3),
+          prime2: BigInt.from(5),
+          exponent1: BigInt.from(1),
+          exponent2: BigInt.from(1),
+          coefficient: BigInt.from(2),
         ),
         throwsA(isA<CryptoException>()),
       );
@@ -681,6 +777,67 @@ void main() {
       ]);
       expect(
         () => EcPrivateKey.fromPkcs8Der(ecExtraAlgParamPkcs8),
+        throwsA(isA<CryptoException>()),
+      );
+
+      // Strict EC SEC1 / PEM curve & context-tag validation
+      final scalarBytes = Uint8List(32)..[31] = 7;
+      final sec1NoCurve = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.one),
+        derEncodeTag(0x04, scalarBytes),
+      ]);
+      final sec1NoCurvePem =
+          '-----BEGIN EC PRIVATE KEY-----\n'
+          '${base64.encode(sec1NoCurve)}\n'
+          '-----END EC PRIVATE KEY-----\n';
+      // SEC1 PEM without EC PARAMETERS and without [0] OID must be rejected!
+      expect(
+        () => EcPrivateKey.fromPem(sec1NoCurvePem),
+        throwsA(isA<CryptoException>()),
+      );
+      // Non-OID EC PARAMETERS (SEQUENCE) must be rejected.
+      final nonOidParamPem =
+          '-----BEGIN EC PARAMETERS-----\n'
+          '${base64.encode(derEncodeSequence(const []))}\n'
+          '-----END EC PARAMETERS-----\n'
+          '$sec1NoCurvePem';
+      expect(
+        () => EcPrivateKey.fromPem(nonOidParamPem),
+        throwsA(isA<CryptoException>()),
+      );
+      // Duplicate EC PARAMETERS blocks must be rejected.
+      final dupParamPem =
+          '-----BEGIN EC PARAMETERS-----\n'
+          '${base64.encode(p256Oid)}\n'
+          '-----END EC PARAMETERS-----\n'
+          '-----BEGIN EC PARAMETERS-----\n'
+          '${base64.encode(p256Oid)}\n'
+          '-----END EC PARAMETERS-----\n'
+          '$sec1NoCurvePem';
+      expect(
+        () => EcPrivateKey.fromPem(dupParamPem),
+        throwsA(isA<CryptoException>()),
+      );
+      // Duplicate [0] curve OID tag in SEC1 DER must be rejected.
+      final dupCurveTagSec1 = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.one),
+        derEncodeTag(0x04, scalarBytes),
+        derEncodeTag(0xa0, p256Oid),
+        derEncodeTag(0xa0, p256Oid),
+      ]);
+      expect(
+        () => EcPrivateKey.fromSec1Der(dupCurveTagSec1),
+        throwsA(isA<CryptoException>()),
+      );
+      // Unknown [2] context tag in SEC1 DER must be rejected.
+      final unknownTagSec1 = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.one),
+        derEncodeTag(0x04, scalarBytes),
+        derEncodeTag(0xa0, p256Oid),
+        derEncodeTag(0xa2, const <int>[0x05, 0x00]),
+      ]);
+      expect(
+        () => EcPrivateKey.fromSec1Der(unknownTagSec1),
         throwsA(isA<CryptoException>()),
       );
     });
@@ -1035,6 +1192,64 @@ void main() {
           matchCipher.decrypt(osslB64File.readAsBytesSync(), passphrase),
           plaintext,
         );
+
+        // 3b. Dart base64Armor -> OpenSSL PBKDF2 -base64 decrypt (multi-line
+        // >= 32 bytes payload so 64-col wrapping is verified by openssl).
+        final longPlaintext = Uint8List.fromList(
+          utf8.encode(
+            '-----BEGIN CERTIFICATE-----\n'
+            '${'MULTILINE_OPENSSL_BASE64_TEST_BLOCK_' * 5}\n'
+            '-----END CERTIFICATE-----\n',
+          ),
+        );
+        final dartB64File = File(p.join(tmp.path, 'dart_pbkdf2.b64'))
+          ..writeAsBytesSync(
+            FastlaneMatchCipher(
+              base64Armor: true,
+            ).encrypt(longPlaintext, passphrase),
+          );
+        final osslB64DecFile = File(p.join(tmp.path, 'ossl_b64_dec.bin'));
+        final b64DecRes = Process.runSync('openssl', [
+          'enc',
+          '-d',
+          '-aes-256-cbc',
+          '-pbkdf2',
+          '-base64',
+          '-pass',
+          'pass:$passphrase',
+          '-in',
+          dartB64File.path,
+          '-out',
+          osslB64DecFile.path,
+        ]);
+        expect(b64DecRes.exitCode, 0, reason: '${b64DecRes.stderr}');
+        expect(osslB64DecFile.readAsBytesSync(), longPlaintext);
+
+        // 3c. const FastlaneMatchCipher.legacyV1() -> OpenSSL -md md5 -base64
+        final dartV1File = File(p.join(tmp.path, 'dart_legacy_v1.b64'))
+          ..writeAsBytesSync(
+            const FastlaneMatchCipher.legacyV1().encrypt(
+              longPlaintext,
+              passphrase,
+            ),
+          );
+        final osslV1DecFile = File(p.join(tmp.path, 'ossl_v1_dec.bin'));
+        final v1DecRes = Process.runSync('openssl', [
+          'enc',
+          '-d',
+          '-aes-256-cbc',
+          '-md',
+          'md5',
+          '-base64',
+          '-pass',
+          'pass:$passphrase',
+          '-in',
+          dartV1File.path,
+          '-out',
+          osslV1DecFile.path,
+        ]);
+        expect(v1DecRes.exitCode, 0, reason: '${v1DecRes.stderr}');
+        expect(osslV1DecFile.readAsBytesSync(), longPlaintext);
 
         // 4. Legacy OpenSSL EVP_BytesToKey (-md md5 and -md sha256)
         final osslMd5File = File(p.join(tmp.path, 'ossl_md5.enc'));

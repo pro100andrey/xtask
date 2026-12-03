@@ -191,8 +191,12 @@ void main() {
         );
         expect(file.path, endsWith('AuthKey_AB12CD34EF.p8'));
         expect(file.readAsStringSync(), testP8Pem);
-        expect(ran, [
-          ['chmod', '0600', file.path],
+        expect(ran, hasLength(1));
+        expect(ran.single, [
+          'chmod',
+          '0600',
+          '--',
+          allOf(contains('.xtask_secret_'), endsWith('AuthKey_AB12CD34EF.p8')),
         ]);
         if (!Platform.isWindows) {
           expect(file.statSync().mode & 0x1FF, 0x180);
@@ -247,7 +251,7 @@ void main() {
       expect(payload, {
         'iss': '69a6de70-1234-47e3-e053-5b8c7c11a4d1',
         'iat': expectedIat,
-        'exp': expectedIat + 1200,
+        'exp': expectedIat + 1080,
         'aud': 'appstoreconnect-v1',
       });
 
@@ -279,12 +283,12 @@ void main() {
       final first = client.bearerToken();
       expect(signer.signCount, 1);
 
-      // Exactly 60 seconds left (1140s elapsed) still reuses cached token.
-      currentTime = currentTime.add(const Duration(seconds: 1140));
+      // Exactly 60 seconds left (1020s elapsed) still reuses cached token.
+      currentTime = currentTime.add(const Duration(seconds: 1020));
       expect(client.bearerToken(), first);
       expect(signer.signCount, 1);
 
-      // 59 seconds left (1141s elapsed) refreshes.
+      // 59 seconds left (1021s elapsed) refreshes.
       currentTime = currentTime.add(const Duration(seconds: 1));
       final second = client.bearerToken();
       expect(second, isNot(first));
@@ -331,6 +335,92 @@ void main() {
         ),
         throwsArgumentError,
       );
+
+      // Multi-line issuerId and maxAttempts < 1 are rejected.
+      expect(
+        () => AscApiClient(
+          key: const ResolvedAscApiKey(
+            keyId: 'KEY1',
+            issuerId: 'ISS1\nINJECTED',
+            privateKeyPem: 'ignored',
+          ),
+          transport: (_) async => ShipHttpResponse(statusCode: 200),
+          signer: _FakeJwtSigner(),
+        ),
+        throwsA(isA<SecretException>()),
+      );
+      expect(
+        () => AscApiClient(
+          key: const ResolvedAscApiKey(
+            keyId: 'KEY1',
+            issuerId: 'ISS1',
+            privateKeyPem: 'ignored',
+          ),
+          transport: (_) async => ShipHttpResponse(statusCode: 200),
+          signer: _FakeJwtSigner(),
+          maxAttempts: 0,
+        ),
+        throwsArgumentError,
+      );
+
+      // Whitespace around keyId / issuerId is trimmed in JWT claims.
+      final trimmedClient = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: '  KEY1  ',
+          issuerId: '  ISS1  ',
+          privateKeyPem: 'ignored',
+        ),
+        transport: (_) async => ShipHttpResponse(statusCode: 200),
+        signer: _FakeJwtSigner(),
+      );
+      final parts = trimmedClient.bearerToken().split('.');
+      final hdr =
+          jsonDecode(utf8.decode(base64UrlDecode(parts[0])))
+              as Map<String, Object?>;
+      final pay =
+          jsonDecode(utf8.decode(base64UrlDecode(parts[1])))
+              as Map<String, Object?>;
+      expect(hdr['kid'], 'KEY1');
+      expect(pay['iss'], 'ISS1');
+    });
+
+    test('clears cached bearer token on HTTP 401 so next call mints a fresh '
+        'JWT', () async {
+      final signer = _FakeJwtSigner();
+      final authHeaders = <String>[];
+      var call = 0;
+      final client = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'ignored',
+        ),
+        signer: signer,
+        now: () => DateTime.utc(2026, 12, 2, 12),
+        transport: (req) async {
+          authHeaders.add(req.headers['Authorization']!);
+          call++;
+          if (call == 1) {
+            return ShipHttpResponse(statusCode: 401);
+          }
+          return ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode('{"data":[]}')),
+          );
+        },
+      );
+
+      await expectLater(
+        client.getJson(makeContext(), '/apps'),
+        throwsA(
+          isA<ShipHttpException>().having((e) => e.statusCode, 'status', 401),
+        ),
+      );
+      expect(signer.signCount, 1);
+
+      await client.getJson(makeContext(), '/apps');
+      expect(signer.signCount, 2);
+      expect(authHeaders[1], isNot(authHeaders[0]));
     });
   });
 
@@ -491,8 +581,10 @@ void main() {
 
       for (final badPath in [
         'https://evil.example.com/v1/apps',
+        'https://user:pass@api.appstoreconnect.apple.com/v1/apps',
         '//evil.example.com/v1/apps',
         '///evil.example.com/v1/apps',
+        'http://[::1',
       ]) {
         await expectLater(
           client.getJson(makeContext(), badPath),
@@ -507,6 +599,213 @@ void main() {
         );
       }
       expect(called, isFalse);
+    });
+
+    test('resolves root-relative /v1/... without doubling and preserves '
+        'repeated queryParametersAll', () async {
+      final seenUris = <Uri>[];
+      final client = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (req) async {
+          seenUris.add(req.uri);
+          return ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode('{"data":[]}')),
+          );
+        },
+      );
+
+      await client.getJson(
+        makeContext(),
+        '/v1/apps?filter[platform]=IOS&filter[platform]=MAC_OS',
+        query: const {'limit': '50'},
+      );
+      expect(seenUris.single.path, '/v1/apps');
+      expect(seenUris.single.queryParametersAll['filter[platform]'], [
+        'IOS',
+        'MAC_OS',
+      ]);
+      expect(seenUris.single.queryParameters['limit'], '50');
+    });
+
+    test('getPaginated follows links.next, enforces same-origin, detects '
+        'cycles, and enforces maxPages', () async {
+      final seen = <Uri>[];
+      var page = 0;
+      final client = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (req) async {
+          seen.add(req.uri);
+          page++;
+          if (page == 1) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  jsonEncode({
+                    'data': [
+                      {'id': '1'},
+                    ],
+                    'links': {
+                      'next':
+                          'https://api.appstoreconnect.apple.com/v1/apps?cursor=p2',
+                    },
+                  }),
+                ),
+              ),
+            );
+          }
+          if (page == 2) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  jsonEncode({
+                    'data': [
+                      {'id': '2'},
+                    ],
+                    'links': {'next': '/v1/apps?cursor=p3'},
+                  }),
+                ),
+              ),
+            );
+          }
+          return ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'data': [
+                    {'id': '3'},
+                  ],
+                  'links': const <String, Object?>{},
+                }),
+              ),
+            ),
+          );
+        },
+      );
+
+      final all = await client.getPaginated(
+        makeContext(),
+        '/apps',
+        query: const {'limit': '1'},
+      );
+      expect(all.map((e) => e['id']).toList(), ['1', '2', '3']);
+      expect(seen.map((u) => u.path).toList(), [
+        '/v1/apps',
+        '/v1/apps',
+        '/v1/apps',
+      ]);
+
+      // Foreign next link is refused.
+      final foreignClient = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (_) async => ShipHttpResponse(
+          statusCode: 200,
+          bodyBytes: Uint8List.fromList(
+            utf8.encode(
+              jsonEncode({
+                'data': const <Object?>[],
+                'links': {'next': 'https://evil.example.com/v1/apps?cursor=2'},
+              }),
+            ),
+          ),
+        ),
+      );
+      await expectLater(
+        foreignClient.getPaginated(makeContext(), '/apps'),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      // Cycle detection.
+      final cyclicClient = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (_) async => ShipHttpResponse(
+          statusCode: 200,
+          bodyBytes: Uint8List.fromList(
+            utf8.encode(
+              jsonEncode({
+                'data': const <Object?>[],
+                'links': {
+                  'next': 'https://api.appstoreconnect.apple.com/v1/apps',
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      await expectLater(
+        cyclicClient.getPaginated(makeContext(), '/apps'),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'cycle',
+            contains('cycle'),
+          ),
+        ),
+      );
+
+      // maxPages cap.
+      var capPage = 0;
+      final endlessClient = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: (_) async {
+          capPage++;
+          return ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'data': const <Object?>[],
+                  'links': {'next': '/v1/apps?cursor=p${capPage + 1}'},
+                }),
+              ),
+            ),
+          );
+        },
+      );
+      await expectLater(
+        endlessClient.getPaginated(makeContext(), '/apps', maxPages: 2),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'exceeded',
+            contains('exceeded 2 pages'),
+          ),
+        ),
+      );
     });
   });
 }

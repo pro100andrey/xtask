@@ -55,6 +55,24 @@ void main() {
         ),
         throwsArgumentError,
       );
+      expect(
+        () => ShipHttpRequest(
+          method: 'POST',
+          uri: Uri.parse('https://a.test'),
+          bodyBytes: Uint8List(4),
+          contentLength: 5,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => DartIoShipHttpClient(connectionTimeout: Duration.zero),
+        throwsArgumentError,
+      );
+      expect(
+        () => DartIoShipHttpClient(defaultTimeout: Duration.zero),
+        throwsArgumentError,
+      );
+      expect(() => DartIoShipHttpClient(maxRedirects: -1), throwsArgumentError);
     });
 
     test('normalizes headers and parses bodyText / jsonMap', () {
@@ -97,6 +115,16 @@ void main() {
         now.subtract(const Duration(seconds: 5)),
       );
       expect(parseRetryAfter(pastDate, now: now), Duration.zero);
+
+      // Huge 64-bit integer seconds must clamp cleanly instead of overflowing.
+      expect(
+        parseRetryAfter('9223372036854775807'),
+        const Duration(seconds: maxRetryAfterSeconds),
+      );
+      expect(
+        parseRetryAfter('999999999999999'),
+        const Duration(seconds: maxRetryAfterSeconds),
+      );
     });
   });
 
@@ -285,6 +313,187 @@ void main() {
         expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
       },
     );
+
+    test('does not follow redirects by default and honors opt-in '
+        'followRedirects: true', () async {
+      server.listen((req) async {
+        if (req.uri.path == '/start') {
+          req.response
+            ..statusCode = HttpStatus.found
+            ..headers.set('Location', '/final');
+          await req.response.close();
+        } else {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write('reached-final');
+          await req.response.close();
+        }
+      });
+
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      expect(client.followRedirects, isFalse);
+      final noFollow = await client.send(
+        ShipHttpRequest(method: 'GET', uri: base.resolve('/start')),
+      );
+      expect(noFollow.statusCode, HttpStatus.found);
+      expect(noFollow.header('location'), '/final');
+
+      final followingClient = DartIoShipHttpClient(
+        defaultTimeout: const Duration(seconds: 5),
+        followRedirects: true,
+      );
+      addTearDown(() => followingClient.close(force: true));
+      final followed = await followingClient.send(
+        ShipHttpRequest(method: 'GET', uri: base.resolve('/start')),
+      );
+      expect(followed.statusCode, HttpStatus.ok);
+      expect(followed.bodyText, 'reached-final');
+    });
+
+    test('cancels upload bodyStream subscription immediately on abort and '
+        'handles errored cancel futures safely', () async {
+      server.listen((req) async {
+        try {
+          await req.drain<void>();
+          await req.response.close();
+        } on Object {
+          // Client aborted mid-upload.
+        }
+      });
+
+      final cancelled = Completer<void>();
+      final controller = StreamController<List<int>>(
+        onCancel: () {
+          if (!cancelled.isCompleted) {
+            cancelled.complete();
+          }
+        },
+      );
+      addTearDown(controller.close);
+      // Emit an initial chunk, then stall waiting for cancel.
+      controller.add(List<int>.filled(1024, 0x41));
+
+      final cancelTrigger = Completer<void>();
+      Timer(const Duration(milliseconds: 30), () {
+        cancelTrigger.completeError(StateError('cancel signal error'));
+      });
+
+      await expectLater(
+        client.send(
+          ShipHttpRequest(
+            method: 'PUT',
+            uri: Uri.parse('http://127.0.0.1:${server.port}/upload'),
+            bodyStream: controller.stream,
+            contentLength: 1024 * 1024,
+            timeout: const Duration(seconds: 5),
+            cancel: cancelTrigger.future,
+          ),
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'cancelled',
+            contains('cancelled'),
+          ),
+        ),
+      );
+      await cancelled.future.timeout(const Duration(seconds: 2));
+    });
+
+    test('handles synchronous StreamController(sync: true) and broadcast '
+        'bodyStream uploads without LateInitializationError or flush/close '
+        'races', () async {
+      final received = <String, List<int>>{};
+      server.listen((req) async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in req) {
+          builder.add(chunk);
+        }
+        received[req.uri.path] = builder.takeBytes();
+        req.response
+          ..statusCode = HttpStatus.created
+          ..write('ok');
+        await req.response.close();
+      });
+
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      final syncChunk1 = utf8.encode('sync-chunk-1-');
+      final syncChunk2 = utf8.encode('sync-chunk-2');
+      late final StreamController<List<int>> syncController;
+      syncController = StreamController<List<int>>(
+        sync: true,
+        onListen: () {
+          syncController
+            ..add(syncChunk1)
+            ..add(syncChunk2);
+          unawaited(syncController.close());
+        },
+      );
+
+      final syncRes = await client.send(
+        ShipHttpRequest(
+          method: 'PUT',
+          uri: base.resolve('/sync-upload'),
+          bodyStream: syncController.stream,
+          contentLength: syncChunk1.length + syncChunk2.length,
+        ),
+      );
+      expect(syncRes.statusCode, HttpStatus.created);
+      expect(
+        utf8.decode(received['/sync-upload']!),
+        'sync-chunk-1-sync-chunk-2',
+      );
+
+      // Broadcast stream where pause() is a no-op and onDone fires while
+      // opened.flush() is still in flight.
+      final bChunk1 = List<int>.filled(8192, 0x42);
+      final bChunk2 = List<int>.filled(8192, 0x43);
+      late final StreamController<List<int>> broadcastController;
+      broadcastController = StreamController<List<int>>.broadcast(
+        sync: true,
+        onListen: () {
+          broadcastController
+            ..add(bChunk1)
+            ..add(bChunk2);
+          unawaited(broadcastController.close());
+        },
+      );
+
+      final bRes = await client.send(
+        ShipHttpRequest(
+          method: 'PUT',
+          uri: base.resolve('/broadcast-upload'),
+          bodyStream: broadcastController.stream,
+          contentLength: bChunk1.length + bChunk2.length,
+        ),
+      );
+      expect(bRes.statusCode, HttpStatus.created);
+      expect(received['/broadcast-upload'], [...bChunk1, ...bChunk2]);
+    });
+
+    test('redacts URI userInfo credentials from transport errors', () async {
+      final unusedPort = server.port;
+      await server.close(force: true);
+      final credUri = Uri.parse(
+        'http://deployuser:SUPER_SECRET_PASS@127.0.0.1:$unusedPort/upload',
+      );
+      await expectLater(
+        client.send(ShipHttpRequest(method: 'GET', uri: credUri)),
+        throwsA(
+          isA<ShipHttpException>()
+              .having(
+                (e) => e.message,
+                'no password',
+                isNot(contains('SUPER_SECRET_PASS')),
+              )
+              .having(
+                (e) => e.message,
+                'no userinfo',
+                isNot(contains('deployuser')),
+              ),
+        ),
+      );
+    });
   });
 
   group('sendWithRetry', () {

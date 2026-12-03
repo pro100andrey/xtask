@@ -798,10 +798,11 @@ void main() {
       expect(
         recordedRun.any(
           (cmd) =>
-              cmd.argv.length == 3 &&
+              cmd.argv.length == 4 &&
               cmd.argv[0] == 'chmod' &&
               cmd.argv[1] == '0600' &&
-              cmd.argv[2].endsWith('vault_ssh_key'),
+              cmd.argv[2] == '--' &&
+              cmd.argv[3].endsWith('vault_ssh_key'),
         ),
         isTrue,
       );

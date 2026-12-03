@@ -189,6 +189,42 @@ void main() {
           ),
         ),
       );
+
+      if (!Platform.isWindows) {
+        final outside = Directory.systemTemp.createTempSync(
+          'xtask_version_out_',
+        );
+        addTearDown(() => outside.deleteSync(recursive: true));
+        final extPubspec = File(p.join(outside.path, 'pubspec.yaml'))
+          ..writeAsStringSync('name: ext\nversion: 9.9.9+1\n');
+
+        File(p.join(root.path, 'pubspec.yaml')).deleteSync();
+        Link(p.join(root.path, 'pubspec.yaml')).createSync(extPubspec.path);
+        expect(
+          () => AppVersion.fromPubspec(ctx),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        final sub = Directory(p.join(root.path, 'apps', 'mobile'))
+          ..createSync(recursive: true);
+        Link(p.join(sub.path, 'pubspec.yaml')).createSync(extPubspec.path);
+        expect(
+          () => AppVersion.fromPubspec(ctx, directory: 'apps/mobile'),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      }
     });
 
     test('resolves EnvBuildNumber and FixedBuildNumber', () async {

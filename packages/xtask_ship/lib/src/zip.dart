@@ -8,6 +8,18 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import '_internal.dart';
+
+/// Default per-entry uncompressed size cap enforced by [ZipReader] (256 MiB).
+const int defaultMaxEntryUncompressedBytes = 256 * 1024 * 1024;
+
+/// Default cumulative uncompressed size cap enforced by [ZipReader] (1 GiB).
+const int defaultMaxTotalUncompressedBytes = 1024 * 1024 * 1024;
+
+const _maxStandardZipEntries = 0xfffe; // 65,534 (< 0xffff ZIP64 sentinel)
+const _maxStandardZipUint32 = 0xfffffffe; // < 0xffffffff ZIP64 sentinel
+const int _streamChunkBytes = 64 * 1024;
+
 /// Exception thrown when a ZIP archive is malformed, unsafe, or unsupported.
 final class ZipException implements Exception {
   /// Creates a [ZipException] with a descriptive [message].
@@ -63,14 +75,18 @@ Uint32List _buildCrc32Table() {
   return table;
 }
 
-/// Computes the unsigned 32-bit IEEE 802.3 CRC-32 checksum of [bytes].
-int crc32(List<int> bytes) {
-  var crc = 0xffffffff;
-  for (final byte in bytes) {
-    crc = _crc32Table[(crc ^ (byte & 0xff)) & 0xff] ^ (crc >>> 8);
+int _crc32Update(int crc, List<int> bytes, [int? length]) {
+  final end = length ?? bytes.length;
+  var c = crc;
+  for (var i = 0; i < end; i++) {
+    c = _crc32Table[(c ^ (bytes[i] & 0xff)) & 0xff] ^ (c >>> 8);
   }
-  return (crc ^ 0xffffffff) & 0xffffffff;
+  return c;
 }
+
+/// Computes the unsigned 32-bit IEEE 802.3 CRC-32 checksum of [bytes].
+int crc32(List<int> bytes) =>
+    (_crc32Update(0xffffffff, bytes) ^ 0xffffffff) & 0xffffffff;
 
 // ---------------------------------------------------------------------------
 // Path Safety & DOS Timestamps
@@ -81,7 +97,8 @@ final _windowsDrivePrefix = RegExp('^[A-Za-z]:');
 /// Validates that [name] is a safe relative POSIX ZIP entry path.
 ///
 /// Rejects empty names, NUL bytes, backslashes, POSIX/Windows absolute paths,
-/// Windows drive prefixes, and any `..` traversal segment.
+/// Windows drive prefixes, `.` or `..` segments, and interior empty segments
+/// (`//`).
 void validateZipEntryName(String name) {
   if (name.isEmpty) {
     throw const ZipException('ZIP entry name must not be empty');
@@ -95,7 +112,21 @@ void validateZipEntryName(String name) {
   if (name.startsWith('/') || _windowsDrivePrefix.hasMatch(name)) {
     throw ZipException('ZIP entry name must be relative: "$name"');
   }
-  for (final segment in name.split('/')) {
+  final body = name.endsWith('/') ? name.substring(0, name.length - 1) : name;
+  if (body.isEmpty) {
+    throw ZipException('ZIP entry name must not be empty: "$name"');
+  }
+  for (final segment in body.split('/')) {
+    if (segment.isEmpty) {
+      throw ZipException(
+        'ZIP entry name must not contain empty path segments ("//"): "$name"',
+      );
+    }
+    if (segment == '.') {
+      throw ZipException(
+        'ZIP entry name must not contain "." segments: "$name"',
+      );
+    }
     if (segment == '..') {
       throw ZipException(
         'ZIP entry name escapes archive root via "..": "$name"',
@@ -347,24 +378,92 @@ Uint8List _inflateBounded(
   return outSink.takeBytes();
 }
 
-String _canonicalOrNearestAncestor(String path) {
-  var probe = p.normalize(path);
-  final tail = <String>[];
-  while (true) {
-    try {
-      final resolved = FileSystemEntity.isDirectorySync(probe)
-          ? Directory(probe).resolveSymbolicLinksSync()
-          : File(probe).resolveSymbolicLinksSync();
-      return tail.isEmpty
-          ? resolved
-          : p.normalize(p.joinAll([resolved, ...tail.reversed]));
-    } on FileSystemException {
-      final parent = p.dirname(probe);
-      if (parent == probe) {
-        return p.canonicalize(path);
+// ---------------------------------------------------------------------------
+// Random-Access ZIP Source Abstraction
+// ---------------------------------------------------------------------------
+
+abstract interface class _ZipReadHandle {
+  int get length;
+
+  Uint8List readRange(int offset, int count);
+}
+
+abstract interface class _ZipSource {
+  T withSession<T>(T Function(_ZipReadHandle handle) action);
+}
+
+final class _BytesReadHandle implements _ZipReadHandle {
+  const _BytesReadHandle(this._bytes);
+
+  final Uint8List _bytes;
+
+  @override
+  int get length => _bytes.length;
+
+  @override
+  Uint8List readRange(int offset, int count) {
+    if (offset < 0 ||
+        count < 0 ||
+        offset > _bytes.length ||
+        count > _bytes.length - offset) {
+      throw const ZipException('ZIP read out of bounds');
+    }
+    return Uint8List.sublistView(_bytes, offset, offset + count);
+  }
+}
+
+final class _BytesZipSource implements _ZipSource {
+  const _BytesZipSource(this._bytes);
+
+  final Uint8List _bytes;
+
+  @override
+  T withSession<T>(T Function(_ZipReadHandle handle) action) =>
+      action(_BytesReadHandle(_bytes));
+}
+
+final class _RafReadHandle implements _ZipReadHandle {
+  const _RafReadHandle(this._raf, this.length);
+
+  final RandomAccessFile _raf;
+
+  @override
+  final int length;
+
+  @override
+  Uint8List readRange(int offset, int count) {
+    if (offset < 0 || count < 0 || offset > length || count > length - offset) {
+      throw const ZipException('ZIP read out of bounds');
+    }
+    if (count == 0) {
+      return Uint8List(0);
+    }
+    _raf.setPositionSync(offset);
+    final out = Uint8List(count);
+    var filled = 0;
+    while (filled < count) {
+      final read = _raf.readIntoSync(out, filled, count);
+      if (read == 0) {
+        throw const ZipException('Unexpected EOF while reading ZIP archive');
       }
-      tail.add(p.basename(probe));
-      probe = parent;
+      filled += read;
+    }
+    return out;
+  }
+}
+
+final class _FileZipSource implements _ZipSource {
+  const _FileZipSource(this._file);
+
+  final File _file;
+
+  @override
+  T withSession<T>(T Function(_ZipReadHandle handle) action) {
+    final raf = _file.openSync();
+    try {
+      return action(_RafReadHandle(raf, raf.lengthSync()));
+    } finally {
+      raf.closeSync();
     }
   }
 }
@@ -376,212 +475,321 @@ String _canonicalOrNearestAncestor(String path) {
 /// Strict, bounds-checked pure-Dart ZIP reader.
 ///
 /// Validates End of Central Directory, Central Directory headers, Local File
-/// Headers, entry path safety (rejecting zip-slip traversal), and CRC-32.
+/// Headers, entry path safety (rejecting zip-slip traversal), non-overlapping
+/// entry spans, zip-bomb uncompressed size caps, and CRC-32.
+///
+/// [ZipReader.fromFile] reads only the EOCD, Central Directory, and the
+/// requested entry ranges on demand via [RandomAccessFile] (closing the file
+/// handle after each operation), keeping memory usage proportional to the
+/// Central Directory rather than the entire archive.
 final class ZipReader {
-  ZipReader._(this._bytes, this._cdOffset, List<_IndexedEntry> entries)
-    : _entries = List.unmodifiable(entries),
-      _byName = Map.unmodifiable(<String, _IndexedEntry>{
-        for (final entry in entries) entry.header.name: entry,
-      });
+  ZipReader._(
+    this._source,
+    this._cdOffset,
+    List<_IndexedEntry> entries, {
+    required this.maxEntryUncompressedBytes,
+    required this.maxTotalUncompressedBytes,
+  }) : _entries = List.unmodifiable(entries),
+       _byName = Map.unmodifiable(<String, _IndexedEntry>{
+         for (final entry in entries) entry.header.name: entry,
+       });
 
   /// Parses a ZIP archive from raw [bytes].
-  factory ZipReader.fromBytes(Uint8List bytes) {
-    final buffer = Uint8List.fromList(bytes);
-    if (buffer.length < 22) {
-      throw const ZipException('ZIP archive is too small to contain EOCD');
-    }
+  factory ZipReader.fromBytes(
+    Uint8List bytes, {
+    int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
+    int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
+  }) => ZipReader._fromSource(
+    _BytesZipSource(Uint8List.fromList(bytes)),
+    maxEntryUncompressedBytes: maxEntryUncompressedBytes,
+    maxTotalUncompressedBytes: maxTotalUncompressedBytes,
+  );
 
-    final eocdOffset = _findEocdOffset(buffer);
-    var diskNumber = _readU16Le(buffer, eocdOffset + 4);
-    var cdDisk = _readU16Le(buffer, eocdOffset + 6);
-    var entriesOnDisk = _readU16Le(buffer, eocdOffset + 8);
-    var totalEntries = _readU16Le(buffer, eocdOffset + 10);
-    var cdSize = _readU32Le(buffer, eocdOffset + 12);
-    var cdOffset = _readU32Le(buffer, eocdOffset + 16);
+  /// Indexes a ZIP archive from [file] without loading the entire file into
+  /// memory.
+  ///
+  /// Opens and closes [file] per indexing or read call so no file descriptor is
+  /// held open between operations.
+  factory ZipReader.fromFile(
+    File file, {
+    int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
+    int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
+  }) => ZipReader._fromSource(
+    _FileZipSource(file),
+    maxEntryUncompressedBytes: maxEntryUncompressedBytes,
+    maxTotalUncompressedBytes: maxTotalUncompressedBytes,
+  );
 
-    if ((diskNumber != 0 && diskNumber != 0xffff) ||
-        (cdDisk != 0 && cdDisk != 0xffff)) {
-      throw const ZipException('Multi-disk ZIP archives are not supported');
-    }
-
-    final needsZip64 =
-        diskNumber == 0xffff ||
-        cdDisk == 0xffff ||
-        entriesOnDisk == 0xffff ||
-        totalEntries == 0xffff ||
-        cdSize == 0xffffffff ||
-        cdOffset == 0xffffffff;
-
-    var cdLimit = eocdOffset;
-    if (needsZip64) {
-      if (eocdOffset < 20 ||
-          _readU32Le(buffer, eocdOffset - 20) != _sigZip64Locator) {
-        throw const ZipException(
-          'Missing ZIP64 End of Central Directory locator',
-        );
-      }
-      final locatorOffset = eocdOffset - 20;
-      final zip64Disk = _readU32Le(buffer, locatorOffset + 4);
-      final zip64EocdOffset = _readU64LeChecked(buffer, locatorOffset + 8);
-      final totalDisks = _readU32Le(buffer, locatorOffset + 16);
-      if (zip64Disk != 0 || totalDisks > 1) {
-        throw const ZipException('Multi-disk ZIP64 archives are not supported');
-      }
-      if (zip64EocdOffset < 0 || zip64EocdOffset + 56 > locatorOffset) {
-        throw const ZipException('ZIP64 EOCD offset out of bounds');
-      }
-      if (_readU32Le(buffer, zip64EocdOffset) != _sigZip64Eocd) {
-        throw const ZipException('Invalid ZIP64 EOCD signature');
-      }
-      final zip64RecordSize = _readU64LeChecked(buffer, zip64EocdOffset + 4);
-      if (zip64RecordSize < 44 ||
-          zip64EocdOffset + 12 + zip64RecordSize > locatorOffset) {
-        throw const ZipException('ZIP64 EOCD record size out of bounds');
-      }
-      diskNumber = _readU32Le(buffer, zip64EocdOffset + 16);
-      cdDisk = _readU32Le(buffer, zip64EocdOffset + 20);
-      entriesOnDisk = _readU64LeChecked(buffer, zip64EocdOffset + 24);
-      totalEntries = _readU64LeChecked(buffer, zip64EocdOffset + 32);
-      cdSize = _readU64LeChecked(buffer, zip64EocdOffset + 40);
-      cdOffset = _readU64LeChecked(buffer, zip64EocdOffset + 48);
-      cdLimit = zip64EocdOffset;
-    }
-
-    if (diskNumber != 0 || cdDisk != 0) {
-      throw const ZipException('Multi-disk ZIP archives are not supported');
-    }
-
-    if (entriesOnDisk != totalEntries) {
-      throw const ZipException('Multi-disk or inconsistent ZIP entry count');
-    }
-    if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > cdLimit) {
-      throw const ZipException('Central Directory bounds exceed archive size');
-    }
-
-    final cdEnd = cdOffset + cdSize;
-    final indexed = <_IndexedEntry>[];
-    final seenNames = <String>{};
-    var pos = cdOffset;
-
-    for (var i = 0; i < totalEntries; i++) {
-      if (pos + 46 > cdEnd) {
-        throw const ZipException('Truncated Central Directory entry header');
-      }
-      if (_readU32Le(buffer, pos) != _sigCentralDirHeader) {
-        throw const ZipException('Invalid Central Directory entry signature');
-      }
-      final flags = _readU16Le(buffer, pos + 8);
-      if ((flags & _flagEncrypted) != 0) {
-        throw const ZipException('Encrypted ZIP entries are not supported');
-      }
-      final methodCode = _readU16Le(buffer, pos + 10);
-      final method = ZipCompressionMethod.fromCode(methodCode);
-      final dosTime = _readU16Le(buffer, pos + 12);
-      final dosDate = _readU16Le(buffer, pos + 14);
-      final expectedCrc = _readU32Le(buffer, pos + 16);
-      var compressedSize = _readU32Le(buffer, pos + 20);
-      var uncompressedSize = _readU32Le(buffer, pos + 24);
-      final nameLen = _readU16Le(buffer, pos + 28);
-      final extraLen = _readU16Le(buffer, pos + 30);
-      final commentLen = _readU16Le(buffer, pos + 32);
-      var entryDisk = _readU16Le(buffer, pos + 34);
-      var localHeaderOffset = _readU32Le(buffer, pos + 42);
-
-      if (entryDisk != 0 && entryDisk != 0xffff) {
-        throw const ZipException('Multi-disk ZIP entries are not supported');
-      }
-
-      final nextPos = pos + 46 + nameLen + extraLen + commentLen;
-      if (nextPos > cdEnd) {
-        throw const ZipException(
-          'Central Directory variable fields exceed directory bounds',
-        );
-      }
-
-      final rawNameBytes = Uint8List.sublistView(
-        buffer,
-        pos + 46,
-        pos + 46 + nameLen,
+  factory ZipReader._fromSource(
+    _ZipSource source, {
+    required int maxEntryUncompressedBytes,
+    required int maxTotalUncompressedBytes,
+  }) {
+    if (maxEntryUncompressedBytes < 0) {
+      throw ArgumentError.value(
+        maxEntryUncompressedBytes,
+        'maxEntryUncompressedBytes',
+        'must be non-negative',
       );
-      final name = _decodeEntryName(rawNameBytes, flags);
-      validateZipEntryName(name);
-      if (!seenNames.add(name)) {
-        throw ZipException('Duplicate ZIP entry name: "$name"');
+    }
+    if (maxTotalUncompressedBytes < 0) {
+      throw ArgumentError.value(
+        maxTotalUncompressedBytes,
+        'maxTotalUncompressedBytes',
+        'must be non-negative',
+      );
+    }
+
+    return source.withSession((handle) {
+      final archiveLength = handle.length;
+      if (archiveLength < 22) {
+        throw const ZipException('ZIP archive is too small to contain EOCD');
       }
 
-      if (compressedSize == 0xffffffff ||
-          uncompressedSize == 0xffffffff ||
-          localHeaderOffset == 0xffffffff ||
-          entryDisk == 0xffff) {
-        final extraStart = pos + 46 + nameLen;
-        final extraEnd = extraStart + extraLen;
-        final zip64 = _parseZip64Extra(
-          buffer,
-          extraStart,
-          extraEnd,
-          needUncompressed: uncompressedSize == 0xffffffff,
-          needCompressed: compressedSize == 0xffffffff,
-          needOffset: localHeaderOffset == 0xffffffff,
-          needDisk: entryDisk == 0xffff,
+      final tailStart = max(0, archiveLength - 22 - 0xffff);
+      final tail = handle.readRange(tailStart, archiveLength - tailStart);
+      final eocdRel = _findEocdOffset(tail);
+      final eocdOffset = tailStart + eocdRel;
+
+      var diskNumber = _readU16Le(tail, eocdRel + 4);
+      var cdDisk = _readU16Le(tail, eocdRel + 6);
+      var entriesOnDisk = _readU16Le(tail, eocdRel + 8);
+      var totalEntries = _readU16Le(tail, eocdRel + 10);
+      var cdSize = _readU32Le(tail, eocdRel + 12);
+      var cdOffset = _readU32Le(tail, eocdRel + 16);
+
+      if ((diskNumber != 0 && diskNumber != 0xffff) ||
+          (cdDisk != 0 && cdDisk != 0xffff)) {
+        throw const ZipException('Multi-disk ZIP archives are not supported');
+      }
+
+      final needsZip64 =
+          diskNumber == 0xffff ||
+          cdDisk == 0xffff ||
+          entriesOnDisk == 0xffff ||
+          totalEntries == 0xffff ||
+          cdSize == 0xffffffff ||
+          cdOffset == 0xffffffff;
+
+      var cdLimit = eocdOffset;
+      if (needsZip64) {
+        if (eocdOffset < 20) {
+          throw const ZipException(
+            'Missing ZIP64 End of Central Directory locator',
+          );
+        }
+        final locatorOffset = eocdOffset - 20;
+        final locator = handle.readRange(locatorOffset, 20);
+        if (_readU32Le(locator, 0) != _sigZip64Locator) {
+          throw const ZipException(
+            'Missing ZIP64 End of Central Directory locator',
+          );
+        }
+        final zip64Disk = _readU32Le(locator, 4);
+        final zip64EocdOffset = _readU64LeChecked(locator, 8);
+        final totalDisks = _readU32Le(locator, 16);
+        if (zip64Disk != 0 || totalDisks > 1) {
+          throw const ZipException(
+            'Multi-disk ZIP64 archives are not supported',
+          );
+        }
+        if (zip64EocdOffset < 0 ||
+            locatorOffset < 56 ||
+            zip64EocdOffset > locatorOffset - 56) {
+          throw const ZipException('ZIP64 EOCD offset out of bounds');
+        }
+        final zip64Eocd = handle.readRange(zip64EocdOffset, 56);
+        if (_readU32Le(zip64Eocd, 0) != _sigZip64Eocd) {
+          throw const ZipException('Invalid ZIP64 EOCD signature');
+        }
+        final zip64RecordSize = _readU64LeChecked(zip64Eocd, 4);
+        if (zip64RecordSize < 44 ||
+            zip64RecordSize > locatorOffset - zip64EocdOffset - 12) {
+          throw const ZipException('ZIP64 EOCD record size out of bounds');
+        }
+        diskNumber = _readU32Le(zip64Eocd, 16);
+        cdDisk = _readU32Le(zip64Eocd, 20);
+        entriesOnDisk = _readU64LeChecked(zip64Eocd, 24);
+        totalEntries = _readU64LeChecked(zip64Eocd, 32);
+        cdSize = _readU64LeChecked(zip64Eocd, 40);
+        cdOffset = _readU64LeChecked(zip64Eocd, 48);
+        cdLimit = zip64EocdOffset;
+      }
+
+      if (diskNumber != 0 || cdDisk != 0) {
+        throw const ZipException('Multi-disk ZIP archives are not supported');
+      }
+      if (entriesOnDisk != totalEntries) {
+        throw const ZipException('Multi-disk or inconsistent ZIP entry count');
+      }
+      if (cdOffset < 0 ||
+          cdSize < 0 ||
+          cdOffset > cdLimit ||
+          cdSize > cdLimit - cdOffset) {
+        throw const ZipException(
+          'Central Directory bounds exceed archive size',
         );
-        if (zip64.$1 != null) {
-          uncompressedSize = zip64.$1!;
-        }
-        if (zip64.$2 != null) {
-          compressedSize = zip64.$2!;
-        }
-        if (zip64.$3 != null) {
-          localHeaderOffset = zip64.$3!;
-        }
-        if (zip64.$4 != null) {
-          entryDisk = zip64.$4!;
-        }
       }
 
-      if (entryDisk != 0) {
-        throw const ZipException('Multi-disk ZIP entries are not supported');
-      }
+      final cdBuffer = handle.readRange(cdOffset, cdSize);
+      final indexed = <_IndexedEntry>[];
+      final seenNames = <String>{};
+      var pos = 0;
 
-      if (localHeaderOffset < 0 || localHeaderOffset + 30 > cdOffset) {
-        throw ZipException(
-          'Local File Header offset out of bounds for "$name"',
+      for (var i = 0; i < totalEntries; i++) {
+        if (pos + 46 > cdSize) {
+          throw const ZipException('Truncated Central Directory entry header');
+        }
+        if (_readU32Le(cdBuffer, pos) != _sigCentralDirHeader) {
+          throw const ZipException('Invalid Central Directory entry signature');
+        }
+        final flags = _readU16Le(cdBuffer, pos + 8);
+        if ((flags & _flagEncrypted) != 0) {
+          throw const ZipException('Encrypted ZIP entries are not supported');
+        }
+        final methodCode = _readU16Le(cdBuffer, pos + 10);
+        final method = ZipCompressionMethod.fromCode(methodCode);
+        final dosTime = _readU16Le(cdBuffer, pos + 12);
+        final dosDate = _readU16Le(cdBuffer, pos + 14);
+        final expectedCrc = _readU32Le(cdBuffer, pos + 16);
+        var compressedSize = _readU32Le(cdBuffer, pos + 20);
+        var uncompressedSize = _readU32Le(cdBuffer, pos + 24);
+        final nameLen = _readU16Le(cdBuffer, pos + 28);
+        final extraLen = _readU16Le(cdBuffer, pos + 30);
+        final commentLen = _readU16Le(cdBuffer, pos + 32);
+        var entryDisk = _readU16Le(cdBuffer, pos + 34);
+        var localHeaderOffset = _readU32Le(cdBuffer, pos + 42);
+
+        if (entryDisk != 0 && entryDisk != 0xffff) {
+          throw const ZipException('Multi-disk ZIP entries are not supported');
+        }
+
+        final nextPos = pos + 46 + nameLen + extraLen + commentLen;
+        if (nextPos > cdSize) {
+          throw const ZipException(
+            'Central Directory variable fields exceed directory bounds',
+          );
+        }
+
+        final rawNameBytes = Uint8List.sublistView(
+          cdBuffer,
+          pos + 46,
+          pos + 46 + nameLen,
         );
-      }
+        final name = _decodeEntryName(rawNameBytes, flags);
+        validateZipEntryName(name);
+        if (!seenNames.add(name)) {
+          throw ZipException('Duplicate ZIP entry name: "$name"');
+        }
 
-      indexed.add(
-        _IndexedEntry(
-          header: ZipEntryHeader(
-            name: name,
-            compressionMethod: method,
-            compressedSize: compressedSize,
-            uncompressedSize: uncompressedSize,
-            crc32: expectedCrc,
-            lastModified: _decodeDosDateTime(dosTime, dosDate),
+        if (compressedSize == 0xffffffff ||
+            uncompressedSize == 0xffffffff ||
+            localHeaderOffset == 0xffffffff ||
+            entryDisk == 0xffff) {
+          final extraStart = pos + 46 + nameLen;
+          final extraEnd = extraStart + extraLen;
+          final zip64 = _parseZip64Extra(
+            cdBuffer,
+            extraStart,
+            extraEnd,
+            needUncompressed: uncompressedSize == 0xffffffff,
+            needCompressed: compressedSize == 0xffffffff,
+            needOffset: localHeaderOffset == 0xffffffff,
+            needDisk: entryDisk == 0xffff,
+          );
+          if (zip64.$1 != null) {
+            uncompressedSize = zip64.$1!;
+          }
+          if (zip64.$2 != null) {
+            compressedSize = zip64.$2!;
+          }
+          if (zip64.$3 != null) {
+            localHeaderOffset = zip64.$3!;
+          }
+          if (zip64.$4 != null) {
+            entryDisk = zip64.$4!;
+          }
+        }
+
+        if (entryDisk != 0) {
+          throw const ZipException('Multi-disk ZIP entries are not supported');
+        }
+        if (localHeaderOffset < 0 ||
+            cdOffset < 30 ||
+            localHeaderOffset > cdOffset - 30) {
+          throw ZipException(
+            'Local File Header offset out of bounds for "$name"',
+          );
+        }
+        if (compressedSize < 0 || uncompressedSize < 0) {
+          throw ZipException('Negative ZIP entry size for "$name"');
+        }
+
+        indexed.add(
+          _IndexedEntry(
+            header: ZipEntryHeader(
+              name: name,
+              compressionMethod: method,
+              compressedSize: compressedSize,
+              uncompressedSize: uncompressedSize,
+              crc32: expectedCrc,
+              lastModified: _decodeDosDateTime(dosTime, dosDate),
+            ),
+            localHeaderOffset: localHeaderOffset,
+            rawNameBytes: Uint8List.fromList(rawNameBytes),
           ),
-          localHeaderOffset: localHeaderOffset,
-          rawNameBytes: Uint8List.fromList(rawNameBytes),
-        ),
-      );
-      pos = nextPos;
-    }
+        );
+        pos = nextPos;
+      }
 
-    if (pos != cdEnd) {
-      throw const ZipException(
-        'Trailing bytes inside Central Directory after declared entries',
-      );
-    }
+      if (pos != cdSize) {
+        throw const ZipException(
+          'Trailing bytes inside Central Directory after declared entries',
+        );
+      }
 
-    return ZipReader._(buffer, cdOffset, indexed);
+      // Reject overlapping local entry spans upfront (defeats overlapping-span
+      // zip bombs in O(N log N) without decompressing any entry). Uses
+      // subtraction checks so huge ZIP64 sizes can never wrap 64-bit ints.
+      if (indexed.length > 1) {
+        final byOffset = List<_IndexedEntry>.of(indexed)
+          ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
+        for (var i = 0; i < byOffset.length - 1; i++) {
+          final prev = byOffset[i];
+          final next = byOffset[i + 1];
+          final gap = next.localHeaderOffset - prev.localHeaderOffset;
+          final minFixed = 30 + prev.rawNameBytes.length;
+          if (gap < minFixed || prev.header.compressedSize > gap - minFixed) {
+            throw ZipException(
+              'Overlapping ZIP entry spans detected between '
+              '"${prev.header.name}" and "${next.header.name}"',
+            );
+          }
+        }
+      }
+
+      return ZipReader._(
+        source,
+        cdOffset,
+        indexed,
+        maxEntryUncompressedBytes: maxEntryUncompressedBytes,
+        maxTotalUncompressedBytes: maxTotalUncompressedBytes,
+      );
+    });
   }
 
-  /// Reads and indexes a ZIP archive from [file].
-  factory ZipReader.fromFile(File file) =>
-      ZipReader.fromBytes(file.readAsBytesSync());
-
-  final Uint8List _bytes;
+  final _ZipSource _source;
   final int _cdOffset;
   final List<_IndexedEntry> _entries;
   final Map<String, _IndexedEntry> _byName;
+
+  /// Maximum uncompressed byte size allowed for any single entry.
+  final int maxEntryUncompressedBytes;
+
+  /// Maximum cumulative uncompressed byte size allowed across decoded entries.
+  final int maxTotalUncompressedBytes;
+
+  var _totalUncompressedRead = 0;
 
   static int _findEocdOffset(Uint8List bytes) {
     final minOffset = max(0, bytes.length - 22 - 0xffff);
@@ -670,59 +878,133 @@ final class ZipReader {
     if (indexed == null) {
       return null;
     }
-    return _decodeEntry(indexed);
+    return _source.withSession(
+      (handle) => _decodeEntryWithHandle(handle, indexed).entry,
+    );
   }
 
   /// Reads and verifies all entries whose names match [predicate].
-  List<ZipEntry> findEntries(bool Function(String name) predicate) =>
-      <ZipEntry>[
-        for (final entry in _entries)
-          if (predicate(entry.header.name)) _decodeEntry(entry),
-      ];
+  List<ZipEntry> findEntries(bool Function(String name) predicate) {
+    final matched = <_IndexedEntry>[
+      for (final entry in _entries)
+        if (predicate(entry.header.name)) entry,
+    ];
+    if (matched.isEmpty) {
+      return const <ZipEntry>[];
+    }
+    return _source.withSession((handle) {
+      final results = <ZipEntry>[];
+      for (final entry in matched) {
+        results.add(_decodeEntryWithHandle(handle, entry).entry);
+      }
+      return results;
+    });
+  }
 
-  /// Reads and verifies every entry in the archive in archive order.
-  List<ZipEntry> readAllEntries() => <ZipEntry>[
-    for (final entry in _entries) _decodeEntry(entry),
-  ];
+  /// Reads and verifies every entry in the archive in archive order, enforcing
+  /// [maxEntryUncompressedBytes], [maxTotalUncompressedBytes], and exact
+  /// non-overlapping local spans.
+  List<ZipEntry> readAllEntries() {
+    if (_entries.isEmpty) {
+      return const <ZipEntry>[];
+    }
+    var declaredTotal = 0;
+    for (final entry in _entries) {
+      final size = entry.header.uncompressedSize;
+      if (size > maxEntryUncompressedBytes) {
+        throw ZipException(
+          'ZIP entry "${entry.header.name}" uncompressed size ($size bytes) '
+          'exceeds limit ($maxEntryUncompressedBytes bytes)',
+        );
+      }
+      if (size > maxTotalUncompressedBytes - declaredTotal) {
+        throw ZipException(
+          'Total ZIP uncompressed size exceeds limit '
+          '($maxTotalUncompressedBytes bytes)',
+        );
+      }
+      declaredTotal += size;
+    }
 
-  ZipEntry _decodeEntry(_IndexedEntry indexed) {
+    return _source.withSession((handle) {
+      final results = <ZipEntry>[];
+      final spans = <(int start, int end, String name)>[];
+      for (final entry in _entries) {
+        final decoded = _decodeEntryWithHandle(handle, entry);
+        spans.add((
+          entry.localHeaderOffset,
+          decoded.dataEnd,
+          entry.header.name,
+        ));
+        results.add(decoded.entry);
+      }
+      if (spans.length > 1) {
+        spans.sort((a, b) => a.$1.compareTo(b.$1));
+        for (var i = 0; i < spans.length - 1; i++) {
+          if (spans[i + 1].$1 < spans[i].$2) {
+            throw ZipException(
+              'Overlapping ZIP entry spans detected between '
+              '"${spans[i].$3}" and "${spans[i + 1].$3}"',
+            );
+          }
+        }
+      }
+      return results;
+    });
+  }
+
+  ({ZipEntry entry, int dataEnd}) _decodeEntryWithHandle(
+    _ZipReadHandle handle,
+    _IndexedEntry indexed,
+  ) {
     final h = indexed.header;
+    if (h.uncompressedSize > maxEntryUncompressedBytes) {
+      throw ZipException(
+        'ZIP entry "${h.name}" uncompressed size (${h.uncompressedSize} '
+        'bytes) exceeds limit ($maxEntryUncompressedBytes bytes)',
+      );
+    }
+    if (h.uncompressedSize >
+        maxTotalUncompressedBytes - _totalUncompressedRead) {
+      throw ZipException(
+        'Cumulative uncompressed ZIP size exceeds limit '
+        '($maxTotalUncompressedBytes bytes) while reading "${h.name}"',
+      );
+    }
+
     final lfh = indexed.localHeaderOffset;
-    if (lfh < 0 || lfh + 30 > _cdOffset) {
+    if (lfh < 0 || _cdOffset < 30 || lfh > _cdOffset - 30) {
       throw ZipException('Local File Header out of bounds for "${h.name}"');
     }
-    if (_readU32Le(_bytes, lfh) != _sigLocalFileHeader) {
+    final lfhBytes = handle.readRange(lfh, 30);
+    if (_readU32Le(lfhBytes, 0) != _sigLocalFileHeader) {
       throw ZipException('Invalid Local File Header signature for "${h.name}"');
     }
-    final localFlags = _readU16Le(_bytes, lfh + 6);
+    final localFlags = _readU16Le(lfhBytes, 6);
     if ((localFlags & _flagEncrypted) != 0) {
       throw ZipException('Encrypted ZIP entry not supported: "${h.name}"');
     }
-    final localMethodCode = _readU16Le(_bytes, lfh + 8);
+    final localMethodCode = _readU16Le(lfhBytes, 8);
     if (localMethodCode != h.compressionMethod.code) {
       throw ZipException(
         'Local/Central compression method mismatch for "${h.name}"',
       );
     }
-    final localCrc = _readU32Le(_bytes, lfh + 14);
-    final localCompressed = _readU32Le(_bytes, lfh + 18);
-    final localUncompressed = _readU32Le(_bytes, lfh + 22);
-    final localNameLen = _readU16Le(_bytes, lfh + 26);
-    final localExtraLen = _readU16Le(_bytes, lfh + 28);
+    final localCrc = _readU32Le(lfhBytes, 14);
+    final localCompressed = _readU32Le(lfhBytes, 18);
+    final localUncompressed = _readU32Le(lfhBytes, 22);
+    final localNameLen = _readU16Le(lfhBytes, 26);
+    final localExtraLen = _readU16Le(lfhBytes, 28);
 
     final nameStart = lfh + 30;
-    final dataStart = nameStart + localNameLen + localExtraLen;
-    if (dataStart > _cdOffset) {
+    if (localNameLen + localExtraLen > _cdOffset - nameStart) {
       throw ZipException(
         'Local File Header variable fields overlap Central Directory for '
         '"${h.name}"',
       );
     }
-    final localNameBytes = Uint8List.sublistView(
-      _bytes,
-      nameStart,
-      nameStart + localNameLen,
-    );
+    final dataStart = nameStart + localNameLen + localExtraLen;
+    final localNameBytes = handle.readRange(nameStart, localNameLen);
     if (!_bytesEqual(localNameBytes, indexed.rawNameBytes)) {
       throw ZipException(
         'Local/Central filename mismatch for "${h.name}"',
@@ -747,25 +1029,25 @@ final class ZipReader {
       }
     }
 
-    final dataEnd = dataStart + h.compressedSize;
-    if (dataEnd > _cdOffset) {
+    if (h.compressedSize < 0 || h.compressedSize > _cdOffset - dataStart) {
       throw ZipException(
         'Compressed entry data overlaps Central Directory for "${h.name}"',
       );
     }
-    final compressed = Uint8List.sublistView(_bytes, dataStart, dataEnd);
+    final dataEnd = dataStart + h.compressedSize;
+    if (h.compressionMethod == ZipCompressionMethod.store &&
+        h.compressedSize != h.uncompressedSize) {
+      throw ZipException('Stored ZIP entry size mismatch for "${h.name}"');
+    }
+    final compressed = handle.readRange(dataStart, h.compressedSize);
 
+    final effectiveMax = min(h.uncompressedSize, maxEntryUncompressedBytes);
     Uint8List uncompressed;
     switch (h.compressionMethod) {
       case ZipCompressionMethod.store:
-        if (h.compressedSize != h.uncompressedSize) {
-          throw ZipException(
-            'Stored ZIP entry size mismatch for "${h.name}"',
-          );
-        }
         uncompressed = Uint8List.fromList(compressed);
       case ZipCompressionMethod.deflate:
-        uncompressed = _inflateBounded(compressed, h.uncompressedSize, h.name);
+        uncompressed = _inflateBounded(compressed, effectiveMax, h.name);
     }
 
     if (uncompressed.length != h.uncompressedSize) {
@@ -784,20 +1066,41 @@ final class ZipReader {
       );
     }
 
-    return ZipEntry(
-      name: h.name,
-      bytes: uncompressed,
-      compressionMethod: h.compressionMethod,
-      lastModified: h.lastModified,
+    _totalUncompressedRead += uncompressed.length;
+
+    return (
+      entry: ZipEntry(
+        name: h.name,
+        bytes: uncompressed,
+        compressionMethod: h.compressionMethod,
+        lastModified: h.lastModified,
+      ),
+      dataEnd: dataEnd,
     );
   }
 }
 
 /// Parses a ZIP archive from raw [bytes].
-ZipReader readZipBytes(Uint8List bytes) => ZipReader.fromBytes(bytes);
+ZipReader readZipBytes(
+  Uint8List bytes, {
+  int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
+  int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
+}) => ZipReader.fromBytes(
+  bytes,
+  maxEntryUncompressedBytes: maxEntryUncompressedBytes,
+  maxTotalUncompressedBytes: maxTotalUncompressedBytes,
+);
 
-/// Parses a ZIP archive from [file].
-ZipReader readZipFile(File file) => ZipReader.fromFile(file);
+/// Indexes a ZIP archive from [file] using bounded random-access reads.
+ZipReader readZipFile(
+  File file, {
+  int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
+  int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
+}) => ZipReader.fromFile(
+  file,
+  maxEntryUncompressedBytes: maxEntryUncompressedBytes,
+  maxTotalUncompressedBytes: maxTotalUncompressedBytes,
+);
 
 // ---------------------------------------------------------------------------
 // ZipWriter
@@ -834,8 +1137,11 @@ final class ZipWriter {
   /// Encodes [entries] into a standard ZIP archive byte buffer.
   static Uint8List writeBytes(Iterable<ZipEntry> entries) {
     final entryList = entries.toList();
-    if (entryList.length > 0xffff) {
-      throw const ZipException('Standard ZIP supports at most 65535 entries');
+    if (entryList.length > _maxStandardZipEntries) {
+      throw const ZipException(
+        'Standard ZIP supports at most $_maxStandardZipEntries entries '
+        'without ZIP64',
+      );
     }
 
     final out = BytesBuilder(copy: false);
@@ -866,13 +1172,18 @@ final class ZipWriter {
         ),
       };
 
-      if (payload.length > 0xffffffff || compressed.length > 0xffffffff) {
-        throw ZipException('ZIP entry exceeds 4 GiB limit: "${entry.name}"');
+      if (payload.length > _maxStandardZipUint32 ||
+          compressed.length > _maxStandardZipUint32) {
+        throw ZipException(
+          'ZIP entry exceeds non-ZIP64 32-bit size limit: "${entry.name}"',
+        );
       }
 
       final localOffset = out.length;
-      if (localOffset > 0xffffffff) {
-        throw const ZipException('ZIP archive exceeds 4 GiB standard limit');
+      if (localOffset > _maxStandardZipUint32) {
+        throw const ZipException(
+          'ZIP archive exceeds non-ZIP64 32-bit offset limit',
+        );
       }
 
       final checksum = crc32(payload);
@@ -910,8 +1221,10 @@ final class ZipWriter {
     }
 
     final cdOffset = out.length;
-    if (cdOffset > 0xffffffff) {
-      throw const ZipException('ZIP Central Directory offset exceeds 4 GiB');
+    if (cdOffset > _maxStandardZipUint32) {
+      throw const ZipException(
+        'ZIP Central Directory offset exceeds non-ZIP64 32-bit limit',
+      );
     }
 
     for (final rec in records) {
@@ -942,8 +1255,10 @@ final class ZipWriter {
     }
 
     final cdSize = out.length - cdOffset;
-    if (cdSize > 0xffffffff) {
-      throw const ZipException('ZIP Central Directory exceeds 4 GiB');
+    if (cdSize > _maxStandardZipUint32) {
+      throw const ZipException(
+        'ZIP Central Directory exceeds non-ZIP64 32-bit limit',
+      );
     }
 
     // End of Central Directory Record (22 bytes)
@@ -966,6 +1281,168 @@ final class ZipWriter {
     file.writeAsBytesSync(bytes, flush: true);
   }
 
+  /// Streams a single uncompressed (Stored) entry from [sourceFile] as
+  /// [entryName] into [outFile] using constant chunked memory (no full-file
+  /// buffering in RAM).
+  ///
+  /// Intended for wrapping large binary packages (such as `.msix` inside
+  /// `.msixupload`) without duplicating multi-hundred-megabyte files in memory.
+  static void writeSingleStoredFile(
+    File sourceFile,
+    String entryName,
+    File outFile, {
+    DateTime? lastModified,
+  }) {
+    validateZipEntryName(entryName);
+    if (entryName.endsWith('/')) {
+      throw ZipException(
+        'Stored file entry name must not be a directory: "$entryName"',
+      );
+    }
+    if (!sourceFile.existsSync() ||
+        !FileSystemEntity.isFileSync(sourceFile.path)) {
+      throw ZipException('Source file does not exist: "${sourceFile.path}"');
+    }
+    if (FileSystemEntity.typeSync(outFile.path, followLinks: false) ==
+        FileSystemEntityType.link) {
+      throw ZipException(
+        'Output ZIP path must not be a symbolic link: "${outFile.path}"',
+      );
+    }
+    final canonicalSource = resolveRealWithAncestors(sourceFile.path);
+    final canonicalOut = resolveRealWithAncestors(outFile.path);
+    if (p.equals(canonicalSource, canonicalOut)) {
+      throw ZipException(
+        'Output ZIP file must not overwrite source file: "${outFile.path}"',
+      );
+    }
+
+    final nameBytes = Uint8List.fromList(utf8.encode(entryName));
+    if (nameBytes.length > 0xffff) {
+      throw ZipException('ZIP entry name exceeds 65535 bytes: "$entryName"');
+    }
+
+    final stat = sourceFile.statSync();
+    final (dosTime, dosDate) = _encodeDosDateTime(
+      (lastModified ?? stat.modified).toUtc(),
+    );
+
+    // Pass 1: compute CRC-32 and exact byte size in 64 KiB chunks.
+    var crcAccum = 0xffffffff;
+    var totalBytes = 0;
+    final chunk = Uint8List(_streamChunkBytes);
+    final inRaf1 = sourceFile.openSync();
+    try {
+      while (true) {
+        final read = inRaf1.readIntoSync(chunk);
+        if (read == 0) {
+          break;
+        }
+        crcAccum = _crc32Update(crcAccum, chunk, read);
+        totalBytes += read;
+        if (totalBytes > _maxStandardZipUint32 ||
+            30 + nameBytes.length + totalBytes > _maxStandardZipUint32) {
+          throw ZipException(
+            'Source file exceeds non-ZIP64 32-bit ZIP limit: '
+            '"${sourceFile.path}"',
+          );
+        }
+      }
+    } finally {
+      inRaf1.closeSync();
+    }
+    final checksum = (crcAccum ^ 0xffffffff) & 0xffffffff;
+
+    // Pass 2: stream Local File Header, payload bytes, CD header, and EOCD.
+    outFile.parent.createSync(recursive: true);
+    final lfh = BytesBuilder(copy: false);
+    _writeU32Le(lfh, _sigLocalFileHeader);
+    _writeU16Le(lfh, 20);
+    _writeU16Le(lfh, _flagUtf8);
+    _writeU16Le(lfh, ZipCompressionMethod.store.code);
+    _writeU16Le(lfh, dosTime);
+    _writeU16Le(lfh, dosDate);
+    _writeU32Le(lfh, checksum);
+    _writeU32Le(lfh, totalBytes);
+    _writeU32Le(lfh, totalBytes);
+    _writeU16Le(lfh, nameBytes.length);
+    _writeU16Le(lfh, 0);
+    lfh.add(nameBytes);
+
+    final cdOffset = lfh.length + totalBytes;
+    final cdAndEocd = BytesBuilder(copy: false);
+    const externalAttrs = 0x81a4 << 16; // -rw-r--r--
+    _writeU32Le(cdAndEocd, _sigCentralDirHeader);
+    _writeU16Le(cdAndEocd, 0x0314);
+    _writeU16Le(cdAndEocd, 20);
+    _writeU16Le(cdAndEocd, _flagUtf8);
+    _writeU16Le(cdAndEocd, ZipCompressionMethod.store.code);
+    _writeU16Le(cdAndEocd, dosTime);
+    _writeU16Le(cdAndEocd, dosDate);
+    _writeU32Le(cdAndEocd, checksum);
+    _writeU32Le(cdAndEocd, totalBytes);
+    _writeU32Le(cdAndEocd, totalBytes);
+    _writeU16Le(cdAndEocd, nameBytes.length);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU32Le(cdAndEocd, externalAttrs);
+    _writeU32Le(cdAndEocd, 0); // localHeaderOffset
+    cdAndEocd.add(nameBytes);
+
+    final cdSize = cdAndEocd.length;
+    _writeU32Le(cdAndEocd, _sigEocd);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU16Le(cdAndEocd, 0);
+    _writeU16Le(cdAndEocd, 1);
+    _writeU16Le(cdAndEocd, 1);
+    _writeU32Le(cdAndEocd, cdSize);
+    _writeU32Le(cdAndEocd, cdOffset);
+    _writeU16Le(cdAndEocd, 0);
+
+    final inRaf2 = sourceFile.openSync();
+    RandomAccessFile? outRaf;
+    var succeeded = false;
+    try {
+      outRaf = outFile.openSync(mode: FileMode.write)
+        ..writeFromSync(lfh.takeBytes());
+      var verifyCrc = 0xffffffff;
+      var writtenBytes = 0;
+      while (true) {
+        final read = inRaf2.readIntoSync(chunk);
+        if (read == 0) {
+          break;
+        }
+        verifyCrc = _crc32Update(verifyCrc, chunk, read);
+        writtenBytes += read;
+        outRaf.writeFromSync(chunk, 0, read);
+      }
+      final finalCrc = (verifyCrc ^ 0xffffffff) & 0xffffffff;
+      if (writtenBytes != totalBytes || finalCrc != checksum) {
+        throw ZipException(
+          'Source file "${sourceFile.path}" changed while streaming into ZIP',
+        );
+      }
+      outRaf
+        ..writeFromSync(cdAndEocd.takeBytes())
+        ..flushSync();
+      succeeded = true;
+    } finally {
+      inRaf2.closeSync();
+      outRaf?.closeSync();
+      if (!succeeded && outRaf != null) {
+        try {
+          if (outFile.existsSync()) {
+            outFile.deleteSync();
+          }
+        } on FileSystemException {
+          // Best-effort cleanup of incomplete ZIP output.
+        }
+      }
+    }
+  }
+
   /// Recursively archives [dir] into [outFile] with POSIX relative paths.
   ///
   /// Refuses symbolic links and refuses writing [outFile] inside [dir].
@@ -985,7 +1462,7 @@ final class ZipWriter {
       );
     }
     final canonicalRoot = dir.resolveSymbolicLinksSync();
-    final canonicalOut = _canonicalOrNearestAncestor(outFile.path);
+    final canonicalOut = resolveRealWithAncestors(outFile.path);
     if (p.equals(canonicalOut, canonicalRoot) ||
         p.isWithin(canonicalRoot, canonicalOut)) {
       throw ZipException(

@@ -64,16 +64,18 @@ void main() {
         }),
       );
 
-      // Falls back to stripping `+build` when changelog omits build number.
+      // Falls back to stripping `+build` when changelog omits build number,
+      // and trims surrounding whitespace from locale.
       final withBuild = await loadReleaseNotes(
         ctx,
-        const ChangelogReleaseNotes(locale: 'en-GB'),
+        const ChangelogReleaseNotes(locale: ' en-GB '),
         version: '1.2.3+45',
       );
       expect(
         withBuild['en-GB'],
         '- Added dark mode.\n- Fixed crash on launch.',
       );
+      expect(withBuild.byLocale.keys.single, 'en-GB');
 
       await expectLater(
         loadReleaseNotes(
@@ -168,6 +170,56 @@ void main() {
         ),
         throwsArgumentError,
       );
+
+      await expectLater(
+        loadReleaseNotes(
+          ctx,
+          const DirectoryReleaseNotes('dup', fileName: 'bad\nname.txt'),
+          version: '1.0.0',
+        ),
+        throwsArgumentError,
+      );
+
+      if (!Platform.isWindows) {
+        final outside = Directory.systemTemp.createTempSync(
+          'xtask_notes_out_',
+        );
+        addTearDown(() => outside.deleteSync(recursive: true));
+        final secretNote = File(p.join(outside.path, 'secret.txt'))
+          ..writeAsStringSync('outside-secret');
+
+        final linkFileDir = Directory(p.join(root.path, 'link_file'))
+          ..createSync();
+        Link(p.join(linkFileDir.path, 'en-US.txt')).createSync(secretNote.path);
+        await expectLater(
+          loadReleaseNotes(
+            ctx,
+            const DirectoryReleaseNotes('link_file'),
+            version: '1.0.0',
+          ),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having((e) => e.message, 'message', contains('symbolic link')),
+          ),
+        );
+
+        final linkSubDir = Directory(p.join(root.path, 'link_dir'))
+          ..createSync();
+        Link(p.join(linkSubDir.path, 'en-US')).createSync(outside.path);
+        await expectLater(
+          loadReleaseNotes(
+            ctx,
+            const DirectoryReleaseNotes('link_dir'),
+            version: '1.0.0',
+          ),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having((e) => e.message, 'message', contains('symbolic link')),
+          ),
+        );
+      }
     });
 
     test('loads InlineReleaseNotes and trims values', () async {

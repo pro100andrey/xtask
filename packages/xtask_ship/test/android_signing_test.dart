@@ -329,9 +329,13 @@ void main() {
       // Repo working tree untouched.
       expect(root.listSync(), isEmpty);
 
-      // chmod 0600 called on keystore.
-      expect(ran.map((r) => r.argv), [
-        ['chmod', '0600', keystorePathDuringBody],
+      // chmod 0600 -- called on staged keystore inside private staging dir.
+      expect(ran, hasLength(1));
+      expect(ran.single.argv, [
+        'chmod',
+        '0600',
+        '--',
+        endsWith(p.basename(keystorePathDuringBody)),
       ]);
 
       // CI masks emitted for passwords and alias.

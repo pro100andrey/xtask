@@ -6,6 +6,8 @@ import 'dart:async';
 
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
+
 /// Outcome of a single polling attempt.
 enum PollOutcome {
   /// Still in progress; continue polling if budget remains.
@@ -102,14 +104,17 @@ Future<void> cancellableDelay(
           },
         ),
       );
-      unawaited(
-        context.interrupted.then((_) {
-          if (!completer.isCompleted) {
-            completer.complete();
-          }
-        }),
-      );
-      await completer.future;
+      final slot = CancelSlot(() {
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      });
+      attachCancelListener(context.interrupted, slot);
+      try {
+        await completer.future;
+      } finally {
+        slot.clear();
+      }
     } else {
       await sleep(delay);
     }
@@ -124,18 +129,18 @@ Future<void> cancellableDelay(
       completer.complete();
     }
   });
-  unawaited(
-    context.interrupted.then((_) {
-      timer.cancel();
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-    }),
-  );
+  final slot = CancelSlot(() {
+    timer.cancel();
+    if (!completer.isCompleted) {
+      completer.complete();
+    }
+  });
+  attachCancelListener(context.interrupted, slot);
   try {
     await completer.future;
   } finally {
     timer.cancel();
+    slot.clear();
   }
 }
 

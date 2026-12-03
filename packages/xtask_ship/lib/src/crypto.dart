@@ -454,6 +454,33 @@ final class RsaPrivateKey {
     if (privateExponent <= BigInt.zero || privateExponent >= modulus) {
       throw const CryptoException('Invalid RSA private exponent');
     }
+    final crtPresent =
+        (prime1 != null ? 1 : 0) +
+        (prime2 != null ? 1 : 0) +
+        (exponent1 != null ? 1 : 0) +
+        (exponent2 != null ? 1 : 0) +
+        (coefficient != null ? 1 : 0);
+    if (crtPresent != 0 && crtPresent != 5) {
+      throw const CryptoException(
+        'RSA CRT parameters must either all be provided or all be omitted',
+      );
+    }
+    if (crtPresent == 5) {
+      final p = prime1!;
+      final q = prime2!;
+      final dP = exponent1!;
+      final dQ = exponent2!;
+      final qInv = coefficient!;
+      if (p <= BigInt.one ||
+          q <= BigInt.one ||
+          dP <= BigInt.zero ||
+          dQ <= BigInt.zero ||
+          qInv <= BigInt.zero ||
+          p * q != modulus ||
+          (qInv * q) % p != BigInt.one) {
+        throw const CryptoException('Invalid RSA CRT parameters');
+      }
+    }
   }
 
   /// Parses an RSA private key from PKCS#1 (`RSA PRIVATE KEY`) or PKCS#8
@@ -831,10 +858,22 @@ final class EcPrivateKey {
     String? externalCurveOid;
     for (final block in blocks) {
       if (block.label == 'EC PARAMETERS') {
-        final paramElem = parseDer(block.bytes);
-        if (paramElem.tag == _tagOid) {
-          externalCurveOid = derElementToOid(paramElem);
+        if (externalCurveOid != null) {
+          throw const CryptoException('Duplicate EC PARAMETERS PEM block');
         }
+        final paramElem = parseDer(block.bytes);
+        if (paramElem.tag != _tagOid) {
+          throw const CryptoException(
+            'Unsupported EC PARAMETERS format; expected named curve OID',
+          );
+        }
+        final oid = derElementToOid(paramElem);
+        if (oid != _oidPrime256v1) {
+          throw const CryptoException(
+            'Unsupported EC curve; only NIST P-256 (prime256v1) is supported',
+          );
+        }
+        externalCurveOid = oid;
       }
     }
     for (final block in blocks) {
@@ -842,12 +881,10 @@ final class EcPrivateKey {
         return EcPrivateKey.fromPkcs8Der(block.bytes);
       }
       if (block.label == 'EC PRIVATE KEY') {
-        if (externalCurveOid != null && externalCurveOid != _oidPrime256v1) {
-          throw const CryptoException(
-            'Unsupported EC curve; only NIST P-256 (prime256v1) is supported',
-          );
-        }
-        return EcPrivateKey.fromSec1Der(block.bytes);
+        return EcPrivateKey.fromSec1Der(
+          block.bytes,
+          requireCurveOid: externalCurveOid == null,
+        );
       }
     }
     throw const CryptoException(
@@ -880,11 +917,18 @@ final class EcPrivateKey {
     final scalar = _bytesToBigInt(fields[1].value);
 
     var sawCurveOid = false;
+    var sawPublicKey = false;
     Uint8List? embeddedPublicKey;
 
     for (var i = 2; i < fields.length; i++) {
       final field = fields[i];
       if (field.tag == _tagContext0Constructed) {
+        if (sawCurveOid) {
+          throw const CryptoException('Duplicate EC curve OID in SEC1 key');
+        }
+        if (sawPublicKey) {
+          throw const CryptoException('Out-of-order SEC1 ECPrivateKey fields');
+        }
         final inner = parseDer(field.value);
         final curveOid = derElementToOid(inner);
         if (curveOid != _oidPrime256v1) {
@@ -894,6 +938,9 @@ final class EcPrivateKey {
         }
         sawCurveOid = true;
       } else if (field.tag == _tagContext1Constructed) {
+        if (sawPublicKey) {
+          throw const CryptoException('Duplicate public key in SEC1 key');
+        }
         final inner = parseDer(field.value);
         if (inner.tag != _tagBitString || inner.value.length < 2) {
           throw const CryptoException('Invalid SEC1 public key BIT STRING');
@@ -902,6 +949,12 @@ final class EcPrivateKey {
           throw const CryptoException('Invalid BIT STRING unused bits');
         }
         embeddedPublicKey = Uint8List.sublistView(inner.value, 1);
+        sawPublicKey = true;
+      } else {
+        throw CryptoException(
+          'Unexpected ASN.1 tag 0x${field.tag.toRadixString(16)} in SEC1 '
+          'ECPrivateKey',
+        );
       }
     }
 
@@ -1183,8 +1236,10 @@ final class Rs256JwtSigner implements JwtSigner {
       final h = (qInv * ((s1 - s2) % p)) % p;
       s = s2 + h * q;
 
-      // Fault-check CRT output against public exponent.
-      if (s.modPow(privateKey.publicExponent, privateKey.modulus) != m) {
+      // Fault-check CRT output against bounds and public exponent.
+      if (s.isNegative ||
+          s >= privateKey.modulus ||
+          s.modPow(privateKey.publicExponent, privateKey.modulus) != m) {
         s = m.modPow(privateKey.privateExponent, privateKey.modulus);
       }
     } else {
@@ -2213,10 +2268,10 @@ Uint8List _evpBytesToKey(
 }
 
 /// OpenSSL `Salted__` AES-256-CBC cipher compatible with `fastlane match`
-/// encrypted git repositories and `openssl enc -aes-256-cbc -pbkdf2`.
+/// Encryption V1 repositories and `openssl enc -aes-256-cbc -pbkdf2`.
 ///
-/// Prefer [Aes256GcmCipher] for new vaults because AES-CBC without a MAC does
-/// not provide ciphertext integrity protection.
+/// Prefer [Aes256GcmCipher] or [FastlaneMatchV2Cipher] for new vaults because
+/// AES-CBC without a MAC does not provide ciphertext integrity protection.
 final class FastlaneMatchCipher implements VaultCipher {
   /// Creates a [FastlaneMatchCipher].
   FastlaneMatchCipher({
@@ -2230,6 +2285,14 @@ final class FastlaneMatchCipher implements VaultCipher {
       throw ArgumentError.value(iterations, 'iterations', 'must be at least 1');
     }
   }
+
+  /// Legacy `fastlane match` Encryption V1 preset (`EVP_BytesToKey` with MD5
+  /// and 64-column Base64 armor).
+  const FastlaneMatchCipher.legacyV1({this.acceptBase64 = true})
+    : kdf = FastlaneMatchKdf.evpBytesToKeyMd5,
+      iterations = defaultIterations,
+      base64Armor = true,
+      _random = null;
 
   /// Default PBKDF2 iteration count matching `openssl enc -pbkdf2`.
   static const defaultIterations = 10000;
@@ -2252,13 +2315,14 @@ final class FastlaneMatchCipher implements VaultCipher {
   /// Iteration count used when [kdf] is [FastlaneMatchKdf.pbkdf2Sha256].
   final int iterations;
 
-  /// Whether [encrypt] base64-encodes the `Salted__` binary output.
+  /// Whether [encrypt] base64-encodes (64-char line-wrapped) the `Salted__`
+  /// binary output.
   final bool base64Armor;
 
   /// Whether [decrypt] also accepts base64-encoded `Salted__` payloads.
   final bool acceptBase64;
 
-  final Random _random;
+  final Random? _random;
 
   static bool _hasSaltedHeader(Uint8List data) {
     if (data.length < 16) {
@@ -2302,7 +2366,7 @@ final class FastlaneMatchCipher implements VaultCipher {
 
   @override
   Uint8List encrypt(Uint8List plaintext, String passphrase) {
-    final salt = _randomBytes(_random, 8);
+    final salt = _randomBytes(_random ?? Random.secure(), 8);
     final (key, iv) = _deriveKeyAndIv(passphrase, salt);
     final encrypted = aes256CbcEncrypt(key: key, iv: iv, plaintext: plaintext);
     final totalLen = 16 + encrypted.length;
@@ -2313,7 +2377,9 @@ final class FastlaneMatchCipher implements VaultCipher {
     if (!base64Armor) {
       return raw;
     }
-    return Uint8List.fromList(ascii.encode(base64.encode(raw)));
+    return Uint8List.fromList(
+      ascii.encode(_wrapBase64Lines(base64.encode(raw))),
+    );
   }
 
   @override
@@ -2344,6 +2410,223 @@ final class FastlaneMatchCipher implements VaultCipher {
     final (key, iv) = _deriveKeyAndIv(passphrase, salt);
     return aes256CbcDecrypt(key: key, iv: iv, ciphertext: body);
   }
+}
+
+/// Authenticated AES-256-GCM cipher for Fastlane `match` Encryption V2.
+///
+/// Wire format:
+/// - ASCII version prefix: `match_encrypted_v2__` (20 bytes).
+/// - Raw payload: `salt(16) || iv(12) || tag(16) || ciphertext(N)`.
+/// - Key derivation: PBKDF2-HMAC-SHA256 (`iterations`, default `10000`,
+///   32-byte AES-256 key).
+/// - AEAD cipher: NIST SP 800-38D AES-256-GCM with 12-byte IV, 16-byte tag,
+///   and empty AAD.
+///
+/// When [base64Armor] is `true` (the default), [encrypt] encodes the binary
+/// payload as Base64 immediately after the literal `match_encrypted_v2__`
+/// prefix (`match_encrypted_v2__<base64(salt || iv || tag || ciphertext)>`).
+/// When [base64Armor] is `false`, [encrypt] emits raw bytes
+/// (`match_encrypted_v2__ || salt || iv || tag || ciphertext`).
+///
+/// When [acceptBase64] is `true`, [decrypt] accepts `match_encrypted_v2__`
+/// followed by Base64 payload, whole-payload Base64 wrapping
+/// `match_encrypted_v2__ || raw`, and raw binary `match_encrypted_v2__ || raw`.
+final class FastlaneMatchV2Cipher implements VaultCipher {
+  /// Creates a [FastlaneMatchV2Cipher].
+  FastlaneMatchV2Cipher({
+    this.iterations = defaultIterations,
+    this.base64Armor = true,
+    this.acceptBase64 = true,
+    Random? random,
+  }) : _random = random ?? Random.secure() {
+    if (iterations < 1) {
+      throw ArgumentError.value(iterations, 'iterations', 'must be at least 1');
+    }
+  }
+
+  /// ASCII version prefix identifying Fastlane `match` V2 payloads.
+  static const prefix = 'match_encrypted_v2__';
+
+  /// Raw ASCII bytes of [prefix] (20 bytes).
+  static const prefixBytes = <int>[
+    0x6d, // m
+    0x61, // a
+    0x74, // t
+    0x63, // c
+    0x68, // h
+    0x5f, // _
+    0x65, // e
+    0x6e, // n
+    0x63, // c
+    0x72, // r
+    0x79, // y
+    0x70, // p
+    0x74, // t
+    0x65, // e
+    0x64, // d
+    0x5f, // _
+    0x76, // v
+    0x32, // 2
+    0x5f, // _
+    0x5f, // _
+  ];
+
+  /// Default PBKDF2-HMAC-SHA256 iteration count.
+  static const defaultIterations = 10000;
+
+  /// Salt length in bytes.
+  static const saltLength = 16;
+
+  /// AES-256-GCM IV length in bytes.
+  static const ivLength = 12;
+
+  /// AES-256-GCM authentication tag length in bytes.
+  static const tagLength = 16;
+
+  static const int _minRawPayloadLength = saltLength + ivLength + tagLength;
+
+  /// PBKDF2-HMAC-SHA256 iteration count.
+  final int iterations;
+
+  /// Whether [encrypt] Base64-encodes the binary payload after [prefix].
+  final bool base64Armor;
+
+  /// Whether [decrypt] accepts Base64-armored V2 payloads.
+  final bool acceptBase64;
+
+  final Random? _random;
+
+  /// Returns `true` if [data] starts with [prefix] or Base64-decodes to bytes
+  /// starting with [prefix].
+  static bool isV2Payload(Uint8List data) {
+    if (_hasV2Prefix(data)) {
+      return true;
+    }
+    final decoded = _tryDecodeBase64Payload(data);
+    return decoded != null && _hasV2Prefix(decoded);
+  }
+
+  static bool _hasV2Prefix(Uint8List data) {
+    if (data.length < prefixBytes.length) {
+      return false;
+    }
+    for (var i = 0; i < prefixBytes.length; i++) {
+      if (data[i] != prefixBytes[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Uint8List? _tryDecodeBase64Payload(Uint8List data) {
+    try {
+      final text = ascii.decode(data).replaceAll(RegExp(r'\s+'), '');
+      if (text.isEmpty) {
+        return null;
+      }
+      return Uint8List.fromList(base64.decode(text));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Uint8List _decryptRawBody(Uint8List raw, String passphrase) {
+    if (raw.length < _minRawPayloadLength) {
+      throw const CryptoException(
+        'Fastlane Match V2 encrypted payload is truncated',
+      );
+    }
+    final salt = Uint8List.sublistView(raw, 0, saltLength);
+    final iv = Uint8List.sublistView(raw, saltLength, saltLength + ivLength);
+    final tag = Uint8List.sublistView(
+      raw,
+      saltLength + ivLength,
+      _minRawPayloadLength,
+    );
+    final body = Uint8List.sublistView(raw, _minRawPayloadLength);
+    final key = pbkdf2HmacSha256(
+      Uint8List.fromList(utf8.encode(passphrase)),
+      salt,
+      iterations: iterations,
+      keyLength: 32,
+    );
+    return aes256GcmDecrypt(key: key, iv: iv, ciphertext: body, tag: tag);
+  }
+
+  @override
+  Uint8List encrypt(Uint8List plaintext, String passphrase) {
+    final rng = _random ?? Random.secure();
+    final salt = _randomBytes(rng, saltLength);
+    final iv = _randomBytes(rng, ivLength);
+    final key = pbkdf2HmacSha256(
+      Uint8List.fromList(utf8.encode(passphrase)),
+      salt,
+      iterations: iterations,
+      keyLength: 32,
+    );
+    final result = aes256GcmEncrypt(key: key, iv: iv, plaintext: plaintext);
+    final rawLen = _minRawPayloadLength + result.ciphertext.length;
+    final raw = Uint8List(rawLen)
+      ..setRange(0, saltLength, salt)
+      ..setRange(saltLength, saltLength + ivLength, iv)
+      ..setRange(saltLength + ivLength, _minRawPayloadLength, result.tag)
+      ..setRange(_minRawPayloadLength, rawLen, result.ciphertext);
+    if (!base64Armor) {
+      return Uint8List(prefixBytes.length + rawLen)
+        ..setRange(0, prefixBytes.length, prefixBytes)
+        ..setRange(prefixBytes.length, prefixBytes.length + rawLen, raw);
+    }
+    return Uint8List.fromList(ascii.encode('$prefix${base64.encode(raw)}'));
+  }
+
+  @override
+  Uint8List decrypt(Uint8List ciphertext, String passphrase) {
+    if (_hasV2Prefix(ciphertext)) {
+      final tail = Uint8List.sublistView(ciphertext, prefixBytes.length);
+      if (acceptBase64) {
+        final decodedTail = _tryDecodeBase64Payload(tail);
+        if (decodedTail != null && decodedTail.length >= _minRawPayloadLength) {
+          try {
+            return _decryptRawBody(decodedTail, passphrase);
+          } on CryptoException {
+            // If raw binary bytes happened to also be valid ASCII base64, fall
+            // through to raw binary check only when raw framing is plausible.
+            if (!base64Armor && tail.length >= _minRawPayloadLength) {
+              return _decryptRawBody(tail, passphrase);
+            }
+            rethrow;
+          }
+        }
+      }
+      return _decryptRawBody(tail, passphrase);
+    }
+
+    if (acceptBase64) {
+      final decodedWhole = _tryDecodeBase64Payload(ciphertext);
+      if (decodedWhole != null && _hasV2Prefix(decodedWhole)) {
+        final raw = Uint8List.sublistView(decodedWhole, prefixBytes.length);
+        return _decryptRawBody(raw, passphrase);
+      }
+    }
+
+    throw const CryptoException(
+      'Expected Fastlane Match V2 header in encrypted payload',
+    );
+  }
+}
+
+String _wrapBase64Lines(String encoded, {int lineLength = 64}) {
+  if (encoded.isEmpty) {
+    return '';
+  }
+  final buf = StringBuffer();
+  for (var i = 0; i < encoded.length; i += lineLength) {
+    final end = min(i + lineLength, encoded.length);
+    buf
+      ..write(encoded.substring(i, end))
+      ..write('\n');
+  }
+  return buf.toString();
 }
 
 // ---------------------------------------------------------------------------

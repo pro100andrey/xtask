@@ -241,6 +241,13 @@ void main() {
     test('rejects zip-slip path traversal on write and on read', () {
       const hostilePaths = <String>[
         '',
+        '.',
+        './',
+        './evil.txt',
+        'foo/./bar.txt',
+        'foo/.',
+        'foo//bar.txt',
+        'foo//',
         '../evil.txt',
         'foo/../../evil.txt',
         'foo/bar/..',
@@ -559,6 +566,353 @@ void main() {
       final multiDisk = buildZip64WithSentinels(zip64DiskNumber: 1);
       expect(() => readZipBytes(multiDisk), throwsA(isA<ZipException>()));
     });
+
+    test('enforces configurable per-entry and cumulative zip-bomb caps and '
+        'rejects overlapping local spans', () {
+      final zipBytes = writeZipBytes(<ZipEntry>[
+        ZipEntry(name: 'a.bin', bytes: Uint8List(60)),
+        ZipEntry(name: 'b.bin', bytes: Uint8List(60)),
+      ]);
+
+      // Per-entry cap rejects entry exceeding maxEntryUncompressedBytes.
+      final entryCapped = readZipBytes(
+        zipBytes,
+        maxEntryUncompressedBytes: 50,
+      );
+      expect(
+        () => entryCapped.readEntry('a.bin'),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'exceeds limit',
+            contains('exceeds limit'),
+          ),
+        ),
+      );
+      expect(entryCapped.readAllEntries, throwsA(isA<ZipException>()));
+
+      // Cumulative cap allows single 60-byte entry, rejects second (120 > 100).
+      final totalCapped1 = readZipBytes(
+        zipBytes,
+        maxTotalUncompressedBytes: 100,
+      );
+      expect(totalCapped1.readEntry('a.bin')!.bytes.length, 60);
+      expect(
+        () => totalCapped1.readEntry('b.bin'),
+        throwsA(isA<ZipException>()),
+      );
+
+      final totalCapped2 = readZipBytes(
+        zipBytes,
+        maxTotalUncompressedBytes: 100,
+      );
+      expect(totalCapped2.readAllEntries, throwsA(isA<ZipException>()));
+
+      // Overlapping local spans: two CD entries pointing at the same offset 0.
+      final payload = utf8.encode('shared');
+      final checksum = crc32(payload);
+      final nameA = utf8.encode('a.txt');
+      final nameB = utf8.encode('b.txt');
+      void u16(BytesBuilder b, int v) =>
+          b.add(<int>[v & 0xff, (v >>> 8) & 0xff]);
+      void u32(BytesBuilder b, int v) => b.add(<int>[
+        v & 0xff,
+        (v >>> 8) & 0xff,
+        (v >>> 16) & 0xff,
+        (v >>> 24) & 0xff,
+      ]);
+      final bomb = BytesBuilder(copy: false);
+      // Single LFH at offset 0
+      u32(bomb, 0x04034b50);
+      u16(bomb, 20);
+      u16(bomb, 0x0800);
+      u16(bomb, 0);
+      u16(bomb, 0);
+      u16(bomb, 0x0021);
+      u32(bomb, checksum);
+      u32(bomb, payload.length);
+      u32(bomb, payload.length);
+      u16(bomb, nameA.length);
+      u16(bomb, 0);
+      bomb
+        ..add(nameA)
+        ..add(payload);
+      final cdOff = bomb.length;
+      for (final n in [nameA, nameB]) {
+        u32(bomb, 0x02014b50);
+        u16(bomb, 0x0314);
+        u16(bomb, 20);
+        u16(bomb, 0x0800);
+        u16(bomb, 0);
+        u16(bomb, 0);
+        u16(bomb, 0x0021);
+        u32(bomb, checksum);
+        u32(bomb, payload.length);
+        u32(bomb, payload.length);
+        u16(bomb, n.length);
+        u16(bomb, 0);
+        u16(bomb, 0);
+        u16(bomb, 0);
+        u16(bomb, 0);
+        u32(bomb, 0);
+        u32(bomb, 0); // Both point to localHeaderOffset 0!
+        bomb.add(n);
+      }
+      final cdSz = bomb.length - cdOff;
+      u32(bomb, 0x06054b50);
+      u16(bomb, 0);
+      u16(bomb, 0);
+      u16(bomb, 2);
+      u16(bomb, 2);
+      u32(bomb, cdSz);
+      u32(bomb, cdOff);
+      u16(bomb, 0);
+
+      expect(
+        () => readZipBytes(bomb.takeBytes()),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'overlapping',
+            contains('Overlapping'),
+          ),
+        ),
+      );
+    });
+
+    test('rejects crafted ZIP64 entries with huge compressedSize without '
+        '64-bit integer overflow and checks Store size before reading', () {
+      void u16(BytesBuilder b, int v) =>
+          b.add(<int>[v & 0xff, (v >>> 8) & 0xff]);
+      void u32(BytesBuilder b, int v) => b.add(<int>[
+        v & 0xff,
+        (v >>> 8) & 0xff,
+        (v >>> 16) & 0xff,
+        (v >>> 24) & 0xff,
+      ]);
+      void u64(BytesBuilder b, int v) {
+        u32(b, v & 0xffffffff);
+        u32(b, v ~/ 0x100000000);
+      }
+
+      // Max 53-bit value accepted by _readU64LeChecked (0x001fffffffffffff).
+      const hugeCompressedSize = 0x001fffffffffffff;
+      Uint8List buildHugeCompressedZip64({required bool twoEntries}) {
+        final payload = utf8.encode('hi');
+        final checksum = crc32(payload);
+        final name1 = utf8.encode('one.txt');
+        final name2 = utf8.encode('two.txt');
+
+        final out = BytesBuilder(copy: false);
+        // LFH 1
+        final lfh1Offset = out.length;
+        u32(out, 0x04034b50);
+        u16(out, 45);
+        u16(out, 0x0800);
+        u16(out, 0);
+        u16(out, 0);
+        u16(out, 0x0021);
+        u32(out, checksum);
+        u32(out, 0xffffffff);
+        u32(out, payload.length);
+        u16(out, name1.length);
+        u16(out, 0);
+        out
+          ..add(name1)
+          ..add(payload);
+
+        var lfh2Offset = 0;
+        if (twoEntries) {
+          lfh2Offset = out.length;
+          u32(out, 0x04034b50);
+          u16(out, 45);
+          u16(out, 0x0800);
+          u16(out, 0);
+          u16(out, 0);
+          u16(out, 0x0021);
+          u32(out, checksum);
+          u32(out, payload.length);
+          u32(out, payload.length);
+          u16(out, name2.length);
+          u16(out, 0);
+          out
+            ..add(name2)
+            ..add(payload);
+        }
+
+        final cdOffset = out.length;
+        // ZIP64 extra field for entry 1 carrying hugeCompressedSize.
+        final extra1 = BytesBuilder(copy: false);
+        u16(extra1, 0x0001);
+        u16(extra1, 8);
+        u64(extra1, hugeCompressedSize);
+        final extra1Bytes = extra1.takeBytes();
+
+        // CDH 1
+        u32(out, 0x02014b50);
+        u16(out, 0x032d);
+        u16(out, 45);
+        u16(out, 0x0800);
+        u16(out, 0);
+        u16(out, 0);
+        u16(out, 0x0021);
+        u32(out, checksum);
+        u32(out, 0xffffffff); // triggers ZIP64 compressedSize lookup
+        u32(out, payload.length);
+        u16(out, name1.length);
+        u16(out, extra1Bytes.length);
+        u16(out, 0);
+        u16(out, 0);
+        u16(out, 0);
+        u32(out, 0);
+        u32(out, lfh1Offset);
+        out
+          ..add(name1)
+          ..add(extra1Bytes);
+
+        if (twoEntries) {
+          // CDH 2
+          u32(out, 0x02014b50);
+          u16(out, 0x032d);
+          u16(out, 45);
+          u16(out, 0x0800);
+          u16(out, 0);
+          u16(out, 0);
+          u16(out, 0x0021);
+          u32(out, checksum);
+          u32(out, payload.length);
+          u32(out, payload.length);
+          u16(out, name2.length);
+          u16(out, 0);
+          u16(out, 0);
+          u16(out, 0);
+          u16(out, 0);
+          u32(out, 0);
+          u32(out, lfh2Offset);
+          out.add(name2);
+        }
+
+        final cdSize = out.length - cdOffset;
+        final count = twoEntries ? 2 : 1;
+        u32(out, 0x06054b50);
+        u16(out, 0);
+        u16(out, 0);
+        u16(out, count);
+        u16(out, count);
+        u32(out, cdSize);
+        u32(out, cdOffset);
+        u16(out, 0);
+        return out.takeBytes();
+      }
+
+      // Two-entry archive: rejected immediately by overflow-safe overlap check.
+      expect(
+        () => readZipBytes(buildHugeCompressedZip64(twoEntries: true)),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'overlapping',
+            contains('Overlapping'),
+          ),
+        ),
+      );
+
+      // Single-entry archive: rejected by overflow-safe CD overlap check
+      // before allocating/reading.
+      final singleReader = readZipBytes(
+        buildHugeCompressedZip64(twoEntries: false),
+      );
+      expect(
+        () => singleReader.readEntry('one.txt'),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'overlaps CD',
+            contains('overlaps Central Directory'),
+          ),
+        ),
+      );
+
+      // Corrupt Stored entry where compressedSize != uncompressedSize (both
+      // within CD bounds) is rejected with Stored size mismatch.
+      final rawStore = _craftRawStoreZip('bad_store.txt', utf8.encode('12345'));
+      final badStore = Uint8List.fromList(rawStore);
+      // Reduce uncompressedSize in both LFH and CDH from 5 to 3 while leaving
+      // compressedSize = 5.
+      const lfhLen = 30 + 'bad_store.txt'.length + 5;
+      badStore[22] = 3;
+      badStore[lfhLen + 24] = 3;
+      expect(
+        () => readZipBytes(badStore).readEntry('bad_store.txt'),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'stored size mismatch',
+            contains('Stored ZIP entry size mismatch'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'ZipReader.fromFile reads small entries via RandomAccessFile and '
+      'ZipWriter.writeSingleStoredFile streams multi-chunk files cleanly',
+      () {
+        final tmp = Directory.systemTemp.createTempSync('xtask_zip_stream_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        // Stream a 200 KiB file (> 3 chunks of 64 KiB) into a stored ZIP.
+        final sourcePayload = Uint8List.fromList(
+          List<int>.generate(200 * 1024 + 137, (i) => (i * 31 + 7) & 0xff),
+        );
+        final msixFile = File(p.join(tmp.path, 'app.msix'))
+          ..writeAsBytesSync(sourcePayload);
+        final uploadZip = File(p.join(tmp.path, 'app.msixupload'));
+        final stamp = DateTime.utc(2026, 8, 20, 12, 34, 56);
+
+        ZipWriter.writeSingleStoredFile(
+          msixFile,
+          'app.msix',
+          uploadZip,
+          lastModified: stamp,
+        );
+
+        final reader = readZipFile(uploadZip);
+        final headers = reader.listEntries();
+        expect(headers, hasLength(1));
+        expect(headers.single.name, 'app.msix');
+        expect(headers.single.compressionMethod, ZipCompressionMethod.store);
+        expect(headers.single.uncompressedSize, sourcePayload.length);
+        expect(headers.single.compressedSize, sourcePayload.length);
+
+        final entry = reader.readEntry('app.msix')!;
+        expect(entry.bytes, sourcePayload);
+        expect(entry.lastModified, stamp);
+
+        // Refuses directory entry name, missing source, or overwriting source.
+        expect(
+          () => ZipWriter.writeSingleStoredFile(msixFile, 'dir/', uploadZip),
+          throwsA(isA<ZipException>()),
+        );
+        expect(
+          () => ZipWriter.writeSingleStoredFile(
+            File(p.join(tmp.path, 'missing.msix')),
+            'app.msix',
+            uploadZip,
+          ),
+          throwsA(isA<ZipException>()),
+        );
+        expect(
+          () => ZipWriter.writeSingleStoredFile(msixFile, 'app.msix', msixFile),
+          throwsA(isA<ZipException>()),
+        );
+
+        if (hasUnzip) {
+          final res = Process.runSync('unzip', ['-t', uploadZip.path]);
+          expect(res.exitCode, 0, reason: '${res.stdout} ${res.stderr}');
+        }
+      },
+    );
   });
 
   group(

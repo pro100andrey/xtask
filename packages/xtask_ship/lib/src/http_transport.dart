@@ -9,11 +9,16 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'polling.dart';
 import 'secret.dart';
 
 /// Default HTTP status codes considered transient by [sendWithRetry].
 const defaultRetryStatusCodes = <int>{429, 500, 502, 503, 504};
+
+/// Upper bound (one year in seconds) applied by [parseRetryAfter] so huge
+/// integer headers cannot overflow 64-bit [Duration] microseconds.
+const int maxRetryAfterSeconds = 365 * 86400;
 
 /// Exception thrown on transport-level HTTP errors, timeouts, or cancellation.
 final class ShipHttpException extends ShipException {
@@ -61,6 +66,15 @@ final class ShipHttpRequest {
         contentLength,
         'contentLength',
         'must be non-negative',
+      );
+    }
+    if (bodyBytes != null &&
+        contentLength != null &&
+        bodyBytes!.length != contentLength) {
+      throw ArgumentError.value(
+        contentLength,
+        'contentLength',
+        'must match bodyBytes.length (${bodyBytes!.length})',
       );
     }
     if (timeout != null && timeout! <= Duration.zero) {
@@ -156,15 +170,53 @@ typedef ShipHttpTransport =
 final class DartIoShipHttpClient {
   /// Creates a client wrapping [client] (or a fresh [HttpClient] owned by this
   /// instance).
+  ///
+  /// Defaults [followRedirects] to `false` so authenticated requests never
+  /// silently follow cross-host or scheme-downgrading redirects unless opted
+  /// in explicitly.
   DartIoShipHttpClient({
     HttpClient? client,
     this.connectionTimeout = const Duration(seconds: 30),
     this.defaultTimeout = const Duration(minutes: 5),
-    this.followRedirects = true,
+    this.followRedirects = false,
     this.maxRedirects = 5,
   }) : _ownsClient = client == null,
-       _client =
-           client ?? (HttpClient()..connectionTimeout = connectionTimeout);
+       _client = _initHttpClient(
+         client: client,
+         connectionTimeout: connectionTimeout,
+         defaultTimeout: defaultTimeout,
+         maxRedirects: maxRedirects,
+       );
+
+  static HttpClient _initHttpClient({
+    required HttpClient? client,
+    required Duration connectionTimeout,
+    required Duration defaultTimeout,
+    required int maxRedirects,
+  }) {
+    if (connectionTimeout <= Duration.zero) {
+      throw ArgumentError.value(
+        connectionTimeout,
+        'connectionTimeout',
+        'must be positive',
+      );
+    }
+    if (defaultTimeout <= Duration.zero) {
+      throw ArgumentError.value(
+        defaultTimeout,
+        'defaultTimeout',
+        'must be positive',
+      );
+    }
+    if (maxRedirects < 0) {
+      throw ArgumentError.value(
+        maxRedirects,
+        'maxRedirects',
+        'must be non-negative',
+      );
+    }
+    return client ?? (HttpClient()..connectionTimeout = connectionTimeout);
+  }
 
   final HttpClient _client;
   final bool _ownsClient;
@@ -193,15 +245,29 @@ final class DartIoShipHttpClient {
     final outcome = Completer<ShipHttpResponse>();
 
     HttpClientRequest? ioRequest;
+    StreamSubscription<List<int>>? uploadSub;
+    Completer<void>? uploadDone;
     StreamSubscription<List<int>>? responseSub;
     Completer<void>? bodyDone;
     var aborted = false;
 
+    void cancelSubscriptions() {
+      if (uploadSub case final sub?) {
+        uploadSub = null;
+        unawaited(sub.cancel().catchError((Object _) {}));
+      }
+      if (responseSub case final sub?) {
+        responseSub = null;
+        unawaited(sub.cancel().catchError((Object _) {}));
+      }
+    }
+
     void failOnce(ShipHttpException error) {
       if (!aborted) {
         aborted = true;
-        if (responseSub case final sub?) {
-          unawaited(sub.cancel().catchError((Object _) {}));
+        cancelSubscriptions();
+        if (uploadDone case final pending? when !pending.isCompleted) {
+          pending.complete();
         }
         if (bodyDone case final pending? when !pending.isCompleted) {
           pending.complete();
@@ -223,14 +289,12 @@ final class DartIoShipHttpClient {
       );
     });
 
+    CancelSlot? cancelSlot;
     if (request.cancel case final cancelFuture?) {
-      unawaited(
-        cancelFuture.then((_) {
-          failOnce(
-            ShipHttpException('HTTP ${request.method} $target cancelled'),
-          );
-        }),
-      );
+      cancelSlot = CancelSlot(() {
+        failOnce(ShipHttpException('HTTP ${request.method} $target cancelled'));
+      });
+      attachCancelListener(cancelFuture, cancelSlot);
     }
 
     Future<void> run() async {
@@ -253,7 +317,126 @@ final class DartIoShipHttpClient {
         if (request.bodyBytes case final bytes?) {
           opened.add(bytes);
         } else if (request.bodyStream case final stream?) {
-          await opened.addStream(stream);
+          final done = Completer<void>();
+          uploadDone = done;
+          final pendingChunks = <List<int>>[];
+          var flushing = false;
+          var streamEnded = false;
+          var needsPause = false;
+          var needsCancel = false;
+
+          void finishIfReady() {
+            if (streamEnded &&
+                !flushing &&
+                pendingChunks.isEmpty &&
+                !done.isCompleted) {
+              done.complete();
+            }
+          }
+
+          void cancelUploadSubBestEffort() {
+            final current = uploadSub;
+            uploadSub = null;
+            if (current != null) {
+              unawaited(current.cancel().catchError((Object _) {}));
+            } else {
+              needsCancel = true;
+            }
+          }
+
+          void pump() {
+            if (flushing || aborted || needsCancel || done.isCompleted) {
+              return;
+            }
+            if (pendingChunks.isEmpty) {
+              finishIfReady();
+              return;
+            }
+            flushing = true;
+            final batch = List<List<int>>.of(pendingChunks);
+            pendingChunks.clear();
+            try {
+              for (final chunk in batch) {
+                opened.add(chunk);
+              }
+            } on Object catch (error, stackTrace) {
+              flushing = false;
+              cancelUploadSubBestEffort();
+              if (!done.isCompleted) {
+                done.completeError(error, stackTrace);
+              }
+              return;
+            }
+            unawaited(
+              opened.flush().then<void>(
+                (_) {
+                  flushing = false;
+                  needsPause = false;
+                  if (aborted || needsCancel || done.isCompleted) {
+                    return;
+                  }
+                  if (pendingChunks.isNotEmpty) {
+                    pump();
+                  } else {
+                    if (uploadSub case final current? when current.isPaused) {
+                      current.resume();
+                    }
+                    finishIfReady();
+                  }
+                },
+                onError: (Object error, StackTrace stackTrace) {
+                  flushing = false;
+                  needsPause = false;
+                  cancelUploadSubBestEffort();
+                  if (!done.isCompleted) {
+                    done.completeError(error, stackTrace);
+                  }
+                },
+              ),
+            );
+          }
+
+          uploadSub = stream.listen(
+            (chunk) {
+              if (aborted || needsCancel) {
+                return;
+              }
+              pendingChunks.add(chunk);
+              if (uploadSub case final current?) {
+                if (!current.isPaused) {
+                  current.pause();
+                }
+              } else {
+                needsPause = true;
+              }
+              pump();
+            },
+            onDone: () {
+              streamEnded = true;
+              finishIfReady();
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (!done.isCompleted) {
+                done.completeError(error, stackTrace);
+              }
+            },
+            cancelOnError: true,
+          );
+          if (aborted) {
+            cancelSubscriptions();
+            _abortBestEffort(opened);
+            return;
+          }
+          if (needsCancel) {
+            cancelSubscriptions();
+          } else if (needsPause && !done.isCompleted) {
+            if (uploadSub case final current? when !current.isPaused) {
+              current.pause();
+            }
+          }
+          await done.future;
+          uploadSub = null;
+          uploadDone = null;
           if (aborted) {
             _abortBestEffort(opened);
             return;
@@ -262,6 +445,9 @@ final class DartIoShipHttpClient {
 
         final ioResponse = await opened.close();
         if (aborted) {
+          unawaited(
+            ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
+          );
           _abortBestEffort(opened);
           return;
         }
@@ -284,10 +470,12 @@ final class DartIoShipHttpClient {
           cancelOnError: true,
         );
         if (aborted) {
-          await responseSub?.cancel();
+          cancelSubscriptions();
           return;
         }
         await done.future;
+        responseSub = null;
+        bodyDone = null;
         if (aborted) {
           return;
         }
@@ -338,6 +526,7 @@ final class DartIoShipHttpClient {
       } on Object catch (error, stackTrace) {
         if (!aborted && !outcome.isCompleted) {
           aborted = true;
+          cancelSubscriptions();
           _abortBestEffort(ioRequest);
           outcome.completeError(error, stackTrace);
         }
@@ -350,6 +539,11 @@ final class DartIoShipHttpClient {
     } finally {
       aborted = true;
       timer.cancel();
+      cancelSlot?.clear();
+      unawaited(uploadSub?.cancel().catchError((Object _) {}));
+      uploadSub = null;
+      unawaited(responseSub?.cancel().catchError((Object _) {}));
+      responseSub = null;
     }
   }
 
@@ -387,12 +581,22 @@ Duration? parseRetryAfter(String? headerValue, {DateTime? now}) {
   }
   final seconds = int.tryParse(trimmed, radix: 10);
   if (seconds != null) {
-    return seconds <= 0 ? Duration.zero : Duration(seconds: seconds);
+    if (seconds <= 0) {
+      return Duration.zero;
+    }
+    final clamped = seconds > maxRetryAfterSeconds
+        ? maxRetryAfterSeconds
+        : seconds;
+    return Duration(seconds: clamped);
   }
   try {
     final target = HttpDate.parse(trimmed);
     final diff = target.difference((now ?? DateTime.now()).toUtc());
-    return diff.isNegative ? Duration.zero : diff;
+    if (diff.isNegative) {
+      return Duration.zero;
+    }
+    const maxDuration = Duration(seconds: maxRetryAfterSeconds);
+    return diff > maxDuration ? maxDuration : diff;
   } on HttpException {
     return null;
   } on FormatException {
@@ -437,10 +641,8 @@ Future<ShipHttpResponse> sendWithRetry(
     if (context.isInterrupted) {
       throw const ShipHttpException('HTTP request cancelled (interrupted)');
     }
-    final request = _withInterruptionCancel(
-      buildRequest(),
-      context.interrupted,
-    );
+    final bound = _withInterruptionCancel(buildRequest(), context.interrupted);
+    final request = bound.request;
     final target = _redactedTarget(request.uri);
 
     try {
@@ -448,6 +650,7 @@ Future<ShipHttpResponse> sendWithRetry(
         context,
         () => transport(request),
       );
+      bound.dispose();
       if (context.isInterrupted) {
         throw const ShipHttpException('HTTP request cancelled (interrupted)');
       }
@@ -474,6 +677,7 @@ Future<ShipHttpResponse> sendWithRetry(
         throw const ShipHttpException('HTTP retry cancelled (interrupted)');
       }
     } on ShipHttpException catch (error) {
+      bound.dispose();
       if (context.isInterrupted ||
           !error.isTransient ||
           attempt == maxAttempts) {
@@ -493,6 +697,7 @@ Future<ShipHttpResponse> sendWithRetry(
         throw const ShipHttpException('HTTP retry cancelled (interrupted)');
       }
     } on SocketException catch (error) {
+      bound.dispose();
       if (context.isInterrupted || attempt == maxAttempts) {
         throw ShipHttpException(
           'HTTP ${request.method} $target failed: '
@@ -514,6 +719,7 @@ Future<ShipHttpResponse> sendWithRetry(
         throw const ShipHttpException('HTTP retry cancelled (interrupted)');
       }
     } on HttpException catch (error) {
+      bound.dispose();
       if (context.isInterrupted || attempt == maxAttempts) {
         throw ShipHttpException(
           'HTTP ${request.method} $target failed: '
@@ -535,6 +741,7 @@ Future<ShipHttpResponse> sendWithRetry(
         throw const ShipHttpException('HTTP retry cancelled (interrupted)');
       }
     } on TimeoutException {
+      bound.dispose();
       if (context.isInterrupted || attempt == maxAttempts) {
         throw ShipHttpException(
           'HTTP ${request.method} $target timed out',
@@ -554,6 +761,8 @@ Future<ShipHttpResponse> sendWithRetry(
       if (context.isInterrupted) {
         throw const ShipHttpException('HTTP retry cancelled (interrupted)');
       }
+    } finally {
+      bound.dispose();
     }
   }
 
@@ -592,39 +801,108 @@ String _sanitizeErrorMessage(String message, Uri uri) {
   if (full.isNotEmpty && sanitized.contains(full)) {
     sanitized = sanitized.replaceAll(full, _redactedTarget(uri));
   }
+  if (uri.userInfo.isNotEmpty) {
+    if (sanitized.contains(uri.userInfo)) {
+      sanitized = sanitized.replaceAll(uri.userInfo, '<redacted>');
+    }
+    if (_hasValidPercentEscapes(uri.userInfo)) {
+      final decoded = Uri.decodeComponent(uri.userInfo);
+      if (decoded.isNotEmpty && sanitized.contains(decoded)) {
+        sanitized = sanitized.replaceAll(decoded, '<redacted>');
+      }
+    }
+    final colon = uri.userInfo.indexOf(':');
+    if (colon >= 0) {
+      final password = uri.userInfo.substring(colon + 1);
+      if (password.length >= ciMaskMinimumLength &&
+          sanitized.contains(password)) {
+        sanitized = sanitized.replaceAll(password, '<redacted>');
+      }
+    }
+  }
   if (uri.hasQuery && uri.query.isNotEmpty && sanitized.contains(uri.query)) {
     sanitized = sanitized.replaceAll(uri.query, '<redacted>');
   }
   return sanitized;
 }
 
-ShipHttpRequest _withInterruptionCancel(
+void _noop() {}
+
+bool _hasValidPercentEscapes(String value) {
+  for (var i = 0; i < value.length; i++) {
+    if (value.codeUnitAt(i) != 0x25) {
+      continue;
+    }
+    if (i + 2 >= value.length ||
+        !_isHexDigit(value.codeUnitAt(i + 1)) ||
+        !_isHexDigit(value.codeUnitAt(i + 2))) {
+      return false;
+    }
+    i += 2;
+  }
+  return true;
+}
+
+bool _isHexDigit(int c) =>
+    (c >= 0x30 && c <= 0x39) ||
+    (c >= 0x41 && c <= 0x46) ||
+    (c >= 0x61 && c <= 0x66);
+
+({ShipHttpRequest request, void Function() dispose}) _withInterruptionCancel(
   ShipHttpRequest request,
   Future<void> interrupted,
 ) {
-  final cancel = request.cancel == null
-      ? interrupted
-      : Future.any<void>([request.cancel!, interrupted]);
-  return ShipHttpRequest(
-    method: request.method,
-    uri: request.uri,
-    headers: request.headers,
-    bodyBytes: request.bodyBytes,
-    bodyStream: request.bodyStream,
-    contentLength: request.contentLength,
-    timeout: request.timeout,
-    cancel: cancel,
+  final existing = request.cancel;
+  if (existing == null) {
+    return (
+      request: ShipHttpRequest(
+        method: request.method,
+        uri: request.uri,
+        headers: request.headers,
+        bodyBytes: request.bodyBytes,
+        bodyStream: request.bodyStream,
+        contentLength: request.contentLength,
+        timeout: request.timeout,
+        cancel: interrupted,
+      ),
+      dispose: _noop,
+    );
+  }
+  final combined = Completer<void>();
+  void completeOnce() {
+    if (!combined.isCompleted) {
+      combined.complete();
+    }
+  }
+
+  final slotA = CancelSlot(completeOnce);
+  final slotB = CancelSlot(completeOnce);
+  attachCancelListener(existing, slotA);
+  attachCancelListener(interrupted, slotB);
+  return (
+    request: ShipHttpRequest(
+      method: request.method,
+      uri: request.uri,
+      headers: request.headers,
+      bodyBytes: request.bodyBytes,
+      bodyStream: request.bodyStream,
+      contentLength: request.contentLength,
+      timeout: request.timeout,
+      cancel: combined.future,
+    ),
+    dispose: () {
+      slotA.clear();
+      slotB.clear();
+    },
   );
 }
 
 Future<ShipHttpResponse> _raceTransportWithInterrupt(
   VerbContext context,
   Future<ShipHttpResponse> Function() invoke,
-) {
+) async {
   if (context.isInterrupted) {
-    return Future<ShipHttpResponse>.error(
-      const ShipHttpException('HTTP request cancelled (interrupted)'),
-    );
+    throw const ShipHttpException('HTTP request cancelled (interrupted)');
   }
   final completer = Completer<ShipHttpResponse>();
   final transportFuture = Future<ShipHttpResponse>.sync(invoke);
@@ -642,16 +920,19 @@ Future<ShipHttpResponse> _raceTransportWithInterrupt(
       },
     ),
   );
-  unawaited(
-    context.interrupted.then((_) {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          const ShipHttpException('HTTP request cancelled (interrupted)'),
-        );
-      }
-    }),
-  );
-  return completer.future;
+  final slot = CancelSlot(() {
+    if (!completer.isCompleted) {
+      completer.completeError(
+        const ShipHttpException('HTTP request cancelled (interrupted)'),
+      );
+    }
+  });
+  attachCancelListener(context.interrupted, slot);
+  try {
+    return await completer.future;
+  } finally {
+    slot.clear();
+  }
 }
 
 String _formatDelay(Duration delay) {

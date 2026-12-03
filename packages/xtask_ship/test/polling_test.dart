@@ -225,5 +225,33 @@ void main() {
       expect(result2.interrupted, isTrue);
       expect(result2.isSucceeded, isFalse);
     });
+
+    test(
+      'detaches interrupt listener in finally and tolerates errored interrupt '
+      'futures without leaking zone errors',
+      () async {
+        final logs = <String>[];
+        final sharedInterrupt = Completer<void>();
+        final ctx = makeContext(
+          logs: logs,
+          interrupted: sharedInterrupt.future,
+        );
+
+        // Multiple short delays share one long-lived interrupted future.
+        for (var i = 0; i < 5; i++) {
+          await cancellableDelay(ctx, const Duration(milliseconds: 1));
+          await cancellableDelay(
+            ctx,
+            const Duration(milliseconds: 1),
+            sleep: (_) async {},
+          );
+        }
+
+        // Completing the shared future with an error later must not crash the
+        // zone or trigger stale callbacks.
+        sharedInterrupt.completeError(StateError('late interrupt error'));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      },
+    );
   });
 }

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'crypto.dart';
 import 'http_transport.dart';
 import 'platform.dart';
@@ -165,12 +166,11 @@ final class AscApiClient {
     this.sleep,
   }) : _signer = _resolveSigner(key, signer),
        baseUri = _normalizeBaseUri(baseUri ?? defaultBaseUri),
-       _now = now ?? DateTime.now {
-    _validateKeyId(key.keyId);
-    if (key.issuerId.trim().isEmpty) {
-      throw const SecretException(
-        'App Store Connect issuer ID must not be empty',
-      );
+       _now = now ?? DateTime.now,
+       _keyId = _validateKeyId(key.keyId),
+       _issuerId = _validateIssuerId(key.issuerId) {
+    if (maxAttempts < 1) {
+      throw ArgumentError.value(maxAttempts, 'maxAttempts', 'must be >= 1');
     }
   }
 
@@ -179,8 +179,9 @@ final class AscApiClient {
     'https://api.appstoreconnect.apple.com/v1',
   );
 
-  /// JWT lifetime in seconds (Apple's maximum is 20 minutes).
-  static const tokenLifetimeSeconds = 1200;
+  /// JWT lifetime in seconds (18 minutes — leaves safe clock-skew headroom
+  /// under Apple's 20-minute maximum).
+  static const tokenLifetimeSeconds = 1080;
 
   /// Minimum remaining lifetime in seconds before a cached JWT is refreshed.
   static const refreshLeewaySeconds = 60;
@@ -202,6 +203,8 @@ final class AscApiClient {
 
   final JwtSigner _signer;
   final DateTime Function() _now;
+  final String _keyId;
+  final String _issuerId;
 
   String? _cachedToken;
   int? _cachedTokenIat;
@@ -223,9 +226,9 @@ final class AscApiClient {
     }
     final nextExp = nowSeconds + tokenLifetimeSeconds;
     final token = buildJwt(
-      header: {'alg': 'ES256', 'kid': key.keyId, 'typ': 'JWT'},
+      header: {'alg': 'ES256', 'kid': _keyId, 'typ': 'JWT'},
       payload: {
-        'iss': key.issuerId,
+        'iss': _issuerId,
         'iat': nowSeconds,
         'exp': nextExp,
         'aud': 'appstoreconnect-v1',
@@ -245,6 +248,70 @@ final class AscApiClient {
     String path, {
     Map<String, String>? query,
   }) => _sendJson(context, method: 'GET', path: path, query: query);
+
+  /// Performs an authenticated paginated `GET` request following `links.next`
+  /// up to [maxPages] pages with same-origin enforcement and cycle detection,
+  /// returning the concatenated `data` resource objects.
+  Future<List<Map<String, Object?>>> getPaginated(
+    VerbContext context,
+    String path, {
+    Map<String, String>? query,
+    int maxPages = 100,
+  }) async {
+    if (maxPages < 1) {
+      throw ArgumentError.value(maxPages, 'maxPages', 'must be >= 1');
+    }
+    final items = <Map<String, Object?>>[];
+    final firstUri = _resolveUri(path, query);
+    final seenUrls = <String>{firstUri.toString()};
+    String? nextPath = firstUri.toString();
+    var page = 0;
+
+    while (nextPath != null) {
+      if (context.isInterrupted) {
+        throw const ShipHttpException(
+          'App Store Connect pagination cancelled (interrupted)',
+        );
+      }
+      page++;
+      if (page > maxPages) {
+        throw ShipHttpException(
+          'App Store Connect pagination exceeded $maxPages pages for `$path`',
+        );
+      }
+      final body = await getJson(context, nextPath);
+      final rawData = body['data'];
+      if (rawData is! List<Object?>) {
+        throw ShipHttpException(
+          'App Store Connect API returned unexpected list payload for `$path`',
+        );
+      }
+      for (final raw in rawData) {
+        if (raw is! Map<String, Object?>) {
+          throw ShipHttpException(
+            'App Store Connect API returned malformed list item for `$path`',
+          );
+        }
+        items.add(raw);
+      }
+      final links = body['links'];
+      final rawNext = links is Map<String, Object?> ? links['next'] : null;
+      if (rawNext is! String || rawNext.trim().isEmpty) {
+        break;
+      }
+      final resolvedNext = _resolveUri(rawNext, null);
+      final nextUrl = resolvedNext.toString();
+      if (!seenUrls.add(nextUrl)) {
+        throw ShipHttpException(
+          'App Store Connect pagination cycle detected at '
+          '${resolvedNext.path}',
+        );
+      }
+      nextPath = nextUrl;
+    }
+
+    return items;
+  }
 
   /// Performs an authenticated `POST` request with a JSON [body] and returns
   /// the decoded JSON object.
@@ -330,6 +397,12 @@ final class AscApiClient {
       now: _now,
     );
 
+    if (response.statusCode == 401) {
+      _cachedToken = null;
+      _cachedTokenIat = null;
+      _cachedTokenExp = null;
+    }
+
     if (!response.isSuccess) {
       throw _buildErrorException(
         method: method,
@@ -346,20 +419,48 @@ final class AscApiClient {
     if (trimmed.isEmpty) {
       throw ArgumentError.value(path, 'path', 'must not be empty');
     }
-
-    Uri resolved;
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      resolved = Uri.parse(trimmed);
-    } else if (trimmed.startsWith('//')) {
+    if (trimmed.startsWith('//')) {
       throw ShipException(
         'refusing protocol-relative App Store Connect path `$trimmed`',
         exitCode: ExitCode.invalidFile,
       );
-    } else {
-      final relative = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
-      resolved = baseUri.resolve(relative);
     }
 
+    Uri resolved;
+    try {
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        resolved = Uri.parse(trimmed);
+      } else if (trimmed.startsWith('/')) {
+        final basePath = baseUri.path; // normalized to end with '/'
+        final baseNoSlash = basePath.length > 1
+            ? basePath.substring(0, basePath.length - 1)
+            : '';
+        final alreadyHasBasePrefix =
+            baseNoSlash.isNotEmpty &&
+            (trimmed.startsWith(basePath) ||
+                trimmed == baseNoSlash ||
+                trimmed.startsWith('$baseNoSlash?'));
+        if (alreadyHasBasePrefix) {
+          resolved = baseUri.resolve(trimmed);
+        } else {
+          resolved = baseUri.resolve(trimmed.substring(1));
+        }
+      } else {
+        resolved = baseUri.resolve(trimmed);
+      }
+    } on FormatException catch (error) {
+      throw ShipException(
+        'invalid App Store Connect API path `$path`: ${error.message}',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
+    if (resolved.userInfo.isNotEmpty) {
+      throw const ShipException(
+        'refusing App Store Connect URI containing userInfo credentials',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
     if (resolved.scheme != baseUri.scheme ||
         resolved.host != baseUri.host ||
         resolved.port != baseUri.port) {
@@ -371,7 +472,14 @@ final class AscApiClient {
     }
 
     if (query != null && query.isNotEmpty) {
-      final merged = <String, String>{...resolved.queryParameters, ...query};
+      final merged = <String, List<String>>{
+        for (final MapEntry(:key, :value)
+            in resolved.queryParametersAll.entries)
+          key: List<String>.of(value),
+      };
+      for (final MapEntry(:key, :value) in query.entries) {
+        merged[key] = <String>[value];
+      }
       resolved = resolved.replace(queryParameters: merged);
     }
     return resolved;
@@ -385,17 +493,15 @@ final class AscApiClient {
   }) {
     final summary = _parseAppleErrors(response);
     final pathLabel = uri.path.isEmpty ? '/' : uri.path;
-    var message = summary == null
+    final rawMessage = summary == null
         ? 'App Store Connect API $method $pathLabel failed with HTTP '
               '${response.statusCode}'
         : 'App Store Connect API $method $pathLabel failed (HTTP '
               '${response.statusCode}): $summary';
-    if (activeToken != null && activeToken.isNotEmpty) {
-      message = message.replaceAll(activeToken, '<redacted>');
-    }
-    if (key.privateKeyPem.isNotEmpty) {
-      message = message.replaceAll(key.privateKeyPem, '<redacted>');
-    }
+    final message = redactSecrets(rawMessage, [
+      if (activeToken != null && activeToken.isNotEmpty) activeToken,
+      key.privateKeyPem,
+    ]);
     return ShipHttpException(message, statusCode: response.statusCode);
   }
 }
@@ -421,11 +527,13 @@ JwtSigner _resolveSigner(ResolvedAscApiKey key, JwtSigner? signer) {
 }
 
 Uri _normalizeBaseUri(Uri uri) {
-  if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+  if ((uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
     throw ArgumentError.value(
       uri,
       'baseUri',
-      'must be an absolute http or https URI',
+      'must be an absolute http or https URI without userInfo',
     );
   }
   final path = uri.path;
@@ -444,6 +552,16 @@ String _validateKeyId(String raw) {
     throw const SecretException(
       'invalid App Store Connect key ID: must be a flat alphanumeric '
       'identifier (`[A-Za-z0-9_-]+`)',
+    );
+  }
+  return trimmed;
+}
+
+String _validateIssuerId(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.contains('\r')) {
+    throw const SecretException(
+      'App Store Connect issuer ID must be a non-empty single-line value',
     );
   }
   return trimmed;

@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'platform.dart';
 
 /// Minimum length for a value passed to GitHub Actions `::add-mask::`.
@@ -151,6 +152,7 @@ Future<Uint8List> resolveSecretBytes(
     ),
     FileSecret(:final path, :final refuseGitTracked) => _resolveFileSecret(
       context,
+      effectiveHost,
       path,
       refuseGitTracked: refuseGitTracked,
     ),
@@ -183,9 +185,11 @@ Future<String> resolveSecretString(
 /// Materializes [source] into a flat file named [fileName] inside [scratchDir].
 ///
 /// Validates that [fileName] is a flat file name without path separators (`/`,
-/// `\`), `..`, or NUL bytes. On POSIX hosts (all non-Windows hosts), creates the
-/// empty file, applies `chmod 0600` through [VerbContext.run], and only then
-/// writes the secret bytes so the secret never sits on disk with broader
+/// `\`), `..`, line breaks, or NUL bytes. On POSIX hosts (all non-Windows
+/// hosts), stages the file inside a private `0700` temporary directory created
+/// under [scratchDir], applies `chmod 0600 --` through [VerbContext.run],
+/// writes the secret bytes with `flush: true`, and atomically renames the
+/// locked file into place so the secret is never exposed with broader
 /// permissions.
 Future<File> materializeSecretFile(
   VerbContext context,
@@ -194,7 +198,7 @@ Future<File> materializeSecretFile(
   String fileName, {
   ShipHost? host,
 }) async {
-  _validateFlatFileName(fileName);
+  validateFlatFileName(fileName, 'fileName');
   if (!scratchDir.existsSync()) {
     throw const SecretException(
       'cannot materialize secret: scratch directory does not exist',
@@ -217,23 +221,20 @@ Future<File> materializeSecretFile(
     );
   }
 
-  final file = File(targetPath);
-  try {
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-    file.createSync(exclusive: true);
-    if (effectiveHost.isPosix) {
-      final code = await context.run(['chmod', '0600', file.path]);
+  if (effectiveHost.isPosix) {
+    Directory? stagingDir;
+    try {
+      stagingDir = scratchDir.createTempSync('.xtask_secret_');
+      final stagedFile = File(p.join(stagingDir.path, fileName))
+        ..createSync(exclusive: true);
+      final code = await context.run(['chmod', '0600', '--', stagedFile.path]);
       if (context.isInterrupted) {
-        _deleteBestEffort(file);
         throw SecretException(
           'interrupted while securing secret file `$fileName`',
           exitCode: ExitCode.taskFailed,
         );
       }
       if (code != ExitCode.success) {
-        _deleteBestEffort(file);
         throw SecretException(
           '`chmod 0600` failed for secret file `$fileName` (exit $code)',
           exitCode: code == ExitCode.missingTool
@@ -241,8 +242,37 @@ Future<File> materializeSecretFile(
               : ExitCode.taskFailed,
         );
       }
+      stagedFile.writeAsBytesSync(bytes, flush: true);
+      if (FileSystemEntity.isLinkSync(targetPath)) {
+        throw SecretException(
+          'refusing to materialize secret over symbolic link `$fileName`',
+        );
+      }
+      stagedFile.renameSync(targetPath);
+      return File(targetPath);
+    } on SecretException {
+      rethrow;
+    } on FileSystemException catch (error) {
+      throw SecretException(
+        'failed to materialize secret file `$fileName`: '
+        '${error.osError?.message ?? error.message}',
+        exitCode: ExitCode.taskFailed,
+      );
+    } finally {
+      if (stagingDir != null) {
+        _deleteDirBestEffort(stagingDir);
+      }
     }
-    file.writeAsBytesSync(bytes, flush: true);
+  }
+
+  final file = File(targetPath);
+  try {
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+    file
+      ..createSync(exclusive: true)
+      ..writeAsBytesSync(bytes, flush: true);
     return file;
   } on SecretException {
     rethrow;
@@ -360,6 +390,7 @@ Uint8List _readRawFilePath(VerbContext context, String rawPath, String label) {
 
 Future<Uint8List> _resolveFileSecret(
   VerbContext context,
+  ShipHost host,
   String path, {
   required bool refuseGitTracked,
 }) async {
@@ -373,7 +404,7 @@ Future<Uint8List> _resolveFileSecret(
     throw SecretException('secret file `$path` does not exist');
   }
   if (refuseGitTracked) {
-    await _refuseIfGitTracked(context, path, resolvedPath);
+    await _refuseIfGitTracked(context, host, path, resolvedPath);
   }
   try {
     return file.readAsBytesSync();
@@ -387,6 +418,7 @@ Future<Uint8List> _resolveFileSecret(
 
 Future<void> _refuseIfGitTracked(
   VerbContext context,
+  ShipHost host,
   String originalPath,
   String resolvedPath,
 ) async {
@@ -407,13 +439,29 @@ Future<void> _refuseIfGitTracked(
   }
 
   for (final relPath in candidateRelPaths) {
-    final result = await context.capture([
-      'git',
-      'ls-files',
-      '--error-unmatch',
-      '--',
-      relPath,
-    ], workingDirectory: context.root);
+    final argv = host.isWindows
+        ? <String>[
+            'git',
+            'ls-files',
+            '--error-unmatch',
+            '--',
+            ':(icase,literal)$relPath',
+          ]
+        : <String>[
+            'git',
+            '--literal-pathspecs',
+            'ls-files',
+            '--error-unmatch',
+            '--',
+            relPath,
+          ];
+    final result = context.collectWith != null
+        ? await context.capture(
+            argv,
+            workingDirectory: context.root,
+            env: const {'LC_ALL': 'C'},
+          )
+        : await context.capture(argv, workingDirectory: context.root);
     if (context.isInterrupted) {
       throw SecretException(
         'interrupted while checking whether secret file `$originalPath` is '
@@ -466,23 +514,6 @@ String? _tryResolveLinks(String path) {
   }
 }
 
-void _validateFlatFileName(String fileName) {
-  if (fileName.isEmpty ||
-      fileName.trim() != fileName ||
-      fileName == '.' ||
-      fileName.contains('/') ||
-      fileName.contains(r'\') ||
-      fileName.contains(':') ||
-      fileName.contains('..') ||
-      fileName.contains('\x00')) {
-    throw ArgumentError.value(
-      fileName,
-      'fileName',
-      'must be a flat file name without path separators or `..`',
-    );
-  }
-}
-
 void _deleteBestEffort(File file) {
   try {
     if (file.existsSync()) {
@@ -490,6 +521,16 @@ void _deleteBestEffort(File file) {
     }
   } on FileSystemException {
     // Best-effort cleanup of partially materialized secret file.
+  }
+}
+
+void _deleteDirBestEffort(Directory dir) {
+  try {
+    if (dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
+  } on FileSystemException {
+    // Best-effort cleanup of temporary secret staging directory.
   }
 }
 

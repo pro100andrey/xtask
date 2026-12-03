@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart' show changelogEntry;
 
+import '_internal.dart';
 import 'secret.dart';
 
 /// Maximum release-notes length per locale on Google Play.
@@ -207,7 +208,8 @@ LocalizedNotes _loadChangelogNotes(
   required String locale,
   required String version,
 }) {
-  if (locale.trim().isEmpty) {
+  final trimmedLocale = locale.trim();
+  if (trimmedLocale.isEmpty) {
     throw const ShipException(
       'release notes locale must not be empty',
       exitCode: ExitCode.invalidFile,
@@ -255,7 +257,7 @@ LocalizedNotes _loadChangelogNotes(
       exitCode: ExitCode.invalidFile,
     );
   }
-  return LocalizedNotes({locale: entry});
+  return LocalizedNotes({trimmedLocale: entry});
 }
 
 LocalizedNotes _loadDirectoryNotes(
@@ -263,20 +265,7 @@ LocalizedNotes _loadDirectoryNotes(
   required String directory,
   required String fileName,
 }) {
-  if (fileName.isEmpty ||
-      fileName.trim() != fileName ||
-      fileName == '.' ||
-      fileName.contains('/') ||
-      fileName.contains(r'\') ||
-      fileName.contains(':') ||
-      fileName.contains('..') ||
-      fileName.contains('\x00')) {
-    throw ArgumentError.value(
-      fileName,
-      'fileName',
-      'must be a flat file name without path separators or `..`',
-    );
-  }
+  validateFlatFileName(fileName, 'fileName');
   final Directory dir;
   try {
     dir = context.directory(directory);
@@ -330,6 +319,13 @@ LocalizedNotes _loadDirectoryNotes(
     final base = p.basename(entity.path);
     if (base.startsWith('.')) {
       continue;
+    }
+    if (entity is Link) {
+      throw ShipException(
+        'refusing symbolic link `$base` in release notes directory '
+        '`$directory`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     if (entity is File && base.endsWith('.txt')) {
       final locale = base.substring(0, base.length - '.txt'.length);

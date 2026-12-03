@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/_internal.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
@@ -344,11 +345,96 @@ void main() {
         ),
       );
     });
+
+    test('uses --literal-pathspecs on POSIX, :(icase,literal) on Windows, '
+        'and passes LC_ALL=C when collectWith is wired', () async {
+      // Real git glob-bypass check: track `secret1.p8`, leave `secret[1].p8`
+      // untracked; without `--literal-pathspecs`, git would match `secret1.p8`
+      // as a glob! Also track `tracked[a].p8` and confirm it IS refused.
+      File(p.join(root.path, 'secret1.p8')).writeAsStringSync('tracked-1');
+      File(p.join(root.path, 'tracked[a].p8')).writeAsStringSync('tracked-a');
+      runGit(['add', 'secret1.p8', 'tracked[a].p8']);
+      runGit(['commit', '-q', '-m', 'add literal files']);
+
+      File(p.join(root.path, 'secret[1].p8')).writeAsStringSync('untracked-g');
+      final realCtx = gitContext();
+      expect(
+        await resolveSecretString(
+          realCtx,
+          const FileSecret('secret[1].p8'),
+          host: ShipHost.fake(isLinux: true),
+        ),
+        'untracked-g',
+      );
+      await expectLater(
+        resolveSecretString(
+          realCtx,
+          const FileSecret('tracked[a].p8'),
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(isA<SecretException>()),
+      );
+
+      // Verify exact argv & LC_ALL=C env on POSIX and Windows via collectWith.
+      final calls = <({List<String> argv, Map<String, String>? env})>[];
+      final inspectCtx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logs.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              calls.add((argv: argv, env: env));
+              return (exitCode: 1, stdout: '', stderr: '');
+            },
+      );
+      File(p.join(root.path, 'probe.key')).writeAsStringSync('ok');
+
+      await resolveSecretString(
+        inspectCtx,
+        const FileSecret('probe.key'),
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(calls.last.argv, [
+        'git',
+        '--literal-pathspecs',
+        'ls-files',
+        '--error-unmatch',
+        '--',
+        'probe.key',
+      ]);
+      expect(calls.last.env, {'LC_ALL': 'C'});
+
+      await resolveSecretString(
+        inspectCtx,
+        const FileSecret('probe.key'),
+        host: ShipHost.fake(isWindows: true),
+      );
+      expect(calls.last.argv, [
+        'git',
+        'ls-files',
+        '--error-unmatch',
+        '--',
+        ':(icase,literal)probe.key',
+      ]);
+      expect(calls.last.env, {'LC_ALL': 'C'});
+    });
   });
 
   group('materializeSecretFile', () {
     test(
-      'writes bytes and applies chmod 0600 on POSIX via VerbContext.run',
+      'stages inside private 0700 dir, applies chmod 0600 --, renames into '
+      'place, and cleans up staging dir on POSIX',
       () async {
         final ran = <List<String>>[];
         final ctx = makeContext(
@@ -372,13 +458,32 @@ void main() {
           );
           expect(file.existsSync(), isTrue);
           expect(file.readAsStringSync(), 'my-keystore-bytes');
-          expect(ran, [
-            ['chmod', '0600', file.path],
+          expect(ran, hasLength(1));
+          expect(ran.single, [
+            'chmod',
+            '0600',
+            '--',
+            allOf(contains('.xtask_secret_'), endsWith('upload.jks')),
           ]);
+          // Staging directory must have been cleaned up.
+          expect(
+            scratch.listSync().map((e) => p.basename(e.path)).toList(),
+            ['upload.jks'],
+          );
           if (!Platform.isWindows) {
             final mode = file.statSync().mode & 0x1FF;
             expect(mode, 0x180, reason: 'expected POSIX mode 0600');
           }
+
+          // Dash-prefixed file name is safely handled by `--`.
+          final dashFile = await materializeSecretFile(
+            ctx,
+            const InlineSecret('dash-secret'),
+            scratch,
+            '-dash.key',
+            host: ShipHost.fake(isLinux: true),
+          );
+          expect(dashFile.readAsStringSync(), 'dash-secret');
         });
       },
     );
@@ -512,6 +617,192 @@ void main() {
         '::add-mask::LINE_ONE_100%25',
         '::add-mask::-----END KEY-----',
       ]);
+    });
+  });
+
+  group('_internal shared helpers', () {
+    test('redactSecrets redacts longest-first and multi-line PEM lines', () {
+      const pem =
+          '-----BEGIN PRIVATE KEY-----\n'
+          'MIIEvgIBADANBgkqhkiG9w0BAQEF\n'
+          'abc\n'
+          'SECOND_SECRET_LINE_12345\n'
+          '-----END PRIVATE KEY-----';
+      final result = redactSecrets(
+        'err: short=abc token=SUPER_SECRET_LONG base=SUPER_SECRET '
+        'line=SECOND_SECRET_LINE_12345 full=$pem',
+        const ['SUPER_SECRET', 'SUPER_SECRET_LONG', 'abc', pem],
+      );
+      expect(result, isNot(contains('SUPER_SECRET')));
+      expect(result, isNot(contains('SECOND_SECRET_LINE_12345')));
+      expect(result, isNot(contains('MIIEvgIBADAN')));
+      expect(result, contains('short=abc'));
+    });
+
+    test('escapeXmlStrict escapes XML entities and rejects illegal XML 1.0 '
+        'control chars', () {
+      expect(
+        escapeXmlStrict('a & b < c > "d" \'e\'\t\n\r', fieldName: 'note'),
+        'a &amp; b &lt; c &gt; &quot;d&quot; &apos;e&apos;\t\n\r',
+      );
+      for (final bad in ['bad\x00null', 'bad\x07bell', 'bad\x1funit']) {
+        expect(
+          () => escapeXmlStrict(bad, fieldName: 'appName'),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      }
+    });
+
+    test('validateResourceId and validateFlatFileName reject traversal and '
+        'control characters', () {
+      expect(validateResourceId(' abc-123_4.5 ', 'appId'), 'abc-123_4.5');
+      for (final bad in ['', ' ', '.', '..', 'a/b', '../x', 'id?q=1']) {
+        expect(
+          () => validateResourceId(bad, 'appId'),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      }
+
+      validateFlatFileName('ok-file.txt', 'name');
+      validateFlatFileName('-ok.txt', 'name');
+      expect(
+        () => validateFlatFileName(
+          '-bad.txt',
+          'name',
+          rejectLeadingDash: true,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => validateFlatFileName('line1\nline2', 'name'),
+        throwsArgumentError,
+      );
+      expect(
+        () => validateFlatFileName('line1\rline2', 'name'),
+        throwsArgumentError,
+      );
+    });
+
+    test('resolveAgainstRoot, resolveRealWithAncestors, '
+        'summarizeProcessOutput, ensureToolAvailable, and '
+        'runTeardownCommand', () async {
+      final sub = Directory(p.join(root.path, 'sub'))..createSync();
+      expect(
+        resolveAgainstRoot(makeContext(), 'sub/out.bin', label: 'output'),
+        p.join(sub.path, 'out.bin'),
+      );
+      expect(
+        () => resolveAgainstRoot(makeContext(), '../escape', label: 'output'),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      final nonExisting = p.join(sub.path, 'missing_dir', 'leaf.txt');
+      expect(
+        resolveRealWithAncestors(nonExisting),
+        p.join(sub.resolveSymbolicLinksSync(), 'missing_dir', 'leaf.txt'),
+      );
+
+      expect(
+        summarizeProcessOutput((
+          exitCode: 1,
+          stdout: 'stdout msg',
+          stderr: 'line one\n  line\t two\r\n',
+        )),
+        'line one line two',
+      );
+      expect(
+        summarizeProcessOutput((
+          exitCode: 1,
+          stdout: '  fallback   stdout  ',
+          stderr: '   ',
+        )),
+        'fallback stdout',
+      );
+
+      // Minimal test context (no locate/locateWith): returns executable as-is.
+      expect(ensureToolAvailable(makeContext(), 'openssl'), 'openssl');
+
+      // Wired locate: resolves or throws ExitCode.missingTool.
+      final wiredCtx = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logs.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+        locate: (name, {workingDirectory}) =>
+            name == 'openssl' ? '/usr/bin/openssl' : null,
+      );
+      expect(ensureToolAvailable(wiredCtx, 'openssl'), '/usr/bin/openssl');
+      expect(
+        () => ensureToolAvailable(
+          wiredCtx,
+          'missing-tool',
+          installHint: 'install via brew',
+        ),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.missingTool)
+              .having((e) => e.message, 'hint', contains('install via brew')),
+        ),
+      );
+
+      // runTeardownCommand uses context.capture when not interrupted.
+      final capturedCalls = <List<String>>[];
+      var interrupted = false;
+      final teardownCtx = makeContext(
+        isInterrupted: () => interrupted,
+        collect: (argv, {workingDirectory, timeout}) async {
+          capturedCalls.add(argv);
+          return (exitCode: 0, stdout: 'ok', stderr: '');
+        },
+      );
+      await runTeardownCommand(teardownCtx, ['cleanup', 'arg1']);
+      expect(capturedCalls, [
+        ['cleanup', 'arg1'],
+      ]);
+
+      // When interrupted, delegates to interruptTeardown hook.
+      interrupted = true;
+      final hookCalls = <List<String>>[];
+      await runTeardownCommand(
+        teardownCtx,
+        ['cleanup', 'arg2'],
+        interruptTeardown: (argv, {env, workingDirectory}) async {
+          hookCalls.add(argv);
+        },
+      );
+      expect(hookCalls, [
+        ['cleanup', 'arg2'],
+      ]);
+      expect(capturedCalls, hasLength(1));
+
+      // When interrupted on fake host without hook, skips spawning host
+      // process.
+      final fakeRes = await runTeardownCommand(
+        teardownCtx,
+        ['nonexistent-binary-for-test'],
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(fakeRes, isNull);
     });
   });
 }
