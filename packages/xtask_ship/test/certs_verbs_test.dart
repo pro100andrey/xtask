@@ -47,6 +47,34 @@ final class _FailingCommitBackend implements VaultBackend {
       Future.error(const ShipException('git push rejected by remote'));
 }
 
+final class _RecordingBackend implements VaultBackend {
+  _RecordingBackend(this._delegate, this.events);
+
+  final MemoryVaultBackend _delegate;
+  final List<String> events;
+
+  @override
+  Future<Uint8List?> readEncrypted(String relativePath) =>
+      _delegate.readEncrypted(relativePath);
+
+  @override
+  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
+      _delegate.writeEncrypted(relativePath, bytes);
+
+  @override
+  Future<void> delete(String relativePath) => _delegate.delete(relativePath);
+
+  @override
+  Future<List<String>> listPaths({String? prefix}) =>
+      _delegate.listPaths(prefix: prefix);
+
+  @override
+  Future<void> commitAndPush(String message) async {
+    events.add('push');
+    await _delegate.commitAndPush(message);
+  }
+}
+
 ShipHttpResponse _jsonResponse(
   Map<String, Object?> body, {
   int statusCode = 200,
@@ -904,7 +932,7 @@ void main() {
         );
 
         expect(code, ExitCode.success);
-        expect(backend.commits, hasLength(1));
+        expect(backend.commits, hasLength(2));
 
         // Verify OpenSSL pkcs12 used env:XTASK_P12_EXPORT_PASS with a generated
         // password that is NEVER present in argv!
@@ -1265,13 +1293,15 @@ void main() {
       expect(backend.commits, isEmpty);
     });
 
-    test('shares one cert across multiple targets and returns '
-        'ExitCode.continuationFailed (4) if commitAndPush fails after ASC '
-        'mutation', () async {
-      final innerBackend = MemoryVaultBackend();
-      final failingBackend = _FailingCommitBackend(innerBackend);
+    // Two targets sharing one certificate; the vault push fails right after
+    // the certificate is created in ASC.
+    Future<int> runFailingPush({
+      required ShipHttpResponse Function() onRevoke,
+    }) async {
       var certPosts = 0;
       var profilePosts = 0;
+      final innerBackend = MemoryVaultBackend();
+      final failingBackend = _FailingCommitBackend(innerBackend);
 
       final openSslCalls = <({List<String> argv, Map<String, String>? env})>[];
       final ctx = makeContext(collectWith: fakeOpenSsl(calls: openSslCalls));
@@ -1323,6 +1353,10 @@ void main() {
               statusCode: 201,
             );
           }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/certificates/SHARED_CERT')) {
+            return onRevoke();
+          }
           if (request.method == 'GET' && path.endsWith('/profiles')) {
             return _jsonResponse({'data': const <Object>[]});
           }
@@ -1370,8 +1404,180 @@ void main() {
       );
 
       expect(certPosts, 1);
-      expect(profilePosts, 2);
+      expect(profilePosts, 0);
+      return code;
+    }
+
+    test('revokes the just-created cert and exits 1 when pushing the vault '
+        'fails, before any profile is created', () async {
+      var revokes = 0;
+      final code = await runFailingPush(
+        onRevoke: () {
+          revokes++;
+          return ShipHttpResponse(statusCode: 204);
+        },
+      );
+      expect(code, ExitCode.taskFailed);
+      expect(revokes, 1);
+      expect(logs.join('\n'), contains('revoked'));
+    });
+
+    test('exits 4 naming the certificate id when the vault push and the '
+        'revoke both fail', () async {
+      final code = await runFailingPush(
+        onRevoke: () => _jsonResponse({'errors': const []}, statusCode: 500),
+      );
       expect(code, ExitCode.continuationFailed);
+      expect(logs.join('\n'), contains('`SHARED_CERT`'));
+      expect(logs.join('\n'), contains('by hand'));
+    });
+
+    // One target, no cert in the vault, and an old INVALID profile with the
+    // same name in ASC. Events record the order of remote and vault actions.
+    Future<int> runProfileReplacement(
+      List<String> events, {
+      int profilePostStatus = 201,
+    }) {
+      final openSslCalls = <({List<String> argv, Map<String, String>? env})>[];
+      return syncCertificates(
+        makeContext(collectWith: fakeOpenSsl(calls: openSslCalls)),
+        CertSyncConfig.backend(
+          backend: _RecordingBackend(MemoryVaultBackend(), events),
+          passphrase: const InlineSecret('pass-123'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          appleTargets: const [
+            AppleCertSyncTarget(
+              bundleId: 'com.example.app',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppStore,
+              profileName: 'AppStore',
+            ),
+          ],
+          cipher: fastCipher,
+        ),
+        transport: (request) async {
+          final path = request.uri.path;
+          final key = '${request.method} ${path.split('/').skip(2).join('/')}';
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _jsonResponse({'data': const <Object>[]});
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            events.add(key);
+            return _jsonResponse({
+              'data': {
+                'id': 'NEW_CERT',
+                'type': 'certificates',
+                'attributes': {
+                  'name': 'Dist',
+                  'certificateType': 'DISTRIBUTION',
+                  'serialNumber': 'SN',
+                  'expirationDate': '2027-12-01T00:00:00Z',
+                  'certificateContent': base64.encode([1, 2, 3]),
+                },
+              },
+            }, statusCode: 201);
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'OLD_PROF',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'AppStore',
+                    'profileType': 'IOS_APP_STORE',
+                    'profileState': 'INVALID',
+                    'uuid': 'old',
+                    'expirationDate': '2027-06-01T00:00:00Z',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'BID',
+                  'type': 'bundleIds',
+                  'attributes': {
+                    'identifier': 'com.example.app',
+                    'name': 'App',
+                    'platform': 'IOS',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            events.add(key);
+            if (profilePostStatus != 201) {
+              return _jsonResponse({
+                'errors': [
+                  {
+                    'status': '$profilePostStatus',
+                    'code': 'ENTITY_ERROR',
+                    'title': 'There is a problem with the request entity',
+                    'detail': 'A profile with this name already exists.',
+                  },
+                ],
+              }, statusCode: profilePostStatus);
+            }
+            return _jsonResponse({
+              'data': {
+                'id': 'NEW_PROF',
+                'type': 'profiles',
+                'attributes': {
+                  'name': 'AppStore',
+                  'profileType': 'IOS_APP_STORE',
+                  'profileState': 'ACTIVE',
+                  'uuid': 'new',
+                  'expirationDate': '2027-12-01T00:00:00Z',
+                  'profileContent': base64.encode([7, 7]),
+                },
+              },
+            }, statusCode: 201);
+          }
+          if (request.method == 'DELETE') {
+            events.add(key);
+            return ShipHttpResponse(statusCode: 204);
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        },
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+    }
+
+    test('pushes the cert key right after creating it, and deletes the old '
+        'profile only after the replacement is created and pushed', () async {
+      final events = <String>[];
+      final code = await runProfileReplacement(events);
+      expect(code, ExitCode.success);
+      expect(events, [
+        'POST certificates',
+        'push',
+        'POST profiles',
+        'push',
+        'DELETE profiles/OLD_PROF',
+      ]);
+    });
+
+    test('keeps the old profile and reports a name clash when ASC refuses '
+        'the replacement', () async {
+      final events = <String>[];
+      final code = await runProfileReplacement(
+        events,
+        profilePostStatus: 409,
+      );
+      // The certificate was created and pushed before the profile failed.
+      expect(code, ExitCode.continuationFailed);
+      expect(events, ['POST certificates', 'push', 'POST profiles']);
+      final output = logs.join('\n');
+      expect(output, contains('name clash'));
+      expect(output, contains('`OLD_PROF`'));
     });
 
     test('returns ExitCode.invalidFile when ascApiKey missing and preserves '
@@ -1761,7 +1967,7 @@ void main() {
       expect(blockingFile.existsSync(), isTrue);
       expect(certCreated, isTrue);
       expect(deletedProfileIds, ['DUP_PROF']);
-      expect(backend.commits, hasLength(1));
+      expect(backend.commits, hasLength(2));
       expect(code, ExitCode.continuationFailed);
       expect(logs.join('\n'), contains('filesystem error'));
     });
@@ -2037,6 +2243,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('check-pass'),
           ascApiKey: _testAscKey,
+          auditWholeTeam: true,
           cipher: fastCipher,
         ),
         transport: (request) async {
@@ -2086,6 +2293,90 @@ void main() {
       expect(output, isNot(contains('-304d')));
       expect(output, isNot(contains('EXPIRED')));
       expect(output, contains('1 invalid'));
+    });
+
+    test('audits only resources related to the configured targets unless '
+        'auditWholeTeam is set', () async {
+      Future<ShipHttpResponse> transport(ShipHttpRequest request) async {
+        final query = request.uri.queryParameters;
+        if (request.uri.path.endsWith('/certificates')) {
+          final type = query['filter[certificateType]'];
+          return _jsonResponse({
+            'data': [
+              for (final (id, certType, expires) in [
+                ('MINE_CERT', 'DISTRIBUTION', '2027-10-01T00:00:00Z'),
+                ('OTHER_CERT', 'DEVELOPMENT', '2026-01-01T00:00:00Z'),
+              ])
+                if (type == null || type == certType)
+                  {
+                    'id': id,
+                    'type': 'certificates',
+                    'attributes': {
+                      'name': id,
+                      'certificateType': certType,
+                      'serialNumber': 'SN',
+                      'expirationDate': expires,
+                    },
+                  },
+            ],
+          });
+        }
+        return _jsonResponse({
+          'data': [
+            for (final (id, name, state) in [
+              ('MINE_PROF', 'AppStore', 'ACTIVE'),
+              ('OTHER_PROF', 'Someone else', 'INVALID'),
+            ])
+              {
+                'id': id,
+                'type': 'profiles',
+                'attributes': {
+                  'name': name,
+                  'profileType': 'IOS_APP_STORE',
+                  'profileState': state,
+                  'uuid': id,
+                  'expirationDate': '2027-10-01T00:00:00Z',
+                },
+              },
+          ],
+        });
+      }
+
+      Future<int> check({required bool wholeTeam}) {
+        logs.clear();
+        return checkCertificates(
+          makeContext(),
+          CertCheckConfig.backend(
+            backend: MemoryVaultBackend(),
+            passphrase: const InlineSecret('check-pass'),
+            ascApiKey: _testAscKey,
+            appleTargets: const [
+              AppleCertSyncTarget(
+                bundleId: 'com.example.app',
+                certificateType: AppleCertificateType.distribution,
+                profileType: AppleProfileType.iosAppStore,
+                profileName: 'AppStore',
+              ),
+            ],
+            auditWholeTeam: wholeTeam,
+            cipher: fastCipher,
+          ),
+          transport: transport,
+          jwtSigner: _FakeEs256Signer(),
+          now: () => fixedNow,
+          host: ShipHost.fake(isLinux: true),
+        );
+      }
+
+      expect(await check(wholeTeam: false), ExitCode.success);
+      final scoped = logs.join('\n');
+      expect(scoped, contains('asc://certificates/MINE_CERT'));
+      expect(scoped, contains('asc://profiles/MINE_PROF'));
+      expect(scoped, isNot(contains('OTHER_CERT')));
+      expect(scoped, isNot(contains('OTHER_PROF')));
+
+      expect(await check(wholeTeam: true), ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('asc://certificates/OTHER_CERT'));
     });
   });
 

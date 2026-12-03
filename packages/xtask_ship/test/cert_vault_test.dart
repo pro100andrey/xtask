@@ -1366,6 +1366,69 @@ void main() {
       ]);
     });
 
+    test('reports a hook or protected-branch rejection as such, with git '
+        'stderr, not as a concurrent push conflict', () async {
+      final ctx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              if (argv[0] == 'git' && argv[1] == 'status') {
+                return (
+                  exitCode: ExitCode.success,
+                  stdout: 'A  apple/certs/dist/C1.cer\n',
+                  stderr: '',
+                );
+              }
+              if (argv[0] == 'git' && argv[1] == 'push') {
+                return (
+                  exitCode: 1,
+                  stdout: '',
+                  stderr:
+                      'remote: error: GH006: Protected branch update failed\n'
+                      ' ! [remote rejected] HEAD -> main (protected branch '
+                      'hook declined)',
+                );
+              }
+              return (exitCode: ExitCode.success, stdout: '', stderr: '');
+            },
+      );
+      await withGitVault(
+        ctx,
+        const GitVaultConfig(
+          repositoryUrl: 'https://github.com/org/vault.git',
+          readonly: false,
+        ),
+        (backend) async {
+          await backend.writeEncrypted(
+            'apple/certs/dist/C1.cer',
+            Uint8List.fromList([1]),
+          );
+          await expectLater(
+            () => backend.commitAndPush('certs'),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  isNot(contains('concurrent push conflict')),
+                  contains('refused the push'),
+                  contains('GH006'),
+                ),
+              ),
+            ),
+          );
+        },
+        host: ShipHost.fake(isLinux: true),
+      );
+    });
+
     test(
       'bootstraps empty git repo or missing remote branch when writable '
       'and surfaces clear concurrent-push conflict on rejected push',

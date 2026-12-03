@@ -853,9 +853,7 @@ final class GitVaultBackend implements VaultBackend {
       final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
       final lower = stderr.toLowerCase();
       final isConcurrentConflict =
-          lower.contains('non-fast-forward') ||
-          lower.contains('fetch first') ||
-          lower.contains('rejected');
+          lower.contains('non-fast-forward') || lower.contains('fetch first');
       if (isConcurrentConflict) {
         final detail = stderr.isEmpty ? '' : ' ($stderr)';
         throw ShipException(
@@ -869,6 +867,15 @@ final class GitVaultBackend implements VaultBackend {
         );
       }
       final detail = stderr.isEmpty ? '' : ': $stderr';
+      // A hook or a protected branch also prints "rejected"; re-running does
+      // not help there, so the message must not promise a retry.
+      if (lower.contains('rejected') || lower.contains('remote:')) {
+        throw ShipException(
+          'the remote refused the push to certificate vault branch '
+          '`${_config.branch}` (rejected by a hook or branch protection, not a '
+          'concurrent push)$detail',
+        );
+      }
       throw ShipException(
         'git failed to push vault changes to `${_config.branch}` '
         '(exit ${pushResult.exitCode})$detail',

@@ -191,6 +191,8 @@ final class CertCheckConfig {
     required this.passphrase,
     this.warnBeforeExpiry = const Duration(days: 30),
     this.ascApiKey,
+    this.appleTargets = const [],
+    this.auditWholeTeam = false,
     this.platform,
     this.cipher,
     this.fastlaneCompatCipher,
@@ -202,6 +204,8 @@ final class CertCheckConfig {
     required this.passphrase,
     this.warnBeforeExpiry = const Duration(days: 30),
     this.ascApiKey,
+    this.appleTargets = const [],
+    this.auditWholeTeam = false,
     this.platform,
     this.cipher,
     this.fastlaneCompatCipher,
@@ -213,6 +217,8 @@ final class CertCheckConfig {
     required this.passphrase,
     this.warnBeforeExpiry = const Duration(days: 30),
     this.ascApiKey,
+    this.appleTargets = const [],
+    this.auditWholeTeam = false,
     this.platform,
     this.cipher,
     this.fastlaneCompatCipher,
@@ -233,7 +239,19 @@ final class CertCheckConfig {
   /// Optional App Store Connect API key. When provided, live Apple portal
   /// certificates and provisioning profiles are audited alongside vault
   /// entries.
+  ///
+  /// Only resources related to [appleTargets] are audited (certificates of
+  /// their types, profiles with their names and types) unless
+  /// [auditWholeTeam] is set.
   final AscApiKey? ascApiKey;
+
+  /// Apple signing targets that scope the live App Store Connect audit.
+  final List<AppleCertSyncTarget> appleTargets;
+
+  /// Audit every certificate and profile of the team instead of only the ones
+  /// related to [appleTargets]. A real team usually holds expired or unrelated
+  /// resources, so this is off by default.
+  final bool auditWholeTeam;
 
   /// Optional platform filter (`apple`, `android`, or `windows`).
   final VaultPlatform? platform;
@@ -407,7 +425,10 @@ Future<int> syncCertificates(
   final clock = now ?? DateTime.now;
   final currentTime = clock().toUtc();
 
-  var mutatedRemoteAsc = false;
+  // Created ASC resources not yet revoked. A revoked certificate leaves
+  // nothing behind, so it must not turn the exit code into 4.
+  var ascMutations = 0;
+  bool mutatedRemoteAsc() => ascMutations > 0;
   var vaultCommitted = false;
 
   try {
@@ -490,16 +511,12 @@ Future<int> syncCertificates(
             config,
             currentTime: currentTime,
             host: effectiveHost,
-            onRemoteAscMutated: () => mutatedRemoteAsc = true,
+            onRemoteAscMutated: () => ascMutations++,
+            onRemoteAscReverted: () => ascMutations--,
+            onVaultPushed: () => vaultCommitted = true,
           );
 
-          if (result.mutatedVault) {
-            await vault.backend.commitAndPush(config.commitMessage);
-            vaultCommitted = true;
-            context.log(
-              'committed and pushed updated certificates/profiles to vault',
-            );
-          } else {
+          if (!result.mutatedVault) {
             context.log(
               'all configured certificates and profiles are up to date',
             );
@@ -526,7 +543,7 @@ Future<int> syncCertificates(
     if (error.exitCode == ExitCode.missingTool) {
       return ExitCode.missingTool;
     }
-    if (vaultCommitted || mutatedRemoteAsc) {
+    if (vaultCommitted || mutatedRemoteAsc()) {
       context.log(
         vaultCommitted
             ? 'note: vault changes were already committed and pushed before '
@@ -539,14 +556,14 @@ Future<int> syncCertificates(
     return error.exitCode;
   } on FormatException catch (error) {
     context.log('certsSync invalid input: ${error.message}');
-    return (vaultCommitted || mutatedRemoteAsc)
+    return (vaultCommitted || mutatedRemoteAsc())
         ? ExitCode.continuationFailed
         : ExitCode.invalidFile;
   } on FileSystemException catch (error) {
     context.log(
       'certsSync filesystem error: ${error.osError?.message ?? error.message}',
     );
-    if (vaultCommitted || mutatedRemoteAsc) {
+    if (vaultCommitted || mutatedRemoteAsc()) {
       context.log(
         vaultCommitted
             ? 'note: vault changes were already committed and pushed before '
@@ -766,7 +783,17 @@ _syncMutableApple(
   required DateTime currentTime,
   required ShipHost host,
   required void Function() onRemoteAscMutated,
+  required void Function() onRemoteAscReverted,
+  required void Function() onVaultPushed,
 }) async {
+  // Every ASC mutation is pushed before the next one: a certificate's private
+  // key exists only in this clone until then.
+  Future<void> pushVault(String what) async {
+    await vault.backend.commitAndPush(config.commitMessage);
+    onVaultPushed();
+    context.log('committed and pushed $what to vault');
+  }
+
   final appleMeta = await vault.listMetadata(platform: VaultPlatform.apple);
   final liveCertsByType = <AppleCertificateType, List<AscCertificate>>{};
   final liveProfilesByType = <AppleProfileType, List<AscProfile>>{};
@@ -933,12 +960,16 @@ _syncMutableApple(
           p12ExportPassword: config.p12ExportPassword,
           host: host,
           onRemoteAscMutated: onRemoteAscMutated,
+          onRemoteAscReverted: onRemoteAscReverted,
+          persist: (entry) async {
+            if (existingVaultCert != null &&
+                existingVaultCert.path != entry.path) {
+              await _deleteStaleCertificateEntry(vault, existingVaultCert);
+              appleMeta.remove(existingVaultCert.path);
+            }
+            await pushVault('certificate `${entry.metadata.id}`');
+          },
         );
-        if (existingVaultCert != null &&
-            existingVaultCert.path != activeCert.path) {
-          await _deleteStaleCertificateEntry(vault, existingVaultCert);
-          appleMeta.remove(existingVaultCert.path);
-        }
         appleMeta[activeCert.path] = activeCert.metadata;
         mutatedVault = true;
       }
@@ -961,20 +992,15 @@ _syncMutableApple(
       final bundle = bundleIdsByIdentifier[target.bundleId]!;
       final liveProfiles = liveProfilesByType[target.profileType]!;
 
-      // Remove any existing ASC profile with the exact same name & type so
-      // recreation succeeds without name collisions, keeping cached state in
-      // sync for subsequent targets.
+      // ASC profiles with this name and type. They are deleted only after
+      // the replacement is stored and pushed, so a failed create or push
+      // never leaves the target without a profile.
       final matchingProfiles = [
         for (final existing in liveProfiles)
           if (existing.name == target.profileName &&
               existing.profileType == target.profileType)
             existing,
       ];
-      for (final existing in matchingProfiles) {
-        await provisioning.deleteProfile(context, existing.id);
-        onRemoteAscMutated();
-        liveProfiles.removeWhere((profile) => profile.id == existing.id);
-      }
 
       var deviceIds = const <String>[];
       if (target.profileType.requiresDevices) {
@@ -986,14 +1012,33 @@ _syncMutableApple(
         ];
       }
 
-      final createdProfile = await provisioning.createProfile(
-        context,
-        name: target.profileName,
-        profileType: target.profileType,
-        bundleIdId: bundle.id,
-        certificateIds: [activeCert.metadata.id],
-        deviceIds: deviceIds,
-      );
+      final AscProfile createdProfile;
+      try {
+        createdProfile = await provisioning.createProfile(
+          context,
+          name: target.profileName,
+          profileType: target.profileType,
+          bundleIdId: bundle.id,
+          certificateIds: [activeCert.metadata.id],
+          deviceIds: deviceIds,
+        );
+      } on ShipHttpException catch (error) {
+        if (matchingProfiles.isEmpty) {
+          rethrow;
+        }
+        // ASC may refuse a second profile with the same name; the old one is
+        // still in place because the delete comes after a successful create.
+        throw ShipException(
+          'App Store Connect refused to create ${target.profileType.apiValue} '
+          'profile `${target.profileName}` while profile '
+          '${matchingProfiles.map((e) => '`${e.id}`').join(', ')} with that '
+          'name still exists (possible name clash): ${error.message}. The '
+          'existing profile was left in place; delete it in the developer '
+          'portal or change `profileName`, then re-run.',
+          exitCode: error.exitCode,
+          cause: error,
+        );
+      }
       onRemoteAscMutated();
       liveProfiles.add(createdProfile);
 
@@ -1035,6 +1080,12 @@ _syncMutableApple(
       activeProfile = _VaultEntry(path: profilePath, metadata: profileMeta);
       appleMeta[profilePath] = profileMeta;
       mutatedVault = true;
+      await pushVault('profile `${createdProfile.id}`');
+
+      for (final existing in matchingProfiles) {
+        await provisioning.deleteProfile(context, existing.id);
+        liveProfiles.removeWhere((profile) => profile.id == existing.id);
+      }
     }
 
     resolvedTargets.add(
@@ -1059,6 +1110,8 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
   required SecretSource? p12ExportPassword,
   required ShipHost host,
   required void Function() onRemoteAscMutated,
+  required void Function() onRemoteAscReverted,
+  required Future<void> Function(_VaultEntry entry) persist,
 }) => context.withScratchDir((scratchDir) async {
   final csrResult = await generateRsaCsr(
     context,
@@ -1080,70 +1133,103 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     '`${createdCert.id}`',
   );
 
-  final certDer = createdCert.certificateBytes;
-  if (certDer == null || certDer.isEmpty) {
-    throw ShipException(
-      'App Store Connect returned empty certificateContent for created '
-      'certificate `${createdCert.id}`',
+  // The key exists only in this process until persist() has pushed it; any
+  // failure before that leaves a certificate in ASC nobody can use, and Apple
+  // caps certificates per team, so take it back.
+  try {
+    final certDer = createdCert.certificateBytes;
+    if (certDer == null || certDer.isEmpty) {
+      throw ShipException(
+        'App Store Connect returned empty certificateContent for created '
+        'certificate `${createdCert.id}`',
+      );
+    }
+
+    final generatedP12Password = p12ExportPassword == null;
+    final p12Password = generatedP12Password
+        ? generateSecurePassword()
+        : await resolveSecretString(context, p12ExportPassword, host: host);
+    emitCiMask(context, p12Password, host: host);
+
+    final p12Bytes = await buildPkcs12(
+      context,
+      scratchDir,
+      certificateDer: certDer,
+      privateKeyPem: csrResult.privateKeyPem,
+      exportPassword: p12Password,
+      friendlyName: createdCert.name,
+      host: host,
     );
-  }
 
-  final generatedP12Password = p12ExportPassword == null;
-  final p12Password = generatedP12Password
-      ? generateSecurePassword()
-      : await resolveSecretString(context, p12ExportPassword, host: host);
-  emitCiMask(context, p12Password, host: host);
+    final typeKey = target.certificateType.apiValue.toLowerCase();
+    final certPath = CertVault.appleCertPath(typeKey, createdCert.id);
+    final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
+    final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
+    final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
 
-  final p12Bytes = await buildPkcs12(
-    context,
-    scratchDir,
-    certificateDer: certDer,
-    privateKeyPem: csrResult.privateKeyPem,
-    exportPassword: p12Password,
-    friendlyName: createdCert.name,
-    host: host,
-  );
-
-  final typeKey = target.certificateType.apiValue.toLowerCase();
-  final certPath = CertVault.appleCertPath(typeKey, createdCert.id);
-  final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
-  final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
-  final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
-
-  await vault.writeBytes(certPath, certDer);
-  await vault.writeBytes(
-    keyPath,
-    Uint8List.fromList(utf8.encode(csrResult.privateKeyPem)),
-  );
-  await vault.writeBytes(p12Path, p12Bytes);
-  if (p12PassPath != null) {
+    await vault.writeBytes(certPath, certDer);
     await vault.writeBytes(
-      p12PassPath,
-      Uint8List.fromList(utf8.encode(p12Password)),
+      keyPath,
+      Uint8List.fromList(utf8.encode(csrResult.privateKeyPem)),
+    );
+    await vault.writeBytes(p12Path, p12Bytes);
+    if (p12PassPath != null) {
+      await vault.writeBytes(
+        p12PassPath,
+        Uint8List.fromList(utf8.encode(p12Password)),
+      );
+    }
+
+    final metadata = CertMetadata(
+      id: createdCert.id,
+      platform: VaultPlatform.apple,
+      kind: VaultEntryKind.appleCertificate,
+      identifier: target.bundleId,
+      displayName: createdCert.name,
+      serialNumber: createdCert.serialNumber.isEmpty
+          ? null
+          : createdCert.serialNumber,
+      sha256Fingerprint: crypto.sha256.convert(certDer).toString(),
+      expiresAt: createdCert.expirationDate,
+      teamId: target.teamId,
+      extra: {
+        'certificateType': target.certificateType.apiValue,
+        'keyPath': keyPath,
+        'p12Path': p12Path,
+        'p12PassPath': ?p12PassPath,
+      },
+    );
+    await vault.writeMetadata(certPath, metadata);
+    final entry = _VaultEntry(path: certPath, metadata: metadata);
+    await persist(entry);
+    return entry;
+  } on Object catch (error) {
+    final reason = error is ShipException ? error.message : '$error';
+    try {
+      await provisioning.revokeCertificate(context, createdCert.id);
+    } on Object catch (revokeError) {
+      final revokeReason = revokeError is ShipException
+          ? revokeError.message
+          : '$revokeError';
+      throw ShipException(
+        'failed to store certificate `${createdCert.id}` ($reason) and could '
+        'not revoke it ($revokeReason); revoke certificate '
+        '`${createdCert.id}` in App Store Connect by hand',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
+    onRemoteAscReverted();
+    context.log('revoked certificate `${createdCert.id}` after failure');
+    throw ShipException(
+      '$reason; certificate `${createdCert.id}` was revoked, nothing was left '
+      'in App Store Connect',
+      exitCode: error is ShipException && error.exitCode == ExitCode.missingTool
+          ? ExitCode.missingTool
+          : ExitCode.taskFailed,
+      cause: error,
     );
   }
-
-  final metadata = CertMetadata(
-    id: createdCert.id,
-    platform: VaultPlatform.apple,
-    kind: VaultEntryKind.appleCertificate,
-    identifier: target.bundleId,
-    displayName: createdCert.name,
-    serialNumber: createdCert.serialNumber.isEmpty
-        ? null
-        : createdCert.serialNumber,
-    sha256Fingerprint: crypto.sha256.convert(certDer).toString(),
-    expiresAt: createdCert.expirationDate,
-    teamId: target.teamId,
-    extra: {
-      'certificateType': target.certificateType.apiValue,
-      'keyPath': keyPath,
-      'p12Path': p12Path,
-      'p12PassPath': ?p12PassPath,
-    },
-  );
-  await vault.writeMetadata(certPath, metadata);
-  return _VaultEntry(path: certPath, metadata: metadata);
 }, prefix: 'xtask_cert_');
 
 // ---------------------------------------------------------------------------
@@ -1230,7 +1316,49 @@ Future<int> checkCertificates(
         final provisioning = AppleProvisioningClient(ascClient);
         final currentTime = clock().toUtc();
 
-        final liveCerts = await provisioning.listCertificates(context);
+        final List<AscCertificate> liveCerts;
+        final List<AscProfile> liveProfiles;
+        if (config.auditWholeTeam) {
+          liveCerts = await provisioning.listCertificates(context);
+          liveProfiles = await provisioning.listProfiles(context);
+        } else if (config.appleTargets.isEmpty) {
+          context.log(
+            'no appleTargets configured; skipping the App Store Connect '
+            'audit (set auditWholeTeam to audit the whole team)',
+          );
+          liveCerts = const [];
+          liveProfiles = const [];
+        } else {
+          final certTypes = {
+            for (final target in config.appleTargets) target.certificateType,
+          };
+          final profileKeys = {
+            for (final target in config.appleTargets)
+              (target.profileType, target.profileName),
+          };
+          final seenCerts = <String>{};
+          liveCerts = [
+            for (final type in certTypes)
+              for (final cert in await provisioning.listCertificates(
+                context,
+                type: type,
+              ))
+                if (seenCerts.add(cert.id)) cert,
+          ];
+          final seenProfiles = <String>{};
+          liveProfiles = [
+            for (final profileType in {
+              for (final target in config.appleTargets) target.profileType,
+            })
+              for (final profile in await provisioning.listProfiles(
+                context,
+                profileType: profileType,
+              ))
+                if (profileKeys.contains((profileType, profile.name)) &&
+                    seenProfiles.add(profile.id))
+                  profile,
+          ];
+        }
         for (final cert in liveCerts) {
           final (status, remaining) = _evaluateExpiry(
             cert.expirationDate,
@@ -1258,7 +1386,6 @@ Future<int> checkCertificates(
           );
         }
 
-        final liveProfiles = await provisioning.listProfiles(context);
         for (final profile in liveProfiles) {
           final (expiryStatus, remaining) = _evaluateExpiry(
             profile.expirationDate,
