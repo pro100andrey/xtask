@@ -39,6 +39,68 @@ bool _hasOpenSsl() {
 void main() {
   final openSslAvailable = _hasOpenSsl();
 
+  group('Fastlane match V2 against Ruby OpenSSL', () {
+    const passphrase = 'fixture-passphrase';
+    final dir = p.join('test', 'fixtures');
+
+    for (final name in ['match_v2_short', 'match_v2_binary']) {
+      test('decrypts the fastlane-written $name fixture', () {
+        final enc = File(p.join(dir, '$name.enc')).readAsBytesSync();
+        final plain = File(p.join(dir, '$name.plain')).readAsBytesSync();
+        expect(FastlaneMatchV2Cipher.isV2Payload(enc), isTrue);
+        expect(FastlaneMatchV2Cipher().decrypt(enc, passphrase), plain);
+        expect(
+          () => FastlaneMatchV2Cipher().decrypt(enc, 'wrong'),
+          throwsA(isA<CryptoException>()),
+        );
+      });
+    }
+
+    test('writes fastlane layout: 60-char lines, 8-byte salt, no IV', () {
+      final plain = Uint8List.fromList(utf8.encode('layout'));
+      final sealed = FastlaneMatchV2Cipher().encrypt(plain, passphrase);
+      final text = ascii.decode(sealed);
+      expect(text.endsWith('\n'), isTrue);
+      for (final line in text.trimRight().split('\n')) {
+        expect(line.length, lessThanOrEqualTo(60));
+      }
+      final raw = base64.decode(text.replaceAll('\n', ''));
+      expect(raw.length, 20 + 8 + 16 + plain.length);
+    });
+
+    Future<bool> hasRuby() async {
+      try {
+        return (await Process.run('ruby', const ['--version'])).exitCode == 0;
+      } on ProcessException {
+        return false;
+      }
+    }
+
+    test('Ruby decrypts what we encrypt', () async {
+      if (!await hasRuby()) {
+        markTestSkipped('ruby not installed');
+        return;
+      }
+      final tmp = Directory.systemTemp.createTempSync('match_v2_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final plain = File(
+        p.join(dir, 'match_v2_binary.plain'),
+      ).readAsBytesSync();
+      final encFile = File(p.join(tmp.path, 'ours.enc'))
+        ..writeAsBytesSync(FastlaneMatchV2Cipher().encrypt(plain, passphrase));
+      final out = p.join(tmp.path, 'out.bin');
+      final r = await Process.run('ruby', [
+        p.join(dir, 'match_v2_gen.rb'),
+        '--decrypt',
+        passphrase,
+        encFile.path,
+        out,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(File(out).readAsBytesSync(), plain);
+    });
+  });
+
   group('FIPS-197 AES-256 block cipher vectors', () {
     test('matches FIPS-197 Appendix C.3 AES-256 encrypt and decrypt', () {
       final key = _hexToBytes(
@@ -599,7 +661,12 @@ void main() {
         pt,
       ]) {
         final sealed = v2Cipher.encrypt(payload, 'v2-passphrase');
-        expect(ascii.decode(sealed), startsWith(FastlaneMatchV2Cipher.prefix));
+        // fastlane stores the whole payload as Base64, so the prefix is not
+        // visible in the file text.
+        expect(
+          ascii.decode(sealed),
+          startsWith('bWF0Y2hfZW5jcnlwdGVkX3YyX1'),
+        );
         expect(FastlaneMatchV2Cipher.isV2Payload(sealed), isTrue);
         expect(v2Cipher.decrypt(sealed, 'v2-passphrase'), payload);
       }
@@ -620,6 +687,10 @@ void main() {
       );
       expect(FastlaneMatchV2Cipher.isV2Payload(wholeB64), isTrue);
       expect(v2Cipher.decrypt(wholeB64, 'v2-passphrase'), pt);
+      expect(
+        ascii.decode(rawSealed.sublist(0, 20)),
+        FastlaneMatchV2Cipher.prefix,
+      );
 
       // Tampering and wrong passphrase fail cleanly without leaking secrets.
       final v2Sample = v2Cipher.encrypt(pt, 'SUPER_V2_SECRET');

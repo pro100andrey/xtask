@@ -2414,23 +2414,18 @@ final class FastlaneMatchCipher implements VaultCipher {
 
 /// Authenticated AES-256-GCM cipher for Fastlane `match` Encryption V2.
 ///
-/// Wire format:
-/// - ASCII version prefix: `match_encrypted_v2__` (20 bytes).
-/// - Raw payload: `salt(16) || iv(12) || tag(16) || ciphertext(N)`.
-/// - Key derivation: PBKDF2-HMAC-SHA256 (`iterations`, default `10000`,
-///   32-byte AES-256 key).
-/// - AEAD cipher: NIST SP 800-38D AES-256-GCM with 12-byte IV, 16-byte tag,
-///   and empty AAD.
+/// Byte-compatible with fastlane's `MatchDataEncryption` and `EncryptionV2`:
+/// - Raw payload: `match_encrypted_v2__ || salt(8) || tag(16) || ciphertext`.
+/// - Key material: one PBKDF2-HMAC-SHA256 run (`iterations`, default `10000`)
+///   yields 68 bytes: AES-256 key (32), IV (12) and AAD (24). The IV is
+///   derived, never stored.
 ///
-/// When [base64Armor] is `true` (the default), [encrypt] encodes the binary
-/// payload as Base64 immediately after the literal `match_encrypted_v2__`
-/// prefix (`match_encrypted_v2__<base64(salt || iv || tag || ciphertext)>`).
-/// When [base64Armor] is `false`, [encrypt] emits raw bytes
-/// (`match_encrypted_v2__ || salt || iv || tag || ciphertext`).
+/// When [base64Armor] is `true` (the default), [encrypt] Base64-encodes the
+/// whole raw payload in 60-character lines with a trailing newline, as Ruby's
+/// `Base64.encode64` does. When `false`, [encrypt] emits the raw bytes.
 ///
-/// When [acceptBase64] is `true`, [decrypt] accepts `match_encrypted_v2__`
-/// followed by Base64 payload, whole-payload Base64 wrapping
-/// `match_encrypted_v2__ || raw`, and raw binary `match_encrypted_v2__ || raw`.
+/// When [acceptBase64] is `true`, [decrypt] also accepts the Base64 form; raw
+/// bytes are always accepted.
 final class FastlaneMatchV2Cipher implements VaultCipher {
   /// Creates a [FastlaneMatchV2Cipher].
   FastlaneMatchV2Cipher({
@@ -2475,20 +2470,22 @@ final class FastlaneMatchV2Cipher implements VaultCipher {
   static const defaultIterations = 10000;
 
   /// Salt length in bytes.
-  static const saltLength = 16;
+  static const saltLength = 8;
 
-  /// AES-256-GCM IV length in bytes.
+  /// AES-256-GCM IV length in bytes (derived from the passphrase, not stored).
   static const ivLength = 12;
 
   /// AES-256-GCM authentication tag length in bytes.
   static const tagLength = 16;
 
-  static const int _minRawPayloadLength = saltLength + ivLength + tagLength;
+  static const _aadLength = 24;
+
+  static const int _headerLength = 20 + saltLength + tagLength;
 
   /// PBKDF2-HMAC-SHA256 iteration count.
   final int iterations;
 
-  /// Whether [encrypt] Base64-encodes the binary payload after [prefix].
+  /// Whether [encrypt] Base64-encodes the whole payload like fastlane.
   final bool base64Armor;
 
   /// Whether [decrypt] accepts Base64-armored V2 payloads.
@@ -2530,87 +2527,79 @@ final class FastlaneMatchV2Cipher implements VaultCipher {
     }
   }
 
-  Uint8List _decryptRawBody(Uint8List raw, String passphrase) {
-    if (raw.length < _minRawPayloadLength) {
-      throw const CryptoException(
-        'Fastlane Match V2 encrypted payload is truncated',
-      );
-    }
-    final salt = Uint8List.sublistView(raw, 0, saltLength);
-    final iv = Uint8List.sublistView(raw, saltLength, saltLength + ivLength);
-    final tag = Uint8List.sublistView(
-      raw,
-      saltLength + ivLength,
-      _minRawPayloadLength,
-    );
-    final body = Uint8List.sublistView(raw, _minRawPayloadLength);
-    final key = pbkdf2HmacSha256(
+  (Uint8List, Uint8List, Uint8List) _deriveKeyIvAad(
+    String passphrase,
+    Uint8List salt,
+  ) {
+    final material = pbkdf2HmacSha256(
       Uint8List.fromList(utf8.encode(passphrase)),
       salt,
       iterations: iterations,
-      keyLength: 32,
+      keyLength: 32 + ivLength + _aadLength,
     );
-    return aes256GcmDecrypt(key: key, iv: iv, ciphertext: body, tag: tag);
+    return (
+      Uint8List.sublistView(material, 0, 32),
+      Uint8List.sublistView(material, 32, 32 + ivLength),
+      Uint8List.sublistView(material, 32 + ivLength),
+    );
   }
 
   @override
   Uint8List encrypt(Uint8List plaintext, String passphrase) {
-    final rng = _random ?? Random.secure();
-    final salt = _randomBytes(rng, saltLength);
-    final iv = _randomBytes(rng, ivLength);
-    final key = pbkdf2HmacSha256(
-      Uint8List.fromList(utf8.encode(passphrase)),
-      salt,
-      iterations: iterations,
-      keyLength: 32,
+    final salt = _randomBytes(_random ?? Random.secure(), saltLength);
+    final (key, iv, aad) = _deriveKeyIvAad(passphrase, salt);
+    final result = aes256GcmEncrypt(
+      key: key,
+      iv: iv,
+      plaintext: plaintext,
+      aad: aad,
     );
-    final result = aes256GcmEncrypt(key: key, iv: iv, plaintext: plaintext);
-    final rawLen = _minRawPayloadLength + result.ciphertext.length;
-    final raw = Uint8List(rawLen)
-      ..setRange(0, saltLength, salt)
-      ..setRange(saltLength, saltLength + ivLength, iv)
-      ..setRange(saltLength + ivLength, _minRawPayloadLength, result.tag)
-      ..setRange(_minRawPayloadLength, rawLen, result.ciphertext);
+    final raw = Uint8List(_headerLength + result.ciphertext.length)
+      ..setRange(0, 20, prefixBytes)
+      ..setRange(20, 20 + saltLength, salt)
+      ..setRange(20 + saltLength, _headerLength, result.tag)
+      ..setRange(
+        _headerLength,
+        _headerLength + result.ciphertext.length,
+        result.ciphertext,
+      );
     if (!base64Armor) {
-      return Uint8List(prefixBytes.length + rawLen)
-        ..setRange(0, prefixBytes.length, prefixBytes)
-        ..setRange(prefixBytes.length, prefixBytes.length + rawLen, raw);
+      return raw;
     }
-    return Uint8List.fromList(ascii.encode('$prefix${base64.encode(raw)}'));
+    return Uint8List.fromList(
+      ascii.encode(_wrapBase64Lines(base64.encode(raw), lineLength: 60)),
+    );
   }
 
   @override
   Uint8List decrypt(Uint8List ciphertext, String passphrase) {
-    if (_hasV2Prefix(ciphertext)) {
-      final tail = Uint8List.sublistView(ciphertext, prefixBytes.length);
-      if (acceptBase64) {
-        final decodedTail = _tryDecodeBase64Payload(tail);
-        if (decodedTail != null && decodedTail.length >= _minRawPayloadLength) {
-          try {
-            return _decryptRawBody(decodedTail, passphrase);
-          } on CryptoException {
-            // If raw binary bytes happened to also be valid ASCII base64, fall
-            // through to raw binary check only when raw framing is plausible.
-            if (!base64Armor && tail.length >= _minRawPayloadLength) {
-              return _decryptRawBody(tail, passphrase);
-            }
-            rethrow;
-          }
-        }
-      }
-      return _decryptRawBody(tail, passphrase);
-    }
-
-    if (acceptBase64) {
-      final decodedWhole = _tryDecodeBase64Payload(ciphertext);
-      if (decodedWhole != null && _hasV2Prefix(decodedWhole)) {
-        final raw = Uint8List.sublistView(decodedWhole, prefixBytes.length);
-        return _decryptRawBody(raw, passphrase);
+    var raw = ciphertext;
+    if (!_hasV2Prefix(raw) && acceptBase64) {
+      final decoded = _tryDecodeBase64Payload(raw);
+      if (decoded != null) {
+        raw = decoded;
       }
     }
-
-    throw const CryptoException(
-      'Expected Fastlane Match V2 header in encrypted payload',
+    if (!_hasV2Prefix(raw)) {
+      throw const CryptoException(
+        'Expected Fastlane Match V2 header in encrypted payload',
+      );
+    }
+    if (raw.length < _headerLength) {
+      throw const CryptoException(
+        'Fastlane Match V2 encrypted payload is truncated',
+      );
+    }
+    final salt = Uint8List.sublistView(raw, 20, 20 + saltLength);
+    final tag = Uint8List.sublistView(raw, 20 + saltLength, _headerLength);
+    final body = Uint8List.sublistView(raw, _headerLength);
+    final (key, iv, aad) = _deriveKeyIvAad(passphrase, salt);
+    return aes256GcmDecrypt(
+      key: key,
+      iv: iv,
+      ciphertext: body,
+      tag: tag,
+      aad: aad,
     );
   }
 }
