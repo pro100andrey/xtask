@@ -1661,9 +1661,8 @@ String? _diagnoseGooglePlayError({
           'set `changesNotSentForReview: true` from the start.';
     }
     return 'Google Play refuses this commit with `changesNotSentForReview` '
-        '${mustBeUnset ? 'set' : 'unset'}. Set `changesNotSentForReview: '
-        '${mustBeUnset ? 'false' : 'true'}` in the `GooglePlayTarget` and run '
-        'again; the release is not committed, so nothing is live yet.';
+        'set. Set `changesNotSentForReview: false` in the `GooglePlayTarget` '
+        'and run again; the release is not committed, so nothing is live yet.';
   }
 
   if (lower.contains('changes_already_in_review') ||

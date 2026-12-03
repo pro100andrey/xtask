@@ -2027,6 +2027,7 @@ void main() {
         required List<String> calls,
         bool? buildAnswer,
         List<String>? patchBodies,
+        String processingState = 'VALID',
       }) {
         var detailReads = 0;
         var patched = false;
@@ -2038,7 +2039,7 @@ void main() {
             'id': 'build-42',
             'attributes': {
               'version': '42',
-              'processingState': 'VALID',
+              'processingState': processingState,
               'usesNonExemptEncryption':
                   ?(buildAnswer ?? (patched ? false : null)),
             },
@@ -2165,6 +2166,90 @@ void main() {
         );
         expect(code, ExitCode.success);
         expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
+      });
+
+      test(
+        'without waiting for processing, an Info.plist answer is not '
+        'taken for a missing one while the build is still processing',
+        () async {
+          final ipa = ipaWith(
+            '<key>ITSAppUsesNonExemptEncryption</key><false/>',
+          );
+          final calls = <String>[];
+          final code = await uploadToAppStore(
+            makeContext(),
+            iosApp,
+            artifactPath: ipa.path,
+            version: version,
+            testFlight: const TestFlightOptions(
+              distributeExternal: true,
+              waitForProcessing: false,
+            ),
+            transport: ascFake(calls: calls, processingState: 'PROCESSING'),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+            host: ShipHost.fake(isMacOS: true),
+          );
+          expect(code, ExitCode.success);
+          expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
+        },
+      );
+
+      test('an Info.plist answer stands even when the processed build does '
+          'not show it through the API', () async {
+        final ipa = ipaWith('<key>ITSAppUsesNonExemptEncryption</key><true/>');
+        final calls = <String>[];
+        final code = await uploadToAppStore(
+          makeContext(),
+          iosApp,
+          artifactPath: ipa.path,
+          version: version,
+          testFlight: const TestFlightOptions(
+            distributeExternal: true,
+            waits: [Duration.zero],
+          ),
+          transport: ascFake(calls: calls),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.success);
+        expect(calls, isNot(contains('PATCH /v1/builds/build-42')));
+      });
+
+      test('without waiting for processing, a .pkg build still processing is '
+          'not checked yet, and the log says so', () async {
+        final pkg = File(p.join(tempRoot.path, 'app.pkg'))
+          ..writeAsBytesSync([1, 2, 3]);
+        const macApp = AppleApp(
+          bundleId: 'com.example.app',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.macos,
+          appleId: '123456789',
+          ascApiKey: apiKeySpec,
+        );
+        final logs = <String>[];
+        final calls = <String>[];
+        final code = await uploadToAppStore(
+          makeContext(logs: logs),
+          macApp,
+          artifactPath: pkg.path,
+          version: version,
+          testFlight: const TestFlightOptions(
+            distributeExternal: true,
+            waitForProcessing: false,
+          ),
+          transport: ascFake(calls: calls, processingState: 'PROCESSING'),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.success);
+        expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
+        expect(
+          logs.join('\n'),
+          allOf(contains('PROCESSING'), contains('export-compliance')),
+        );
       });
 
       test('for a .pkg the answer is only checked after the upload: exit 4 '

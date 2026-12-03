@@ -407,7 +407,9 @@ final class AppStoreConnectReleaseClient {
   ///   (bounded by [waits]) until the build's beta detail no longer shows
   ///   `MISSING_EXPORT_COMPLIANCE`, as pilot does;
   /// - build unanswered, no [answer] and [required] (the run submits for review
-  ///   or to external testers): throws, naming `ITSAppUsesNonExemptEncryption`.
+  ///   or to external testers): throws, naming `ITSAppUsesNonExemptEncryption`,
+  ///   unless the build is still `PROCESSING` (not waited for), when the
+  ///   answer its `Info.plist` may give is not known yet and is only logged.
   ///
   /// Never answers "no encryption" on the user's behalf.
   Future<void> ensureExportCompliance(
@@ -424,9 +426,8 @@ final class AppStoreConnectReleaseClient {
     }
     final response = await api.getJson(context, '/builds/$safeBuildId');
     final data = _optionalMap(response['data']);
-    final current = data == null
-        ? null
-        : AscBuild.fromJson(data).usesNonExemptEncryption;
+    final build = data == null ? null : AscBuild.fromJson(data);
+    final current = build?.usesNonExemptEncryption;
     if (current != null) {
       if (answer != null && answer != current) {
         context.log(
@@ -437,6 +438,16 @@ final class AppStoreConnectReleaseClient {
       return;
     }
     if (answer == null) {
+      // A build still processing has not yet taken the answer its Info.plist
+      // may give: missing here does not mean missing.
+      if (build?.processingState == 'PROCESSING') {
+        context.log(
+          'build $safeBuildId is still PROCESSING, so its export-compliance '
+          'answer cannot be checked yet; if App Store Connect asks for one, '
+          'add `ITSAppUsesNonExemptEncryption` to Info.plist',
+        );
+        return;
+      }
       throw ShipException(
         'build $safeBuildId has no export-compliance answer and the release '
         'needs one; add `ITSAppUsesNonExemptEncryption` to Info.plist, or set '
@@ -947,8 +958,9 @@ final class AppStoreConnectReleaseClient {
 
   /// Polls the version until `appVersionState` is `READY_FOR_REVIEW`, which
   /// App Store Connect reaches a moment after an item is added to the review
-  /// submission. Submitting earlier is refused with a 409. On timeout the
-  /// caller submits anyway (fastlane does) and the timeout is logged.
+  /// submission. Apple documents no such wait; fastlane `deliver` polls for it
+  /// before submitting (`submit_for_review.rb`), and so does this. On timeout
+  /// the caller submits anyway, as fastlane does, and the timeout is logged.
   Future<void> _waitForReadyForReview(
     VerbContext context, {
     required String versionId,
@@ -1352,7 +1364,9 @@ Future<int> uploadToAppStore(
         context,
         buildId: build.id,
         answer: complianceAnswer,
-        required: complianceRequired,
+        // An answer in the `.ipa`'s Info.plist is App Store Connect's to read.
+        required:
+            complianceRequired && verification.usesNonExemptEncryption == null,
         waits: waits,
         sleep: sleep,
       );

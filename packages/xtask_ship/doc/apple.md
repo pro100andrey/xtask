@@ -142,6 +142,16 @@ Store Connect to finish processing the build, and does what was asked with it:
     for example an unfulfilled compliance requirement.
   - The very first version of an app takes no "What's New": Apple rejects it.
     It is skipped, and the log says so.
+- **`validateOnly: true`** asks `altool` to validate the artifact and uploads
+  nothing.
+
+Before the upload, release notes are checked against the App Store's
+4,000-character limit, and the version and the artifact's type against the
+platform; either refuses with `2`.
+
+Once the upload has happened, it cannot be repeated: App Store Connect
+refuses a build number it has seen. Every failure after it answers `4`, and
+the message says what is left to do.
 
 ### Export compliance
 
@@ -159,17 +169,9 @@ with `2`). xtask never answers "no encryption" for you.
   build that has none, and then xtask waits until App Store Connect no longer
   reports the build as missing compliance. When the option disagrees with the
   build, the log says the build's answer was kept.
-
-- **`validateOnly: true`** asks `altool` to validate the artifact and uploads
-  nothing.
-
-Before the upload, release notes are checked against the App Store's
-4,000-character limit, and the version and the artifact's type against the
-platform; either refuses with `2`.
-
-Once the upload has happened, it cannot be repeated: App Store Connect
-refuses a build number it has seen. Every failure after it answers `4`, and
-the message says what is left to do.
+- Without waiting for processing (`waitForProcessing: false`), a build App
+  Store Connect is still processing has not taken its `Info.plist` answer yet,
+  so a missing one is not held against it; the log says it was not checked.
 
 ## Example
 

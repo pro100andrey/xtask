@@ -150,11 +150,12 @@ is checked before Google Play is called, and refuses with `2`.
 The upload happens in a Play "edit": the bundle, the symbols and the track
 change are collected in it, and nothing is public until the edit is
 committed. The track is set to this one release, as fastlane `supply` does;
-there is no option yet to keep other version codes in it. A failure before the commit deletes the edit, and the run answers
-`1`; running it again is safe.
+there is no option yet to keep other version codes in it. A failure before
+the commit deletes the edit, and the run answers `1`; running it again is
+safe.
 
-The commit is sent once. If its answer is lost, the verb reads the track to
-see whether the release landed: if it did, the run answers `4`, and running it
+A commit whose answer is lost is never sent again: the verb reads the track to
+see whether the release landed. If it did, the run answers `4`, and running it
 again would fail on the version code; if it did not, `1`. This holds for the
 second commit after a refusal too. A callback given as
 `onCommitted` runs after a commit, and its failure answers `4` as well.
