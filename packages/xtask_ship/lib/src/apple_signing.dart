@@ -357,6 +357,7 @@ Future<T> withAppleSigning<T>(
     throw ShipException(
       'Apple signing requires macOS '
       '(current host: ${effectiveHost.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
     );
   }
 

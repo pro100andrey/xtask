@@ -153,6 +153,7 @@ Future<int> buildIosIpa(
       throw ShipException(
         'iOS IPA builds require macOS '
         '(current host: ${effectiveHost.operatingSystem})',
+        exitCode: ExitCode.invalidFile,
       );
     }
 
@@ -323,6 +324,9 @@ Future<int> buildIosIpa(
         if (effectiveVersion != null) ...[
           'MARKETING_VERSION=${effectiveVersion.iosShortVersion}',
           'CURRENT_PROJECT_VERSION=${effectiveVersion.iosBundleVersion}',
+          // The Flutter Xcode template derives the plist version from these.
+          'FLUTTER_BUILD_NAME=${effectiveVersion.iosShortVersion}',
+          'FLUTTER_BUILD_NUMBER=${effectiveVersion.iosBundleVersion}',
         ],
         if (app.signing != null) 'DEVELOPMENT_TEAM=$effectiveTeamId',
         ...extraArgs,
@@ -336,6 +340,15 @@ Future<int> buildIosIpa(
         description: 'xcodebuild archive',
       );
       if (archiveCode != ExitCode.success) {
+        if (isManual) {
+          // The archive step does not apply signing overrides; the project
+          // itself decides which identity and profile are used.
+          context.log(
+            'manual signing is not injected into the archive: the Xcode '
+            'project must be configured for manual signing (signing style, '
+            'team, profile and identity set on the Runner target)',
+          );
+        }
         return archiveCode;
       }
 
@@ -446,7 +459,8 @@ Verb appleBuildIpa(
 ///   `.xpc`, and `.app` bundles without an explicit override;
 /// - finally signs [appBundle] itself with `--force --timestamp` (plus
 ///   `--options runtime` when [hardenedRuntime] is `true`, and optional
-///   `--entitlements` / `--keychain`).
+///   `--keychain`), using `--entitlements` for [entitlementsPath] or
+///   `--preserve-metadata=entitlements` when none is given.
 Future<void> codesignInsideOut(
   VerbContext context,
   Directory appBundle, {
@@ -462,6 +476,7 @@ Future<void> codesignInsideOut(
     throw ShipException(
       'macOS codesigning requires macOS '
       '(current host: ${effectiveHost.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
     );
   }
   final trimmedIdentity = identity.trim();
@@ -566,7 +581,11 @@ Future<void> codesignInsideOut(
           overrideEntitlements == null && target.preserveEntitlements,
     );
   }
-  await signPath(appBundle.path, entitlements: trimmedEntitlements);
+  await signPath(
+    appBundle.path,
+    entitlements: trimmedEntitlements,
+    preserveEntitlements: trimmedEntitlements == null,
+  );
 
   context.log(
     'signed ${nestedTargets.length} nested item(s) and '
@@ -614,6 +633,7 @@ Future<int> buildMacosMasPkg(
       throw ShipException(
         'macOS .pkg builds require macOS '
         '(current host: ${effectiveHost.operatingSystem})',
+        exitCode: ExitCode.invalidFile,
       );
     }
 
@@ -833,6 +853,7 @@ Future<int> buildMacosDmg(
       throw ShipException(
         'macOS DMG/ZIP builds require macOS '
         '(current host: ${effectiveHost.operatingSystem})',
+        exitCode: ExitCode.invalidFile,
       );
     }
 
@@ -1120,6 +1141,7 @@ Future<int> notarizeMacos(
       throw ShipException(
         'macOS notarization requires macOS '
         '(current host: ${effectiveHost.operatingSystem})',
+        exitCode: ExitCode.invalidFile,
       );
     }
 
@@ -1130,6 +1152,15 @@ Future<int> notarizeMacos(
     final resolvedStapleTarget = stapleTargetPath == null
         ? resolvedArtifact
         : _resolveExistingArtifactPath(context, stapleTargetPath);
+
+    if (FileSystemEntity.isDirectorySync(resolvedArtifact)) {
+      throw ShipException(
+        '`notarytool` cannot submit a directory (`$resolvedArtifact`); '
+        'pass a `.zip`, `.dmg` or `.pkg` and use `stapleTargetPath` for the '
+        '`.app` to staple',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
 
     if ((options.staple || options.assess) &&
         resolvedStapleTarget.toLowerCase().endsWith('.zip')) {
@@ -1606,6 +1637,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
       throw ShipException(
         'code signature verification requires macOS '
         '(current host: ${effectiveHost.operatingSystem})',
+        exitCode: ExitCode.invalidFile,
       );
     }
     if (lower.endsWith('.pkg')) {
@@ -1884,6 +1916,19 @@ bool _isMachOBinary(File file) {
     }
     final magic =
         (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
+    if (magic == 0xCAFEBABE || magic == 0xBEBAFECA) {
+      // Java `.class` files share the fat magic; a fat header counts
+      // architectures (a handful), a class file has a version here (45+).
+      if (raf.readIntoSync(header, 0, 4) < 4) {
+        return false;
+      }
+      final count =
+          (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
+      final countLittle =
+          (header[3] << 24) | (header[2] << 16) | (header[1] << 8) | header[0];
+      final n = magic == 0xCAFEBABE ? count : countLittle;
+      return n >= 1 && n < 45;
+    }
     return _machOMagicNumbers.contains(magic);
   } on FileSystemException {
     return false;

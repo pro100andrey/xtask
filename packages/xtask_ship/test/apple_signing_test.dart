@@ -542,7 +542,7 @@ void main() {
             isA<ShipException>().having(
               (e) => e.exitCode,
               'exitCode',
-              ExitCode.taskFailed,
+              ExitCode.invalidFile,
             ),
           ),
         );

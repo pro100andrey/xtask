@@ -273,7 +273,7 @@ void main() {
 
       expect(
         await buildIosIpa(ctx, iosApp, host: ShipHost.fake(isLinux: true)),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
 
       const macApp = AppleApp(
@@ -450,6 +450,8 @@ void main() {
           'generic/platform=iOS',
           'MARKETING_VERSION=1.0.0',
           'CURRENT_PROJECT_VERSION=7',
+          'FLUTTER_BUILD_NAME=1.0.0',
+          'FLUTTER_BUILD_NUMBER=7',
           'archive',
         ]),
       );
@@ -943,6 +945,35 @@ void main() {
       expect(commands.single.argv, isNot(contains('--deep')));
     });
 
+    test('signs the outer .app with preserve-metadata when no entitlements '
+        'file is given, and ignores Java .class files as fat Mach-O', () async {
+      final appBundle = Directory(p.join(tempRoot.path, 'Plain.app'));
+      File(p.join(appBundle.path, 'Contents', 'MacOS', 'Plain'))
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(_machOBytes());
+      File(p.join(appBundle.path, 'Contents', 'Resources', 'Foo.class'))
+        ..createSync(recursive: true)
+        // CAFEBABE, minor 0, major 52.
+        ..writeAsBytesSync(const [0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52]);
+      final commands = <_RecordedCmd>[];
+      await codesignInsideOut(
+        makeContext(commands: commands),
+        appBundle,
+        identity: 'Dev ID',
+        host: ShipHost.fake(isMacOS: true),
+      );
+      final signCalls = commands
+          .where((c) => c.argv.first == 'codesign')
+          .map((c) => c.argv)
+          .toList();
+      expect(signCalls.last, contains('--preserve-metadata=entitlements'));
+      expect(signCalls.last, isNot(contains('--entitlements')));
+      expect(
+        signCalls.any((a) => a.last.endsWith('Foo.class')),
+        isFalse,
+      );
+    });
+
     test('refuses off macOS and preserves ExitCode.missingTool', () async {
       final appBundle = Directory(p.join(tempRoot.path, 'MyApp.app'))
         ..createSync();
@@ -957,7 +988,7 @@ void main() {
           isA<ShipException>().having(
             (e) => e.exitCode,
             'exitCode',
-            ExitCode.taskFailed,
+            ExitCode.invalidFile,
           ),
         ),
       );
@@ -1614,6 +1645,22 @@ void main() {
       }
     });
 
+    test('refuses a .app directory before invoking notarytool', () async {
+      final app = Directory(p.join(tempRoot.path, 'MyApp.app'))..createSync();
+      final commands = <_RecordedCmd>[];
+      final ctx = makeContext(commands: commands);
+      expect(
+        await notarizeMacos(
+          ctx,
+          app.path,
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(commands, isEmpty);
+    });
+
     test('refuses off macOS and preserves ExitCode.missingTool', () async {
       final dmg = File(p.join(tempRoot.path, 'MyApp.dmg'))
         ..writeAsBytesSync(const [1]);
@@ -1624,7 +1671,7 @@ void main() {
           const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
           host: ShipHost.fake(isLinux: true),
         ),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
 
       final missingCtx = makeContext(
