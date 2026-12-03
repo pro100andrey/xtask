@@ -102,6 +102,22 @@ Future<AndroidBuildResult> buildAndroidBundle(
   final effectiveHost = host ?? ShipHost.current();
   validateAndroidPackageName(app.packageName);
   final effectiveFlavor = _resolveFlavor(flavor ?? app.flavor);
+  // Flutter's Gradle plugin takes the version only from `flutter.versionName`
+  // and `flutter.versionCode` in `android/local.properties`, which `flutter
+  // build` writes. It never reads `-PversionName`/`-PversionCode`, so the
+  // build would succeed with a different versionCode than asked for.
+  if (useGradle && (version != null || buildNumber != null)) {
+    throw const ShipException(
+      '`version` and `buildNumber` cannot be applied with `useGradle: true`: '
+      'the Flutter Gradle plugin reads the version from `local.properties`, '
+      'not from `-P` arguments. Build with `flutter build` (omit '
+      '`useGradle`), or set `versionName`/`versionCode` in '
+      '`android/app/build.gradle` from your own Gradle properties and pass '
+      'them through `extraArgs`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
   final projectDir = _resolveProjectDir(context, app.projectDir);
   final effectiveVersion = await _resolveVersionIfNeeded(
     context,
@@ -169,10 +185,6 @@ Future<AndroidBuildResult> buildAndroidBundle(
       argv = <String>[
         toolExecutable,
         taskName,
-        if (validatedVersion != null) ...[
-          '-PversionName=${validatedVersion.androidVersionName}',
-          '-PversionCode=${validatedVersion.androidVersionCode}',
-        ],
         // On Windows, omit `-PkeyPropertiesPath=...` from `gradlew.bat` argv
         // so cmd.exe batch metacharacters in `%TEMP%` (`&`, `(`, `)`, `%`) can
         // never break command parsing; Gradle reads
@@ -219,6 +231,7 @@ Future<AndroidBuildResult> buildAndroidBundle(
         artifact.path,
         verifySignature: verifySignature,
         fallbackToJarsigner: fallbackToJarsigner,
+        host: effectiveHost,
       );
     }
 
@@ -391,6 +404,7 @@ Future<AndroidBuildResult> buildAndroidApk(
           apk.path,
           verifySignature: verifySignature,
           fallbackToJarsigner: fallbackToJarsigner,
+          host: effectiveHost,
         );
       }
     }
@@ -597,6 +611,7 @@ Future<void> verifyAndroidArtifact(
   String artifactPath, {
   bool verifySignature = false,
   bool fallbackToJarsigner = false,
+  ShipHost? host,
 }) async {
   if (context.isInterrupted) {
     throw const ShipException('interrupted before verifying Android artifact');
@@ -669,6 +684,7 @@ Future<void> verifyAndroidArtifact(
       context,
       resolvedPath,
       fallbackToJarsigner: fallbackToJarsigner,
+      host: host,
     );
   }
 }

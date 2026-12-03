@@ -287,7 +287,6 @@ void main() {
           final res = await buildAndroidBundle(
             ctx,
             app,
-            version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
             useGradle: true,
             verifyKeystore: false,
             host: isWindows
@@ -305,8 +304,10 @@ void main() {
             isWindows ? r'.\gradlew.bat' : './gradlew',
           );
           expect(gradleCall.argv[1], 'bundleStagingRelease');
-          expect(gradleCall.argv, contains('-PversionName=1.0.0'));
-          expect(gradleCall.argv, contains('-PversionCode=7'));
+          expect(
+            gradleCall.argv.any((a) => a.startsWith('-PversionName')),
+            isFalse,
+          );
           expect(
             gradleCall.argv.any((a) => a.startsWith('-PkeyPropertiesPath=')),
             isWindows ? isFalse : isTrue,
@@ -322,6 +323,56 @@ void main() {
         }
       },
     );
+
+    test('refuses version or buildNumber with useGradle: true before running '
+        'anything, because the Flutter Gradle plugin ignores -P version '
+        'arguments', () async {
+      final runs = <List<String>>[];
+      final ctx = makeContext(
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              runs.add(argv);
+              return ExitCode.success;
+            },
+      );
+      const app = AndroidApp(packageName: 'com.example.gradle');
+      for (final call in <Future<Object?> Function()>[
+        () => buildAndroidBundle(
+          ctx,
+          app,
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
+          useGradle: true,
+        ),
+        () => buildAndroidBundle(
+          ctx,
+          app,
+          buildNumber: const PubspecBuildNumber(),
+          useGradle: true,
+        ),
+      ]) {
+        await expectLater(
+          call(),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('local.properties'),
+                ),
+          ),
+        );
+      }
+      expect(runs, isEmpty);
+    });
 
     test(
       'discovers camelCase flavor AAB artifacts (exact-case and lowercase)',

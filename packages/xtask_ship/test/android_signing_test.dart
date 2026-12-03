@@ -246,6 +246,27 @@ void main() {
         );
       }
 
+      // releaseName over Google Play's 50 character limit rejected, 50 allowed.
+      GooglePlayTarget(
+        packageName: 'com.example.app',
+        auth: const OAuthTokenPlayAuth(InlineSecret('t')),
+        releaseName: 'a' * 50,
+      ).validate();
+      expect(
+        GooglePlayTarget(
+          packageName: 'com.example.app',
+          auth: const OAuthTokenPlayAuth(InlineSecret('t')),
+          releaseName: 'a' * 51,
+        ).validate,
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
       // Multi-line releaseName rejected.
       expect(
         () => const GooglePlayTarget(
@@ -1021,6 +1042,14 @@ void main() {
         aab.path,
       );
 
+      // Any mix of the warning bits (2, 4, 8) with `jar verified` -> OK.
+      for (final code in const [2, 6, 8, 12, 14]) {
+        await verifyAndroidSignature(
+          jarsignerCtx(code, 'jar verified.\n\nWarning:\nchain warning\n'),
+          aab.path,
+        );
+      }
+
       // Exit 0 without `jar verified` or with `jar is unsigned` -> REJECTED!
       for (final badCase in const <(int, String)>[
         (0, 'jar is unsigned.\n'),
@@ -1043,7 +1072,6 @@ void main() {
         ),
         (16, 'jar verified.\nThis jar contains unsigned entries.\n'),
         (1, 'jarsigner: java.lang.SecurityException: invalid SHA-256 digest\n'),
-        (8, 'jar verified.\n'),
         (32, 'jar verified.\n'),
         (64, 'jar verified.\n'),
       ]) {
@@ -1064,6 +1092,75 @@ void main() {
               'stdout=${jsonEncode(badCase.$2)}',
         );
       }
+    });
+
+    test('finds apksigner in the highest build-tools of ANDROID_HOME or '
+        'ANDROID_SDK_ROOT when it is not on PATH, and exits 3 when it is '
+        'nowhere', () async {
+      final apk = File(p.join(root.path, 'app.apk'))
+        ..writeAsBytesSync([1, 2, 3]);
+      final sdk = Directory(p.join(root.path, 'sdk'))..createSync();
+      for (final version in ['33.0.2', '34.0.0', '9.0.0', '35.0.0-rc1']) {
+        final dir = Directory(p.join(sdk.path, 'build-tools', version))
+          ..createSync(recursive: true);
+        if (version != '35.0.0-rc1') {
+          File(p.join(dir.path, 'apksigner')).writeAsStringSync('');
+        }
+      }
+
+      final ran = <List<String>>[];
+      final ctx = makeContext(
+        locateWith:
+            (
+              name, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) => null,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              ran.add(argv);
+              return (exitCode: ExitCode.success, stdout: '', stderr: '');
+            },
+      );
+
+      for (final variable in ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
+        ran.clear();
+        await verifyAndroidSignature(
+          ctx,
+          apk.path,
+          host: ShipHost.fake(isLinux: true, environment: {variable: sdk.path}),
+        );
+        expect(ran.single, [
+          p.join(sdk.path, 'build-tools', '34.0.0', 'apksigner'),
+          'verify',
+          apk.path,
+        ]);
+      }
+
+      await expectLater(
+        verifyAndroidSignature(
+          ctx,
+          apk.path,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.missingTool,
+          ),
+        ),
+      );
     });
   });
 }

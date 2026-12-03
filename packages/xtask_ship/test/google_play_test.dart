@@ -1430,6 +1430,218 @@ void main() {
     });
   });
 
+  group('GooglePlayClient commit and repeat rules', () {
+    const target = GooglePlayTarget(
+      packageName: 'com.example.app',
+      auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+    );
+
+    /// A transport for a whole upload whose `:commit` answers with
+    /// [commitAnswer]; the track of any fresh edit lists [liveVersionCodes].
+    GooglePlayClient commitClient(
+      List<String> calls,
+      Future<ShipHttpResponse> Function() commitAnswer, {
+      List<String> liveVersionCodes = const [],
+    }) => GooglePlayClient(
+      sleep: (_) async {},
+      transport: (request) async {
+        final path = request.uri.path;
+        calls.add('${request.method} $path');
+        if (request.method == 'POST' && path.endsWith('/edits')) {
+          return _jsonResponse(200, {'id': 'edit-${calls.length}'});
+        }
+        if (request.method == 'POST' && path.endsWith('/bundles')) {
+          return ShipHttpResponse(
+            statusCode: 200,
+            headers: const {
+              'location': 'https://androidpublisher.googleapis.com/up/c',
+            },
+          );
+        }
+        if (request.method == 'PUT' && path == '/up/c') {
+          await _drainRequest(request);
+          return _jsonResponse(200, {'versionCode': 77});
+        }
+        if (request.method == 'PUT' && path.contains('/tracks/')) {
+          return _jsonResponse(200, {});
+        }
+        if (request.method == 'GET' && path.contains('/tracks/')) {
+          return _jsonResponse(200, {
+            'track': 'internal',
+            'releases': [
+              {'versionCodes': liveVersionCodes, 'status': 'completed'},
+            ],
+          });
+        }
+        if (request.method == 'POST' && path.endsWith(':validate')) {
+          return _jsonResponse(200, {});
+        }
+        if (request.method == 'POST' && path.endsWith(':commit')) {
+          return commitAnswer();
+        }
+        if (request.method == 'DELETE') {
+          return ShipHttpResponse(statusCode: 204);
+        }
+        fail('unexpected ${request.method} $path');
+      },
+    );
+
+    test('sends :commit once, and answers 4 without deleting the edit when '
+        'the lost answer hid a commit that landed', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final failures = <Future<ShipHttpResponse> Function()>[
+        () async => ShipHttpResponse(statusCode: 503),
+        () async => throw const ShipHttpException(
+          'timed out',
+          isTransient: true,
+        ),
+      ];
+      for (final failure in failures) {
+        final calls = <String>[];
+        final client = commitClient(calls, failure, liveVersionCodes: ['77']);
+        await expectLater(
+          client.upload(makeContext(), target: target, bundlePath: aab.path),
+          throwsA(
+            isA<ShipException>()
+                .having(
+                  (e) => e.exitCode,
+                  'exitCode',
+                  ExitCode.continuationFailed,
+                )
+                .having((e) => e.message, 'message', contains('landed')),
+          ),
+        );
+        expect(calls.where((c) => c.endsWith(':commit')), hasLength(1));
+        expect(calls.where((c) => c.startsWith('GET ')), hasLength(1));
+        // Only the throwaway check edit is deleted, never the committed one.
+        final deletes = calls.where((c) => c.startsWith('DELETE'));
+        expect(deletes, hasLength(1));
+        expect(deletes.single, isNot(endsWith('/edits/edit-1')));
+      }
+    });
+
+    test('answers 1 when the commit failed and the versionCode is not on '
+        'the track, and on a 4xx without looking at the track', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final calls = <String>[];
+      final client = commitClient(
+        calls,
+        () async => ShipHttpResponse(statusCode: 500),
+        liveVersionCodes: ['76'],
+      );
+      await expectLater(
+        client.upload(makeContext(), target: target, bundlePath: aab.path),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.taskFailed,
+          ),
+        ),
+      );
+      expect(calls.where((c) => c.endsWith(':commit')), hasLength(1));
+
+      // A 4xx is a refusal: no track lookup, the edit is cleaned up.
+      final refusedCalls = <String>[];
+      final refused = commitClient(
+        refusedCalls,
+        () async => _jsonResponse(400, {
+          'error': {'code': 400, 'message': 'bad'},
+        }),
+        liveVersionCodes: ['77'],
+      );
+      await expectLater(
+        refused.upload(makeContext(), target: target, bundlePath: aab.path),
+        throwsA(isA<ShipHttpException>()),
+      );
+      expect(refusedCalls.where((c) => c.startsWith('GET ')), isEmpty);
+      expect(refusedCalls.last, startsWith('DELETE'));
+    });
+
+    test('refuses a releaseName over the Play limit before opening an edit, '
+        'and streams the bundle with no total timeout', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final calls = <String>[];
+      final client = commitClient(
+        calls,
+        () async => _jsonResponse(200, {}),
+      );
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: const OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+            releaseName: 'n' * 51,
+          ),
+          bundlePath: aab.path,
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+      expect(calls, isEmpty);
+
+      final timeouts = <String, Duration?>{};
+      final recording = GooglePlayClient(
+        transport: (request) async {
+          timeouts['${request.method} ${request.uri.path}'] = request.timeout;
+          final path = request.uri.path;
+          if (path.endsWith('/bundles')) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location': 'https://androidpublisher.googleapis.com/up/c',
+              },
+            );
+          }
+          if (path == '/up/c') {
+            await _drainRequest(request);
+            return _jsonResponse(200, {'versionCode': 1});
+          }
+          return _jsonResponse(200, {'id': 'e'});
+        },
+      );
+      await recording.upload(
+        makeContext(),
+        target: target,
+        bundlePath: aab.path,
+      );
+      expect(timeouts['PUT /up/c'], isNull);
+    });
+
+    test('repeats the OAuth token POST after a 503 but not the edit '
+        'commit', () async {
+      var tokenCalls = 0;
+      final client = GooglePlayClient(
+        sleep: (_) async {},
+        signerFactory: (_) => _FakeRs256Signer(),
+        transport: (request) async {
+          tokenCalls++;
+          return tokenCalls == 1
+              ? ShipHttpResponse(statusCode: 503)
+              : _jsonResponse(200, {
+                  'access_token': 'ya29.t',
+                  'expires_in': 3600,
+                });
+        },
+      );
+      final token = await client.resolveAccessToken(
+        makeContext(),
+        ServiceAccountPlayAuth(InlineSecret(makeServiceAccountJson())),
+      );
+      expect(token, 'ya29.t');
+      expect(tokenCalls, 2);
+    });
+  });
+
   group('uploadToGooglePlay & googlePlayUpload verb', () {
     GooglePlayClient makeOkClient({required List<String> logSteps}) =>
         GooglePlayClient(

@@ -322,11 +322,14 @@ Future<T> withAndroidSigning<T>(
 /// Uses `apksigner verify` for `.apk` files (with an optional fallback to
 /// `jarsigner -verify -strict` when [fallbackToJarsigner] is `true` and
 /// `apksigner` is missing) and `jarsigner -verify -strict` for `.aab` files.
+/// `apksigner` is looked up on `PATH` first, then in the highest
+/// `build-tools/<version>` under `ANDROID_HOME` and `ANDROID_SDK_ROOT`.
 /// Preserves [ExitCode.missingTool] (`3`) when the required tool is absent.
 Future<void> verifyAndroidSignature(
   VerbContext context,
   String artifactPath, {
   bool fallbackToJarsigner = false,
+  ShipHost? host,
 }) async {
   if (context.isInterrupted) {
     throw const ShipException(
@@ -348,6 +351,7 @@ Future<void> verifyAndroidSignature(
 
   final ext = p.extension(resolvedPath).toLowerCase();
   if (ext == '.apk') {
+    var apksigner = 'apksigner';
     try {
       ensureToolAvailable(
         context,
@@ -358,14 +362,23 @@ Future<void> verifyAndroidSignature(
             '`fallbackToJarsigner: true` to fall back to `jarsigner`',
       );
     } on ShipException catch (error) {
-      if (error.exitCode == ExitCode.missingTool && fallbackToJarsigner) {
+      if (error.exitCode != ExitCode.missingTool) {
+        rethrow;
+      }
+      // Build-tools is rarely on PATH, but the SDK that holds it is usually
+      // named by an environment variable.
+      final inSdk = findApksignerInAndroidSdk(host ?? ShipHost.current());
+      if (inSdk != null) {
+        apksigner = inSdk;
+      } else if (fallbackToJarsigner) {
         await _verifyWithJarsigner(context, artifactPath, resolvedPath);
         return;
+      } else {
+        rethrow;
       }
-      rethrow;
     }
     final result = await context.capture([
-      'apksigner',
+      apksigner,
       'verify',
       resolvedPath,
     ], workingDirectory: context.root);
@@ -378,8 +391,9 @@ Future<void> verifyAndroidSignature(
     if (result.exitCode == ExitCode.missingTool) {
       if (!fallbackToJarsigner) {
         throw const ShipException(
-          '`apksigner` was not found on PATH; install Android SDK Build-Tools '
-          'or pass `fallbackToJarsigner: true` to fall back to `jarsigner`',
+          '`apksigner` was not found on PATH or in the Android SDK '
+          'build-tools; install Android SDK Build-Tools or pass '
+          '`fallbackToJarsigner: true` to fall back to `jarsigner`',
           exitCode: ExitCode.missingTool,
         );
       }
@@ -494,24 +508,21 @@ Future<void> _verifyWithJarsigner(
   final hasVerified = stdoutLower.contains('jar verified');
   final isUnsigned = combinedLower.contains('jar is unsigned');
 
-  if (result.exitCode == ExitCode.success && hasVerified && !isUnsigned) {
-    return;
-  }
-
-  // OpenJDK `jarsigner -verify -strict` sets exit bitmask `4` for signer
-  // certificate chain / self-signed warnings (which applies to essentially
-  // every real Android Play App Signing upload keystore). Accept exit `4`
-  // strictly when stdout confirms `jar verified` and reports none of the
-  // disqualifying certificate-health warnings.
-  if (result.exitCode == 4 && hasVerified && !isUnsigned) {
+  // `jarsigner -verify -strict` exits with a bit mask: 1 is an error, 2, 4
+  // and 8 are signer-certificate warnings (expiring, chain not validated or
+  // self-signed, key usage), which a real upload keystore trips, and 16, 32
+  // and 64 are unsigned entries and alias mismatches. "jar verified" with
+  // only the warning bits set is a signature that checks out; certificates
+  // that are expired, not yet valid, weak or disabled still fail.
+  const warningBits = 2 | 4 | 8;
+  if (result.exitCode & ~warningBits == 0 && hasVerified && !isUnsigned) {
     const disallowedWarnings = <String>[
       'has expired',
       'not yet valid',
       'disabled',
       'weak',
     ];
-    final hasDisallowedWarning = disallowedWarnings.any(combinedLower.contains);
-    if (!hasDisallowedWarning) {
+    if (!disallowedWarnings.any(combinedLower.contains)) {
       return;
     }
   }
@@ -522,4 +533,46 @@ Future<void> _verifyWithJarsigner(
     '(`jarsigner -verify -strict` exit ${result.exitCode})'
     '${detail.isEmpty ? '' : ': $detail'}',
   );
+}
+
+/// Finds `apksigner` in the highest `build-tools/<version>` directory that has
+/// it, under `ANDROID_HOME` and then `ANDROID_SDK_ROOT`; `null` when there is
+/// none.
+String? findApksignerInAndroidSdk(ShipHost host) {
+  final fileName = host.isWindows ? 'apksigner.bat' : 'apksigner';
+  for (final variable in const ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
+    final sdk = host.envValue(variable);
+    if (sdk == null || sdk.trim().isEmpty) {
+      continue;
+    }
+    final buildTools = Directory(p.join(sdk, 'build-tools'));
+    if (!buildTools.existsSync()) {
+      continue;
+    }
+    final versions = <(List<int>, Directory)>[];
+    for (final entry in buildTools.listSync().whereType<Directory>()) {
+      final parts = p.basename(entry.path).split('.');
+      final numbers = parts.map(int.tryParse).toList();
+      if (numbers.contains(null)) {
+        continue;
+      }
+      versions.add((numbers.cast<int>(), entry));
+    }
+    versions.sort((a, b) {
+      for (var i = 0; i < a.$1.length && i < b.$1.length; i++) {
+        final byPart = b.$1[i].compareTo(a.$1[i]);
+        if (byPart != 0) {
+          return byPart;
+        }
+      }
+      return b.$1.length.compareTo(a.$1.length);
+    });
+    for (final (_, dir) in versions) {
+      final candidate = File(p.join(dir.path, fileName));
+      if (candidate.existsSync()) {
+        return candidate.path;
+      }
+    }
+  }
+  return null;
 }

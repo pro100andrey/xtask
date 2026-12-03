@@ -241,9 +241,9 @@ final class GooglePlayClient {
   /// Executes the full transactional Google Play Developer API v3 release
   /// upload flow for the `.aab` at [bundlePath].
   ///
-  /// 1. Validates target options, `.aab` ZIP integrity, optional mapping and
-  ///    native debug symbols files, and release notes (`<= 500` chars) BEFORE
-  ///    opening an edit.
+  /// 1. Validates target options (including the `releaseName` length), `.aab`
+  ///    ZIP integrity, optional mapping and native debug symbols files, and
+  ///    release notes (`<= 500` chars) BEFORE opening an edit.
   /// 2. Opens an edit (`POST .../edits`).
   /// 3. Initiates a resumable upload session and streams the `.aab` directly
   ///    from disk (`File.openRead()`) via `PUT` without buffering the archive
@@ -254,7 +254,10 @@ final class GooglePlayClient {
   /// 6. Validates the edit (`:validate`). When [GooglePlayTarget.validateOnly]
   ///    is `true`, deletes the edit and returns `validatedOnly: true`.
   /// 7. Commits the edit (`:commit`, with `changesNotSentForReview=true` when
-  ///    configured).
+  ///    configured), in a single attempt. When the outcome is unclear (no
+  ///    answer, or `5xx`), reads the target track: if the `versionCode` is
+  ///    live there, throws a [ShipException] with [ExitCode.continuationFailed]
+  ///    (`4`); otherwise a [ShipHttpException] (`1`).
   /// 8. Deletes the edit on a best-effort basis if any failure occurs before
   ///    commit.
   Future<GooglePlayUploadResult> upload(
@@ -270,7 +273,7 @@ final class GooglePlayClient {
 
     final effectiveHost = host ?? ShipHost.current();
 
-    // 1. Pre-flight checks (strictly before opening any edit).
+    // Everything that can be refused is refused before an edit is opened.
     target.validate();
 
     final resolvedBundlePath = _resolveExistingFilePath(
@@ -371,7 +374,8 @@ final class GooglePlayClient {
 
     final encodedPkg = Uri.encodeComponent(target.packageName);
 
-    // 2. Open transactional edit.
+    // An orphaned edit expires on its own, so this POST keeps the default of
+    // not being repeated.
     final editResponse = await _sendJson(
       context,
       method: 'POST',
@@ -401,7 +405,8 @@ final class GooglePlayClient {
     var deleted = false;
 
     try {
-      // 3. Initiate resumable session and stream `.aab` directly from disk.
+      // No `timeout` on the upload: the transport applies an idle timeout to
+      // streamed bodies, which does not cut off a slow but moving uplink.
       final uploadResponse = await _uploadResumable(
         context,
         apiPath:
@@ -416,7 +421,6 @@ final class GooglePlayClient {
       );
       final versionCode = _parseVersionCode(bundleJson['versionCode']);
 
-      // 4. Optional deobfuscation uploads (resumable streaming from disk).
       var uploadedMapping = false;
       if (mappingFile != null) {
         await _uploadDeobfuscationFile(
@@ -445,7 +449,6 @@ final class GooglePlayClient {
         uploadedSymbols = true;
       }
 
-      // 5. Assign release to track.
       // `target.track.name` is already validated by `target.validate()` and may
       // contain a single `:` form-factor prefix (e.g. `wear:production`); pass
       // it directly to `_apiUri` (`Uri.replace(path: ...)`) so `:` is never
@@ -472,7 +475,6 @@ final class GooglePlayClient {
         },
       );
 
-      // 6. Validate edit.
       await _sendJson(
         context,
         method: 'POST',
@@ -504,18 +506,37 @@ final class GooglePlayClient {
         );
       }
 
-      // 7. Commit edit.
-      await _sendJson(
-        context,
-        method: 'POST',
-        apiPath:
-            '/androidpublisher/v3/applications/$encodedPkg/edits/'
-            '$encodedEditId:commit',
-        query: target.changesNotSentForReview
-            ? const {'changesNotSentForReview': 'true'}
-            : null,
-        getToken: getToken,
-      );
+      // One attempt, never repeated: a lost answer to a commit that landed
+      // would come back as 404 and read as a failure, and a CI re-run would
+      // upload the same versionCode again.
+      try {
+        await _sendJson(
+          context,
+          method: 'POST',
+          apiPath:
+              '/androidpublisher/v3/applications/$encodedPkg/edits/'
+              '$encodedEditId:commit',
+          query: target.changesNotSentForReview
+              ? const {'changesNotSentForReview': 'true'}
+              : null,
+          getToken: getToken,
+        );
+      } on ShipHttpException catch (error) {
+        if (!_commitOutcomeUnknown(error) || context.isInterrupted) {
+          rethrow;
+        }
+        // The edit may have been committed, so it is never deleted.
+        committed = true;
+        await _reportUnknownCommit(
+          context,
+          error: error,
+          encodedPkg: encodedPkg,
+          editId: editId,
+          target: target,
+          versionCode: versionCode,
+          getToken: getToken,
+        );
+      }
       committed = true;
 
       return GooglePlayUploadResult(
@@ -540,6 +561,111 @@ final class GooglePlayClient {
         );
       }
       rethrow;
+    }
+  }
+
+  /// Whether a failed `:commit` may still have been carried out: no answer
+  /// (timeout, transport error, unreadable body) or a `5xx`. A `4xx` is a
+  /// refusal and `429` an unprocessed request.
+  bool _commitOutcomeUnknown(ShipHttpException error) {
+    final status = error.statusCode;
+    return status == null || status >= 500;
+  }
+
+  /// Always throws: reads the target track on a fresh edit to learn whether
+  /// the commit that [error] left unclear landed.
+  Future<Never> _reportUnknownCommit(
+    VerbContext context, {
+    required ShipHttpException error,
+    required String encodedPkg,
+    required String editId,
+    required GooglePlayTarget target,
+    required int versionCode,
+    required Future<String> Function() getToken,
+  }) async {
+    final bool? live;
+    try {
+      live = await _isVersionLiveOnTrack(
+        context,
+        encodedPkg: encodedPkg,
+        target: target,
+        versionCode: versionCode,
+        getToken: getToken,
+      );
+    } on Object catch (checkError) {
+      throw ShipHttpException(
+        'Google Play commit of edit `$editId` (versionCode $versionCode) '
+        'failed (${error.message}) and the track `${target.track.name}` '
+        'could not be read to tell whether it landed ($checkError); check '
+        'Google Play Console before re-running',
+        statusCode: error.statusCode,
+        cause: error,
+      );
+    }
+    if (live ?? false) {
+      throw ShipException(
+        'Google Play commit of edit `$editId` reported a failure '
+        '(${error.message}), but versionCode $versionCode is live on track '
+        '`${target.track.name}`: the commit landed; do not upload it again',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
+    throw ShipHttpException(
+      'Google Play commit of edit `$editId` failed (${error.message}) and '
+      'versionCode $versionCode is not on track `${target.track.name}`',
+      statusCode: error.statusCode,
+      cause: error,
+    );
+  }
+
+  Future<bool?> _isVersionLiveOnTrack(
+    VerbContext context, {
+    required String encodedPkg,
+    required GooglePlayTarget target,
+    required int versionCode,
+    required Future<String> Function() getToken,
+  }) async {
+    final opened = await _sendJson(
+      context,
+      method: 'POST',
+      apiPath: '/androidpublisher/v3/applications/$encodedPkg/edits',
+      getToken: getToken,
+      body: const <String, Object?>{},
+    );
+    final id = opened['id'];
+    if (id is! String) {
+      return null;
+    }
+    final encodedId = Uri.encodeComponent(id);
+    try {
+      final track = await _sendJson(
+        context,
+        method: 'GET',
+        apiPath:
+            '/androidpublisher/v3/applications/$encodedPkg/edits/$encodedId/'
+            'tracks/${target.track.name}',
+        getToken: getToken,
+      );
+      final releases = track['releases'];
+      if (releases is! List) {
+        return false;
+      }
+      return releases.any(
+        (release) =>
+            release is Map &&
+            release['versionCodes'] is List &&
+            (release['versionCodes'] as List).any(
+              (code) => '$code' == '$versionCode',
+            ),
+      );
+    } finally {
+      await _deleteEditBestEffort(
+        context,
+        encodedPkg: encodedPkg,
+        encodedEditId: encodedId,
+        getToken: getToken,
+      );
     }
   }
 
@@ -674,6 +800,7 @@ final class GooglePlayClient {
         bodyBytes: formBody,
       ),
       maxAttempts: maxAttempts,
+      retryNonIdempotent: true,
       sleep: sleep,
       now: _now,
     );

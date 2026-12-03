@@ -338,6 +338,10 @@ enum PlayReleaseStatus {
   final String apiValue;
 }
 
+/// Longest release name Google Play accepts (50 characters; from the Play
+/// Console's release-name field, not verified against the API reference).
+const googlePlayReleaseNameMaxChars = 50;
+
 /// Target configuration for uploading an Android App Bundle to Google Play.
 final class GooglePlayTarget {
   /// Creates a [GooglePlayTarget].
@@ -455,6 +459,13 @@ final class GooglePlayTarget {
           name.contains('\x00')) {
         throw const ShipException(
           'Google Play `releaseName` must be a non-empty single-line string',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      if (name.length > googlePlayReleaseNameMaxChars) {
+        throw ShipException(
+          'Google Play `releaseName` is ${name.length} characters, over the '
+          '$googlePlayReleaseNameMaxChars Google Play allows',
           exitCode: ExitCode.invalidFile,
         );
       }
