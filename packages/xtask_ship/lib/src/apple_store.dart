@@ -447,55 +447,62 @@ final class AppStoreConnectReleaseClient {
     final String versionId;
     final bool createdVersion;
     if (existingVersions.isNotEmpty) {
-      final matched = existingVersions.firstWhere(
-        (item) =>
-            _optionalString(
-              _optionalMap(item['attributes'])?['versionString'],
-            ) ==
-            trimmedVersion,
-        orElse: () => existingVersions.first,
-      );
-      versionId = validateResourceId(
-        _requireStringField(matched, 'id', 'appStoreVersions resource'),
-        'appStoreVersionId',
-      );
-      final existingVersionString = _optionalString(
-        _optionalMap(matched['attributes'])?['versionString'],
-      );
-      if (existingVersionString != null &&
-          existingVersionString != trimmedVersion) {
-        await api.patchJson(context, '/appStoreVersions/$versionId', {
-          'data': {
-            'type': 'appStoreVersions',
-            'id': versionId,
-            'attributes': {'versionString': trimmedVersion},
-          },
-        });
+      // A rejected version has a review history; renaming it would rewrite
+      // someone else's release. Only an untouched draft may be repurposed.
+      Map<String, Object?>? matched;
+      for (final item in existingVersions) {
+        final attrs = _optionalMap(item['attributes']);
+        if (_optionalString(attrs?['versionString']) == trimmedVersion) {
+          matched = item;
+          break;
+        }
       }
-      createdVersion = false;
-    } else {
-      final created = await api.postJson(context, '/appStoreVersions', {
-        'data': {
-          'type': 'appStoreVersions',
-          'attributes': {
-            'platform': platform.ascValue,
-            'versionString': trimmedVersion,
-          },
-          'relationships': {
-            'app': {
-              'data': {'type': 'apps', 'id': safeAppId},
+      if (matched == null) {
+        for (final item in existingVersions) {
+          final attrs = _optionalMap(item['attributes']);
+          final state =
+              _optionalString(attrs?['appVersionState']) ??
+              _optionalString(attrs?['appStoreState']);
+          if (state?.toUpperCase() == 'PREPARE_FOR_SUBMISSION') {
+            matched = item;
+            break;
+          }
+        }
+      }
+      if (matched == null) {
+        versionId = await _createAppStoreVersion(
+          context,
+          appId: safeAppId,
+          platform: platform,
+          versionString: trimmedVersion,
+        );
+        createdVersion = true;
+      } else {
+        versionId = validateResourceId(
+          _requireStringField(matched, 'id', 'appStoreVersions resource'),
+          'appStoreVersionId',
+        );
+        final existingVersionString = _optionalString(
+          _optionalMap(matched['attributes'])?['versionString'],
+        );
+        if (existingVersionString != null &&
+            existingVersionString != trimmedVersion) {
+          await api.patchJson(context, '/appStoreVersions/$versionId', {
+            'data': {
+              'type': 'appStoreVersions',
+              'id': versionId,
+              'attributes': {'versionString': trimmedVersion},
             },
-          },
-        },
-      });
-      final createdData = _optionalMap(created['data']);
-      versionId = validateResourceId(
-        _requireStringField(
-          createdData ?? const <String, Object?>{},
-          'id',
-          'created appStoreVersions resource',
-        ),
-        'appStoreVersionId',
+          });
+        }
+        createdVersion = false;
+      }
+    } else {
+      versionId = await _createAppStoreVersion(
+        context,
+        appId: safeAppId,
+        platform: platform,
+        versionString: trimmedVersion,
       );
       createdVersion = true;
     }
@@ -600,6 +607,37 @@ final class AppStoreConnectReleaseClient {
     );
   }
 
+  Future<String> _createAppStoreVersion(
+    VerbContext context, {
+    required String appId,
+    required ApplePlatform platform,
+    required String versionString,
+  }) async {
+    final created = await api.postJson(context, '/appStoreVersions', {
+      'data': {
+        'type': 'appStoreVersions',
+        'attributes': {
+          'platform': platform.ascValue,
+          'versionString': versionString,
+        },
+        'relationships': {
+          'app': {
+            'data': {'type': 'apps', 'id': appId},
+          },
+        },
+      },
+    });
+    final createdData = _optionalMap(created['data']);
+    return validateResourceId(
+      _requireStringField(
+        createdData ?? const <String, Object?>{},
+        'id',
+        'created appStoreVersions resource',
+      ),
+      'appStoreVersionId',
+    );
+  }
+
   Future<String> _submitForReviewIdempotent(
     VerbContext context, {
     required String appId,
@@ -620,29 +658,54 @@ final class AppStoreConnectReleaseClient {
     var needsItemAttachment = true;
 
     if (openSubmissions.isNotEmpty) {
-      final existing = openSubmissions.first;
+      Map<String, Object?>? chosen;
+      String? foreignInFlight;
+      for (final candidate in openSubmissions) {
+        final candidateId = validateResourceId(
+          _requireStringField(candidate, 'id', 'reviewSubmissions resource'),
+          'reviewSubmissionId',
+        );
+        // `include` makes the API fill relationships.appStoreVersion.data.
+        final items = await api.getPaginated(
+          context,
+          '/reviewSubmissions/$candidateId/items',
+          query: const {'limit': '200', 'include': 'appStoreVersion'},
+        );
+        final hasOurs = items.any((item) {
+          final relationships = _optionalMap(item['relationships']);
+          final versionRel = _optionalMap(relationships?['appStoreVersion']);
+          final versionData = _optionalMap(versionRel?['data']);
+          return _optionalString(versionData?['id']) == versionId;
+        });
+        final state = _optionalString(
+          _optionalMap(candidate['attributes'])?['state'],
+        )?.toUpperCase();
+        final inFlight = state == 'WAITING_FOR_REVIEW' || state == 'IN_REVIEW';
+        if (hasOurs) {
+          if (inFlight) {
+            return candidateId;
+          }
+          chosen = candidate;
+          needsItemAttachment = false;
+          break;
+        }
+        if (inFlight) {
+          foreignInFlight ??= candidateId;
+        } else {
+          chosen ??= candidate;
+        }
+      }
+      if (needsItemAttachment && foreignInFlight != null) {
+        throw ShipException(
+          'review submission `$foreignInFlight` is already in flight for a '
+          'different App Store version; refusing to submit version '
+          '`$versionId` until it is resolved',
+        );
+      }
       safeSubId = validateResourceId(
-        _requireStringField(existing, 'id', 'reviewSubmissions resource'),
+        _requireStringField(chosen!, 'id', 'reviewSubmissions resource'),
         'reviewSubmissionId',
       );
-      final state = _optionalString(
-        _optionalMap(existing['attributes'])?['state'],
-      )?.toUpperCase();
-      if (state == 'WAITING_FOR_REVIEW' || state == 'IN_REVIEW') {
-        return safeSubId;
-      }
-
-      final existingItems = await api.getPaginated(
-        context,
-        '/reviewSubmissions/$safeSubId/items',
-        query: const {'limit': '200'},
-      );
-      needsItemAttachment = !existingItems.any((item) {
-        final relationships = _optionalMap(item['relationships']);
-        final versionRel = _optionalMap(relationships?['appStoreVersion']);
-        final versionData = _optionalMap(versionRel?['data']);
-        return _optionalString(versionData?['id']) == versionId;
-      });
     } else {
       final submissionResponse = await api.postJson(
         context,
@@ -763,7 +826,7 @@ final class AppStoreConnectReleaseClient {
 /// Store release preparation.
 ///
 /// Pre-flight checks run BEFORE uploading:
-/// - refuses off macOS (`ExitCode.taskFailed`);
+/// - refuses off macOS (`ExitCode.invalidFile`);
 /// - verifies the artifact matches [AppleApp.platform] (`.ipa` for iOS,
 ///   `.pkg` for macOS) and passes [verifyAppleArtifact];
 /// - loads and validates any configured TestFlight or App Store release notes
@@ -797,6 +860,7 @@ Future<int> uploadToAppStore(
       throw ShipException(
         'App Store Connect upload requires macOS (`xcrun altool`); '
         'current host: ${effectiveHost.operatingSystem}',
+        exitCode: ExitCode.invalidFile,
       );
     }
 

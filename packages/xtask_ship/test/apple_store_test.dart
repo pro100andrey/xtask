@@ -691,7 +691,15 @@ void main() {
     test('prepareAppStoreRelease PATCHes existing editable versionString, '
         'skips existing phasedRelease, paginates localizations, and makes '
         'reviewSubmissions idempotent on retry', () async {
-      final requests = <({String method, String path, Object? body})>[];
+      final requests =
+          <
+            ({
+              String method,
+              String path,
+              Object? body,
+              Map<String, String> query,
+            })
+          >[];
       var submissionState = 'READY_FOR_REVIEW';
       var itemAlreadyAttached = true;
 
@@ -699,7 +707,12 @@ void main() {
         final body = req.bodyBytes == null
             ? null
             : jsonDecode(utf8.decode(req.bodyBytes!));
-        requests.add((method: req.method, path: req.uri.path, body: body));
+        requests.add((
+          method: req.method,
+          path: req.uri.path,
+          body: body,
+          query: req.uri.queryParameters,
+        ));
 
         if (req.method == 'GET' &&
             req.uri.path == '/v1/apps/app-1/appStoreVersions') {
@@ -884,6 +897,7 @@ void main() {
       // Retry when submission is already WAITING_FOR_REVIEW -> no POST/PATCH.
       requests.clear();
       submissionState = 'WAITING_FOR_REVIEW';
+      itemAlreadyAttached = true;
       final res3 = await client.prepareAppStoreRelease(
         makeContext(),
         appId: 'app-1',
@@ -898,8 +912,114 @@ void main() {
             .where((r) => r.path.contains('reviewSubmission'))
             .map((r) => '${r.method} ${r.path}')
             .toList(),
-        ['GET /v1/apps/app-1/reviewSubmissions'],
+        [
+          'GET /v1/apps/app-1/reviewSubmissions',
+          'GET /v1/reviewSubmissions/rev-existing/items',
+        ],
       );
+      expect(
+        requests
+            .singleWhere((r) => r.path.endsWith('/rev-existing/items'))
+            .query['include'],
+        'appStoreVersion',
+      );
+    });
+
+    test('does not rename a rejected version and refuses an in-flight '
+        'submission for another version', () async {
+      final requests = <String>[];
+      var versionState = 'REJECTED';
+      const submissionItemVersion = 'ver-other';
+      final client = makeReleaseClient((req) async {
+        requests.add('${req.method} ${req.uri.path}');
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/appStoreVersions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'ver-rejected',
+                'attributes': {
+                  'versionString': '1.2.0',
+                  'appVersionState': versionState,
+                },
+              },
+            ],
+          });
+        }
+        if (req.method == 'POST' && req.uri.path == '/v1/appStoreVersions') {
+          return _jsonResponse({
+            'data': {'id': 'ver-new'},
+          }, status: 201);
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/apps/app-1/reviewSubmissions') {
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'rev-busy',
+                'attributes': {'state': 'WAITING_FOR_REVIEW'},
+              },
+            ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/reviewSubmissions/rev-busy/items') {
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'item-1',
+                'relationships': {
+                  'appStoreVersion': {
+                    'data': {
+                      'type': 'appStoreVersions',
+                      'id': submissionItemVersion,
+                    },
+                  },
+                },
+              },
+            ],
+          });
+        }
+        return _jsonResponse({
+          'data': {'id': 'ok'},
+        });
+      });
+
+      Future<AppStoreReleaseResult> run({bool submit = false}) =>
+          client.prepareAppStoreRelease(
+            makeContext(),
+            appId: 'app-1',
+            buildId: 'build-42',
+            platform: ApplePlatform.ios,
+            version: '2.0.0',
+            options: AppStoreReleaseOptions(submitForReview: submit),
+          );
+
+      final res = await run();
+      expect(res.createdVersion, isTrue);
+      expect(res.appStoreVersionId, 'ver-new');
+      expect(
+        requests,
+        isNot(contains('PATCH /v1/appStoreVersions/ver-rejected')),
+      );
+
+      // A draft in PREPARE_FOR_SUBMISSION is still repurposed.
+      requests.clear();
+      versionState = 'PREPARE_FOR_SUBMISSION';
+      final reused = await run();
+      expect(reused.appStoreVersionId, 'ver-rejected');
+      expect(requests, contains('PATCH /v1/appStoreVersions/ver-rejected'));
+
+      // Another version's WAITING_FOR_REVIEW submission is not ours.
+      await expectLater(
+        run(submit: true),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+              .having((e) => e.message, 'message', contains('rev-busy')),
+        ),
+      );
+      expect(requests, isNot(contains('PATCH /v1/reviewSubmissions/rev-busy')));
     });
   });
 
@@ -924,7 +1044,7 @@ void main() {
           artifactPath: ipa.path,
           host: ShipHost.fake(isLinux: true),
         ),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
 
       // Wrong extension (.pkg for iOS)
@@ -1032,7 +1152,10 @@ void main() {
               req.uri.path == '/v1/apps/987654321/appStoreVersions') {
             return _jsonResponse({
               'data': [
-                {'id': 'ver-1'},
+                {
+                  'id': 'ver-1',
+                  'attributes': {'versionString': '1.2.3'},
+                },
               ],
             });
           }
