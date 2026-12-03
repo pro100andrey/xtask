@@ -364,7 +364,10 @@ void main() {
               ));
               return (
                 exitCode: ExitCode.success,
-                stdout: 'Keystore type: PKCS12',
+                // `keytool -list -alias`, jdk21u keytool/Main.java doPrintEntry.
+                stdout:
+                    'upload, Dec 3, 2026, PrivateKeyEntry, \n'
+                    'Certificate fingerprint (SHA-256): AB:CD\n',
                 stderr: '',
               );
             },
@@ -605,8 +608,45 @@ void main() {
         ),
       );
 
+      // keytool prints its failures to STDOUT, prefixed `keytool error: `, and
+      // exits 1 (jdk21u keytool/Main.java `run`, Resources.java; the message
+      // is PKCS12KeyStore's). The summary must carry that text.
+      final realFailureCtx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async => (
+              exitCode: ExitCode.taskFailed,
+              stdout:
+                  'keytool error: java.io.IOException: keystore password was '
+                  'incorrect\n',
+              stderr: '',
+            ),
+      );
+      await expectLater(
+        withAndroidSigning(
+          realFailureCtx,
+          cfg,
+          (_) async => 0,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        throwsA(
+          isA<SecretException>().having(
+            (e) => e.message,
+            'keytool text',
+            contains('keystore password was incorrect'),
+          ),
+        ),
+      );
+
       // Wrong password -> SecretException (2) with password and keyAlias
-      // redacted.
+      // redacted, even if a tool echoes them.
       final badPassCtx = makeContext(
         collectWith:
             (
@@ -827,7 +867,9 @@ void main() {
               ran.add(argv);
               return (
                 exitCode: ExitCode.success,
-                stdout: argv.first == 'jarsigner' ? 'jar verified.\n' : 'ok',
+                // `apksigner verify` without `-v` prints nothing on success
+                // (apksig ApkSignerTool.verify).
+                stdout: argv.first == 'jarsigner' ? 'jar verified.\n' : '',
                 stderr: '',
               );
             },
@@ -929,7 +971,8 @@ void main() {
               return (
                 exitCode: ExitCode.taskFailed,
                 stdout: '',
-                stderr: 'DOES NOT VERIFY',
+                // ApkSignerTool.verify prints this to stderr, exit 1.
+                stderr: 'DOES NOT VERIFY\n',
               );
             },
       );
@@ -1031,22 +1074,53 @@ void main() {
                 }) async => (exitCode: code, stdout: stdout, stderr: stderr),
           );
 
-      // Exit 4 with self-signed certificate warning and `jar verified` -> OK!
+      // Texts and exit bits are those of OpenJDK `jarsigner -verify -strict`
+      // (jdk21u src/jdk.jartool/share/classes/sun/security/tools/jarsigner/
+      // Main.java and Resources.java): an upload key is self-signed, so the
+      // chain does not validate; both set exit bit 4 and print `jar verified,
+      // with signer errors.` followed by an `Error:` section.
       await verifyAndroidSignature(
         jarsignerCtx(
           4,
-          'jar verified.\n\nWarning:\n'
-          'This jar contains entries whose certificate chain is invalid.\n'
-          'The signer certificate is self-signed.\n',
+          'jar verified, with signer errors.\n\nError:\n'
+          'This jar contains entries whose certificate chain is invalid. '
+          'Reason: PKIX path building failed: '
+          'sun.security.provider.certpath.'
+          'SunCertPathBuilderException: unable to find valid certification '
+          'path to requested target\n'
+          'This jar contains entries whose signer certificate is '
+          'self-signed.\n',
         ),
         aab.path,
       );
 
-      // Any mix of the warning bits (2, 4, 8) with `jar verified` -> OK.
-      for (final code in const [2, 6, 8, 12, 14]) {
+      // Bit 8 is a key-usage warning; it may come with bit 4.
+      for (final code in const [4, 8, 12]) {
         await verifyAndroidSignature(
-          jarsignerCtx(code, 'jar verified.\n\nWarning:\nchain warning\n'),
+          jarsignerCtx(
+            code,
+            'jar verified, with signer errors.\n\nError:\n'
+            "This jar contains entries whose signer certificate's KeyUsage "
+            "extension doesn't allow code signing.\n",
+          ),
           aab.path,
+        );
+      }
+      await verifyAndroidSignature(
+        jarsignerCtx(0, 'jar verified.\n'),
+        aab.path,
+      );
+
+      // `-strict` never sets bit 2 (Main.java sets only 4, 8, 16, 32, 64), so
+      // an exit code carrying it is not jarsigner's verdict on the signature.
+      for (final code in const [2, 6, 10, 14]) {
+        await expectLater(
+          verifyAndroidSignature(
+            jarsignerCtx(code, 'jar verified.\n'),
+            aab.path,
+          ),
+          throwsA(isA<ShipException>()),
+          reason: 'exit $code carries bit 2',
         );
       }
 
@@ -1055,22 +1129,44 @@ void main() {
         (0, 'jar is unsigned.\n'),
         (0, 'unexpected output\n'),
         (4, 'jar is unsigned.\n'),
-        (4, 'jar verified.\nWarning: The signer certificate has expired.\n'),
         (
           4,
-          'jar verified.\nWarning: The signer certificate is not yet valid.\n',
+          'jar verified, with signer errors.\n\nError:\n'
+              'This jar contains entries whose signer certificate has '
+              'expired. \n',
         ),
         (
           4,
-          'jar verified.\nWarning: SHA-1 digest algorithm is considered '
-              'disabled.\n',
+          'jar verified, with signer errors.\n\nError:\n'
+              'This jar contains entries whose signer certificate is not yet '
+              'valid. \n',
+        ),
+        // Legacy algorithms are warnings that set no exit bit.
+        (
+          0,
+          'jar verified.\n\nWarning:\nThe SHA1 digest algorithm is '
+              'considered a security risk. This algorithm will be disabled in '
+              'a future update.\n',
         ),
         (
-          4,
-          'jar verified.\nWarning: 1024-bit RSA key is considered a weak '
-              'security risk.\n',
+          0,
+          'jar verified.\n\nWarning:\nThe RSA-1024 signing key is '
+              'considered a security risk. It will be disabled in a future '
+              'update.\n',
         ),
-        (16, 'jar verified.\nThis jar contains unsigned entries.\n'),
+        // A signature made with a disabled algorithm: the jar is treated as
+        // unsigned, which jarsigner reports with exit 0.
+        (
+          0,
+          'The jar will be treated as unsigned, because it is signed with a '
+              'weak algorithm that is now disabled.\n\nRe-run jarsigner with '
+              'the -verbose option for more details.\n',
+        ),
+        (
+          16,
+          'jar verified, with signer errors.\n\nError:\nThis jar contains '
+              'unsigned entries which have not been integrity-checked. \n',
+        ),
         (1, 'jarsigner: java.lang.SecurityException: invalid SHA-256 digest\n'),
         (32, 'jar verified.\n'),
         (64, 'jar verified.\n'),

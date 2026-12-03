@@ -17,7 +17,16 @@ import 'windows_config.dart';
 final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
 final _dashVersionPattern = RegExp('-v(?=[0-9])');
 final _leadingVersionVPattern = RegExp('^[vV](?=[0-9])');
-final _http404Pattern = RegExp(r'\b404\b');
+
+/// Characters that `gh release upload` expands as a glob in an asset argument.
+///
+/// cli/cli `pkg/cmd/release/shared/upload.go` (`AssetsFromArgs`) passes every
+/// argument without `#` through `cmdutil.GlobPaths`, which fails with `no
+/// matches found` when `filepath.Glob` finds nothing. Go's `hasMeta`
+/// (`path/filepath/match.go`) is `*?[`, plus `\` everywhere but Windows.
+bool _hasGlobMeta(String path) =>
+    path.contains(RegExp(r'[*?\[]')) ||
+    (!Platform.isWindows && path.contains(r'\'));
 
 /// Computes a GNU `sha256sum`-compatible manifest (`<hex>  <basename>\n`) for
 /// [files], sorted deterministically by basename.
@@ -178,6 +187,13 @@ Future<int> shipDirectRelease(
       );
       return ExitCode.invalidFile;
     }
+    if (_hasGlobMeta(checksumName)) {
+      context.log(
+        'invalid checksumFileName `$checksumName`: must not contain glob '
+        'characters (`gh release upload` expands them as a pattern)',
+      );
+      return ExitCode.invalidFile;
+    }
   }
 
   if (config.assets.isEmpty) {
@@ -233,6 +249,13 @@ Future<int> shipDirectRelease(
       context.log(
         'direct release asset path `$uploadArg` contains `#`, which GitHub CLI '
         'treats as a display-label separator',
+      );
+      return ExitCode.invalidFile;
+    }
+    if (_hasGlobMeta(uploadArg)) {
+      context.log(
+        'direct release asset path `$uploadArg` contains glob characters, '
+        'which `gh release upload` expands as a pattern',
       );
       return ExitCode.invalidFile;
     }
@@ -307,6 +330,13 @@ Future<int> shipDirectRelease(
         context.log(
           'generated checksum file path `$sumsUploadArg` contains `#`, which '
           'GitHub CLI treats as a display-label separator',
+        );
+        return ExitCode.invalidFile;
+      }
+      if (_hasGlobMeta(sumsUploadArg)) {
+        context.log(
+          'generated checksum file path `$sumsUploadArg` contains glob '
+          'characters, which `gh release upload` expands as a pattern',
         );
         return ExitCode.invalidFile;
       }
@@ -439,13 +469,14 @@ bool _isReleaseNotFound(Captured result) {
     return false;
   }
   final stderrLower = result.stderr.toLowerCase();
-  return stderrLower.contains('release not found') ||
-      _http404Pattern.hasMatch(stderrLower);
+  // `gh release view` maps every 404 to `release not found`
+  // (cli/cli pkg/cmd/release/shared/fetch.go: ErrReleaseNotFound), and exits 1.
+  return stderrLower.contains('release not found');
 }
 
 String _formatGhUploadPath(String filePath, {required String normalizedRoot}) {
   final normalizedFile = p.normalize(p.absolute(filePath));
-  if (normalizedRoot.contains('#') &&
+  if ((normalizedRoot.contains('#') || _hasGlobMeta(normalizedRoot)) &&
       p.isWithin(normalizedRoot, normalizedFile)) {
     return p.relative(normalizedFile, from: normalizedRoot);
   }

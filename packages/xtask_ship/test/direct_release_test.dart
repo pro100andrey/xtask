@@ -537,14 +537,17 @@ void main() {
         );
         expect(transientCalls, hasLength(1));
 
-        // 3. Exit 1 with HTTP 404 DOES proceed to gh release create.
+        // 3. `gh release view` reports a missing release as `release not found`
+        // (cli/cli pkg/cmd/release/shared/fetch.go: ErrReleaseNotFound, which
+        // `fetchReleasePath` returns for every 404), and that DOES proceed to
+        // gh release create.
         final notFoundCalls = <_CapturedCall>[];
         final notFoundCtx = makeContext(
           tools: {'gh': '/usr/bin/gh'},
           onCapture: (call) async {
             notFoundCalls.add(call);
             if (call.argv[2] == 'view') {
-              return (exitCode: 1, stdout: '', stderr: 'HTTP 404: Not Found');
+              return (exitCode: 1, stdout: '', stderr: 'release not found');
             }
             return (exitCode: ExitCode.success, stdout: '', stderr: '');
           },
@@ -564,6 +567,157 @@ void main() {
           'view',
           'create',
           'upload',
+        ]);
+      },
+    );
+
+    test(
+      'does not treat an unrelated `404` in gh release view stderr as a '
+      'missing release',
+      () async {
+        final asset = File(p.join(root.path, 'app.exe'))
+          ..writeAsStringSync('binary');
+        for (final stderr in const [
+          // gh turns every 404 into `release not found`, so this text is not
+          // something `gh release view` prints for a missing release.
+          'HTTP 404: Not Found',
+          'dial tcp 10.0.4.4:404: connect: connection refused',
+        ]) {
+          final calls = <_CapturedCall>[];
+          final ctx = makeContext(
+            tools: {'gh': '/usr/bin/gh'},
+            onCapture: (call) async {
+              calls.add(call);
+              return (exitCode: 1, stdout: '', stderr: stderr);
+            },
+          );
+          expect(
+            await shipDirectRelease(
+              ctx,
+              DirectReleaseConfig(tag: 'v4.0.0', assets: [asset.path]),
+            ),
+            ExitCode.taskFailed,
+            reason: stderr,
+          );
+          expect(calls.map((c) => c.argv[2]), ['view'], reason: stderr);
+        }
+      },
+    );
+
+    test(
+      'refuses asset paths that `gh release upload` would expand as globs '
+      'and passes repo-relative paths when the root has glob characters',
+      () async {
+        // cli/cli pkg/cmd/release/shared/upload.go AssetsFromArgs passes every
+        // argument without `#` through filepath.Glob and fails with `no
+        // matches found` when nothing matches; Go's hasMeta treats `*?[` (and
+        // `\` outside Windows) as pattern characters.
+        final calls = <_CapturedCall>[];
+        final ctx = makeContext(
+          tools: {'gh': '/usr/bin/gh'},
+          onCapture: (call) async {
+            calls.add(call);
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+        final bracket = File(p.join(root.path, 'app[1].zip'))
+          ..writeAsStringSync('x');
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(tag: 'v1.0.0', assets: [bracket.path]),
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(calls, isEmpty);
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [bracket.path],
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.invalidFile,
+        );
+        final plain = File(p.join(root.path, 'app.zip'))
+          ..writeAsStringSync('x');
+        expect(
+          await shipDirectRelease(
+            ctx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [plain.path],
+              checksumFileName: 'SUMS[1].txt',
+            ),
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(calls, isEmpty);
+
+        final globRoot = Directory.systemTemp.createTempSync(
+          'xtask_ship_glob[1]_root_',
+        );
+        addTearDown(() {
+          if (globRoot.existsSync()) {
+            globRoot.deleteSync(recursive: true);
+          }
+        });
+        final asset = File(p.join(globRoot.path, 'dist', 'app.zip'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('payload');
+        final globCalls = <_CapturedCall>[];
+        final globCtx = VerbContext(
+          args: const [],
+          env: const {},
+          root: globRoot.path,
+          workingDirectory: globRoot.path,
+          log: logs.add,
+          start: (_, {workingDirectory}) async => ExitCode.success,
+          locateWith:
+              (
+                name, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+              }) => name == 'gh' ? '/usr/bin/gh' : null,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                globCalls.add((
+                  argv: List<String>.from(argv),
+                  workingDirectory: workingDirectory,
+                  stdin: stdin,
+                ));
+                if (argv[2] == 'view') {
+                  return (exitCode: 1, stdout: '', stderr: 'release not found');
+                }
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
+        expect(
+          await shipDirectRelease(
+            globCtx,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [asset.path],
+              generateChecksums: false,
+            ),
+          ),
+          ExitCode.success,
+        );
+        expect(globCalls.last.argv.skip(globCalls.last.argv.indexOf('--')), [
+          '--',
+          p.join('dist', 'app.zip'),
         ]);
       },
     );

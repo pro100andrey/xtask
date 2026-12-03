@@ -707,11 +707,14 @@ void main() {
           p.join(root.path, 'build', 'app', 'outputs', 'flutter-apk'),
         )..createSync(recursive: true);
 
-        // Seed stale universal, dev universal, and dev split APKs.
+        // Seed stale universal, dev universal, and dev split APKs. Names are
+        // `app[-<abi>][-<flavor, lower case>]-<mode>.apk`, as Flutter's
+        // CopyFlutterApksTask.apkFileName writes them:
+        // https://github.com/flutter/flutter/blob/stable/packages/flutter_tools/gradle/src/main/kotlin/tasks/CopyFlutterApksTask.kt
         _writeFakeApk(File(p.join(outDir.path, 'app-release.apk')));
         _writeFakeApk(File(p.join(outDir.path, 'app-dev-release.apk')));
         _writeFakeApk(
-          File(p.join(outDir.path, 'app-dev-arm64-v8a-release.apk')),
+          File(p.join(outDir.path, 'app-arm64-v8a-dev-release.apk')),
         );
 
         // Unflavored splitPerAbi with NO unflavored ABI APKs -> fails!
@@ -740,14 +743,15 @@ void main() {
           ['app-arm64-v8a-release.apk', 'app-x86_64-release.apk'],
         );
 
-        // Flavored splitPerAbi excludes universal app-prodFree-release.apk and
-        // other flavors.
-        _writeFakeApk(File(p.join(outDir.path, 'app-prodFree-release.apk')));
+        // Flavored splitPerAbi excludes universal app-prodfree-release.apk and
+        // other flavors; Flutter lower-cases the flavor and puts the ABI
+        // before it.
+        _writeFakeApk(File(p.join(outDir.path, 'app-prodfree-release.apk')));
         _writeFakeApk(
-          File(p.join(outDir.path, 'app-prodFree-arm64-v8a-release.apk')),
+          File(p.join(outDir.path, 'app-arm64-v8a-prodfree-release.apk')),
         );
         _writeFakeApk(
-          File(p.join(outDir.path, 'app-prodFree-armeabi-v7a-release.apk')),
+          File(p.join(outDir.path, 'app-armeabi-v7a-prodfree-release.apk')),
         );
         final flavoredRes = await buildAndroidApk(
           makeContext(),
@@ -758,8 +762,8 @@ void main() {
         expect(
           flavoredRes.artifacts.map((f) => p.basename(f.path)),
           [
-            'app-prodFree-arm64-v8a-release.apk',
-            'app-prodFree-armeabi-v7a-release.apk',
+            'app-arm64-v8a-prodfree-release.apk',
+            'app-armeabi-v7a-prodfree-release.apk',
           ],
         );
       },

@@ -1137,11 +1137,15 @@ List<File> _locateApkArtifacts(
             .toList()
           ..sort((a, b) => a.path.compareTo(b.path));
     if (lowerFlavorPrefix != null) {
+      // Flutter's CopyFlutterApksTask.apkFileName writes
+      // `app[-<abi>][-<flavor in lower case>]-<mode>.apk`: the ABI comes
+      // before the flavor.
+      // https://github.com/flutter/flutter/blob/stable/packages/flutter_tools/gradle/src/main/kotlin/tasks/CopyFlutterApksTask.kt
       final flavorSplitMatches = allRelease.where((f) {
         final base = p.basename(f.path).toLowerCase();
-        return base.startsWith(lowerFlavorPrefix) &&
-            base != universalLower &&
-            _hasAbiSegment(base);
+        return androidSupportedAbis.any(
+          (abi) => base == 'app-$abi-${flavor!.toLowerCase()}-release.apk',
+        );
       }).toList();
       if (flavorSplitMatches.isNotEmpty) {
         return flavorSplitMatches;

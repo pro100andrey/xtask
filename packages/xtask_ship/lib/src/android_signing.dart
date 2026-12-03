@@ -508,19 +508,27 @@ Future<void> _verifyWithJarsigner(
   final hasVerified = stdoutLower.contains('jar verified');
   final isUnsigned = combinedLower.contains('jar is unsigned');
 
-  // `jarsigner -verify -strict` exits with a bit mask: 1 is an error, 2, 4
-  // and 8 are signer-certificate warnings (expiring, chain not validated or
-  // self-signed, key usage), which a real upload keystore trips, and 16, 32
-  // and 64 are unsigned entries and alias mismatches. "jar verified" with
-  // only the warning bits set is a signature that checks out; certificates
-  // that are expired, not yet valid, weak or disabled still fail.
-  const warningBits = 2 | 4 | 8;
+  // `jarsigner -verify -strict` exits with a bit mask (OpenJDK 17 and 21,
+  // src/jdk.jartool/share/classes/sun/security/tools/jarsigner/Main.java,
+  // end of `run`): 4 is any of a disabled algorithm, an invalid certificate
+  // chain, an expired or not yet valid certificate, or a self-signed signer
+  // (which a real upload keystore is); 8 is a key-usage problem; 16 is
+  // unsigned entries; 32 is an alias mismatch; 64 is an invalid TSA chain.
+  // Bit 2 is never set, and 1 is any other error. 4 covers expiry as well as
+  // self-signing, so the message of the `Error:` section tells them apart:
+  // "jar verified, with signer errors." and, for an expired or not yet valid
+  // certificate, "... signer certificate has expired." / "... is not yet
+  // valid." (Resources.java). A signature made with a disabled algorithm
+  // prints "The jar will be treated as unsigned ..." and no "jar verified".
+  // Legacy algorithms are warnings without an exit bit, worded "... is
+  // considered a security risk. ... will be disabled in a future update."
+  const warningBits = 4 | 8;
   if (result.exitCode & ~warningBits == 0 && hasVerified && !isUnsigned) {
     const disallowedWarnings = <String>[
       'has expired',
       'not yet valid',
-      'disabled',
-      'weak',
+      'treated as unsigned',
+      'considered a security risk',
     ];
     if (!disallowedWarnings.any(combinedLower.contains)) {
       return;
