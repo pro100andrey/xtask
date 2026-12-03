@@ -357,6 +357,7 @@ final class GooglePlayTarget {
     this.nativeDebugSymbols,
     this.validateOnly = false,
     this.changesNotSentForReview = false,
+    this.retryWithoutSendingForReview = false,
     this.cancelChangesInReview = true,
     this.releaseName,
   });
@@ -398,6 +399,16 @@ final class GooglePlayTarget {
 
   /// When `true`, appends `changesNotSentForReview=true` to `:commit`.
   final bool changesNotSentForReview;
+
+  /// What to do when Google Play refuses the commit with "Changes cannot be
+  /// sent for review automatically" (the changes of the app are no longer
+  /// sent for review automatically, as after Google rejected an update).
+  ///
+  /// `false` fails the run and commits nothing. `true` commits the same edit
+  /// again with `changesNotSentForReview=true`: the release is committed but
+  /// NOT sent for review, and stays waiting for "Send for review" in Play
+  /// Console (`GooglePlayUploadResult.sentForReview` is `false`).
+  final bool retryWithoutSendingForReview;
 
   /// What the commit does when the app already has changes in review.
   ///

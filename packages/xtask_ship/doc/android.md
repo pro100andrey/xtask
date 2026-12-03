@@ -119,13 +119,30 @@ const playTarget = GooglePlayTarget(
 - **`validateOnly: true`** has Google Play check the whole release and
   discards it.
 - **`changesNotSentForReview: true`** is for an app whose changes Play
-  Console sends for review by hand. When Google Play refuses a commit over
-  this setting, the error says which way to set it.
+  Console sends for review by hand. The result then has `sentForReview:
+  false`.
+- When Google Play refuses a commit over `changesNotSentForReview`, the edit
+  stays valid and the commit is tried once more. The refusal "The query
+  parameter changesNotSentForReview must not be set" means Google Play sends
+  this app's changes for review automatically: the verb logs that and commits
+  the same edit again without the flag. The refusal "Changes cannot be sent
+  for review automatically" comes after Google rejected an update, and the
+  app's changes are no longer sent for review automatically. By default the
+  run fails, answers `1`, commits nothing, and the error names
+  **`retryWithoutSendingForReview: true`**. With it the same edit is committed
+  again with `changesNotSentForReview=true`, with a warning in the log; the
+  result has `sentForReview: false` and the final line says "NOT sent for
+  review". The risk: that release is committed, and waits until someone
+  presses "Send for review" in Play Console. Both wordings are known from
+  fastlane `supply`, Bitrise and Codemagic, not from Google; any other
+  refusal is an ordinary error and is not tried again.
 - **`cancelChangesInReview`** decides what happens to changes of the app that
   are already in review — a store listing update, say. By default the commit
   does what Google Play does by default: takes them out of review and sends
   them again with this release. `cancelChangesInReview: false` makes the
-  commit fail instead and leaves them alone.
+  commit fail instead and leaves them alone, with a hint (reason
+  `CHANGES_ALREADY_IN_REVIEW`) to wait for the review or set
+  `cancelChangesInReview: true`. The second commit keeps the setting.
 
 Everything that can be checked locally — the options, the bundle, the notes —
 is checked before Google Play is called, and refuses with `2`.
@@ -138,7 +155,8 @@ there is no option yet to keep other version codes in it. A failure before the c
 
 The commit is sent once. If its answer is lost, the verb reads the track to
 see whether the release landed: if it did, the run answers `4`, and running it
-again would fail on the version code; if it did not, `1`. A callback given as
+again would fail on the version code; if it did not, `1`. This holds for the
+second commit after a refusal too. A callback given as
 `onCommitted` runs after a commit, and its failure answers `4` as well.
 
 ## Example

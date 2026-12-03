@@ -1640,6 +1640,282 @@ void main() {
       },
     );
 
+    group('recommits once when Play refuses over changesNotSentForReview', () {
+      const mustNotBeSet =
+          'Changes are sent for review automatically. The query parameter '
+          'changesNotSentForReview must not be set.';
+      const mustBeSet =
+          'Changes cannot be sent for review automatically. Please set the '
+          'query parameter changesNotSentForReview to true';
+
+      ShipHttpResponse refusal(String message) => _jsonResponse(400, {
+        'error': {
+          'code': 400,
+          'message': message,
+          'status': 'INVALID_ARGUMENT',
+        },
+      });
+
+      GooglePlayTarget targetWith({
+        bool changesNotSentForReview = false,
+        bool retryWithoutSendingForReview = false,
+        bool cancelChangesInReview = true,
+      }) => GooglePlayTarget(
+        packageName: 'com.example.app',
+        auth: const OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+        changesNotSentForReview: changesNotSentForReview,
+        retryWithoutSendingForReview: retryWithoutSendingForReview,
+        cancelChangesInReview: cancelChangesInReview,
+      );
+
+      /// The commit answers [answers] in turn; the last repeats.
+      Future<ShipHttpResponse> Function() sequence(
+        List<ShipHttpResponse Function()> answers,
+      ) {
+        var i = 0;
+        return () async => answers[i < answers.length ? i++ : i - 1]();
+      }
+
+      late File aab;
+      setUp(() {
+        aab = File(p.join(root.path, 'c.aab'));
+        _writeFakeAab(aab);
+      });
+
+      test('"must not be set": recommits the same edit without the flag, '
+          'keeping ERROR_IF_IN_REVIEW, and says so', () async {
+        final calls = <String>[];
+        final commitUris = <Uri>[];
+        final client = commitClient(
+          calls,
+          sequence([
+            () => refusal(mustNotBeSet),
+            () => _jsonResponse(200, {'id': 'edit-1'}),
+          ]),
+          commitUris: commitUris,
+        );
+        final context = makeContext();
+        final result = await client.upload(
+          context,
+          target: targetWith(
+            changesNotSentForReview: true,
+            cancelChangesInReview: false,
+          ),
+          bundlePath: aab.path,
+        );
+        expect(commitUris, hasLength(2));
+        expect(commitUris[0].queryParameters, {
+          'changesNotSentForReview': 'true',
+          'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        });
+        expect(commitUris[1].path, commitUris[0].path);
+        expect(commitUris[1].queryParameters, {
+          'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        });
+        expect(result.sentForReview, isTrue);
+        expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+        expect(logs.join('\n'), contains('sends changes of this app'));
+      });
+
+      test('"set to true": fails by default, naming the option, and '
+          'commits nothing', () async {
+        final calls = <String>[];
+        final commitUris = <Uri>[];
+        final client = commitClient(
+          calls,
+          sequence([() => refusal(mustBeSet)]),
+          commitUris: commitUris,
+        );
+        await expectLater(
+          client.upload(
+            makeContext(),
+            target: targetWith(),
+            bundlePath: aab.path,
+          ),
+          throwsA(
+            isA<ShipHttpException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('retryWithoutSendingForReview'),
+                ),
+          ),
+        );
+        expect(commitUris, hasLength(1));
+        expect(calls.last, startsWith('DELETE'));
+      });
+
+      test('"set to true" with retryWithoutSendingForReview: recommits '
+          'with the flag, warns, reports sentForReview false', () async {
+        final calls = <String>[];
+        final commitUris = <Uri>[];
+        final client = commitClient(
+          calls,
+          sequence([
+            () => refusal(mustBeSet),
+            () => _jsonResponse(200, {'id': 'edit-1'}),
+          ]),
+          commitUris: commitUris,
+        );
+        final result = await client.upload(
+          makeContext(),
+          target: targetWith(
+            retryWithoutSendingForReview: true,
+            cancelChangesInReview: false,
+          ),
+          bundlePath: aab.path,
+        );
+        expect(commitUris, hasLength(2));
+        expect(commitUris[0].queryParameters, {
+          'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        });
+        expect(commitUris[1].queryParameters, {
+          'changesNotSentForReview': 'true',
+          'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        });
+        expect(result.sentForReview, isFalse);
+        expect(logs.join('\n'), contains('NOT sent for review'));
+        expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+      });
+
+      test('a second refusal is final: one recommit, then the edit is '
+          'deleted', () async {
+        final calls = <String>[];
+        final commitUris = <Uri>[];
+        final client = commitClient(
+          calls,
+          sequence([() => refusal(mustBeSet), () => refusal(mustNotBeSet)]),
+          commitUris: commitUris,
+        );
+        await expectLater(
+          client.upload(
+            makeContext(),
+            target: targetWith(retryWithoutSendingForReview: true),
+            bundlePath: aab.path,
+          ),
+          throwsA(isA<ShipHttpException>()),
+        );
+        expect(commitUris, hasLength(2));
+        expect(calls.last, startsWith('DELETE'));
+      });
+
+      test('other 400s, other statuses and the wrong direction are not '
+          'recommitted', () async {
+        final answers = <(ShipHttpResponse, bool)>[
+          (refusal('Something else about changesNotSentForReview'), false),
+          (refusal('bad'), true),
+          // A phrase of the right text under another status.
+          (
+            _jsonResponse(403, {
+              'error': {'code': 403, 'message': mustBeSet},
+            }),
+            false,
+          ),
+          // "must not be set" while the flag was not sent.
+          (refusal(mustNotBeSet), false),
+        ];
+        for (final (answer, flag) in answers) {
+          final commitUris = <Uri>[];
+          final client = commitClient(
+            [],
+            () async => answer,
+            commitUris: commitUris,
+          );
+          await expectLater(
+            client.upload(
+              makeContext(),
+              target: targetWith(
+                changesNotSentForReview: flag,
+                retryWithoutSendingForReview: true,
+              ),
+              bundlePath: aab.path,
+            ),
+            throwsA(isA<ShipHttpException>()),
+          );
+          expect(commitUris, hasLength(1));
+        }
+      });
+
+      test('a lost answer to the recommit is checked on the track: 4 if '
+          'it landed, 1 if not', () async {
+        for (final (live, code) in [
+          (['77'], ExitCode.continuationFailed),
+          (<String>[], ExitCode.taskFailed),
+        ]) {
+          final calls = <String>[];
+          final commitUris = <Uri>[];
+          final client = commitClient(
+            calls,
+            sequence([
+              () => refusal(mustBeSet),
+              () => ShipHttpResponse(statusCode: 503),
+            ]),
+            liveVersionCodes: live,
+            commitUris: commitUris,
+          );
+          await expectLater(
+            client.upload(
+              makeContext(),
+              target: targetWith(retryWithoutSendingForReview: true),
+              bundlePath: aab.path,
+            ),
+            throwsA(
+              isA<ShipException>().having((e) => e.exitCode, 'exitCode', code),
+            ),
+          );
+          expect(commitUris, hasLength(2));
+          expect(calls.where((c) => c.startsWith('GET ')), hasLength(1));
+          final deletes = calls.where((c) => c.startsWith('DELETE'));
+          if (code == ExitCode.continuationFailed) {
+            expect(deletes.single, isNot(endsWith('/edits/edit-1')));
+          }
+        }
+      });
+    });
+
+    test('explains CHANGES_ALREADY_IN_REVIEW', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final client = commitClient(
+        [],
+        () async => _jsonResponse(400, {
+          'error': {
+            'code': 400,
+            'message':
+                'You already have changes in review. Cancel this review or '
+                'wait for it to complete before you try again.',
+            'status': 'FAILED_PRECONDITION',
+            'details': [
+              {
+                '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                'reason': 'CHANGES_ALREADY_IN_REVIEW',
+                'domain': 'androidpublisher.googleapis.com',
+              },
+            ],
+          },
+        }),
+      );
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: const GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+            cancelChangesInReview: false,
+          ),
+          bundlePath: aab.path,
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('Hint:'), contains('cancelChangesInReview: true')),
+          ),
+        ),
+      );
+    });
+
     test('refuses a releaseName over the Play limit before opening an edit, '
         'and streams the bundle with no total timeout', () async {
       final aab = File(p.join(root.path, 'c.aab'));
@@ -1766,6 +2042,25 @@ void main() {
             fail('unexpected ${request.method} $path');
           }),
         );
+
+    test('the final line of the verb says when the release was committed '
+        'but not sent for review', () async {
+      final aabFile = File(p.join(root.path, 'release.aab'));
+      _writeFakeAab(aabFile);
+      final verb = googlePlayUpload(
+        target: const GooglePlayTarget(
+          packageName: 'com.example.app',
+          auth: OAuthTokenPlayAuth(InlineSecret('ya29.oidc')),
+          changesNotSentForReview: true,
+        ),
+        client: makeOkClient(logSteps: []),
+      );
+      expect(
+        await verb(makeContext(args: [aabFile.path])),
+        ExitCode.success,
+      );
+      expect(logs.last, contains('NOT sent for review'));
+    });
 
     test(
       'returns ExitCode.success when committed and ExitCode.continuationFailed '

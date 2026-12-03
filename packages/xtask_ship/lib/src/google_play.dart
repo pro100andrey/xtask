@@ -52,6 +52,7 @@ final class GooglePlayUploadResult {
     required this.validatedOnly,
     this.uploadedMappingFile = false,
     this.uploadedNativeDebugSymbols = false,
+    this.sentForReview = true,
     this.userFraction,
     this.releaseName,
   });
@@ -81,6 +82,14 @@ final class GooglePlayUploadResult {
   /// Whether a native debug symbols `.zip` deobfuscation file was uploaded.
   final bool uploadedNativeDebugSymbols;
 
+  /// Whether the commit let Google Play send the app's changes for review.
+  ///
+  /// `false` when the commit carried `changesNotSentForReview=true` (set in
+  /// the target, or by `retryWithoutSendingForReview` after Google Play
+  /// refused): the release is committed but waits for "Send for review" in
+  /// Play Console. Always `false` for a [validatedOnly] result.
+  final bool sentForReview;
+
   /// Optional staged-rollout user fraction sent to Google Play.
   final double? userFraction;
 
@@ -95,7 +104,8 @@ final class GooglePlayUploadResult {
       'versionCode: $versionCode, '
       'track: ${track.name}, '
       'status: ${status.apiValue}, '
-      'validatedOnly: $validatedOnly)';
+      'validatedOnly: $validatedOnly, '
+      'sentForReview: $sentForReview)';
 }
 
 final class _CachedAccessToken {
@@ -499,6 +509,7 @@ final class GooglePlayClient {
           track: target.track,
           status: target.status,
           validatedOnly: true,
+          sentForReview: false,
           uploadedMappingFile: uploadedMapping,
           uploadedNativeDebugSymbols: uploadedSymbols,
           userFraction: target.userFraction,
@@ -506,24 +517,53 @@ final class GooglePlayClient {
         );
       }
 
-      // One attempt, never repeated: a lost answer to a commit that landed
-      // would come back as 404 and read as a failure, and a CI re-run would
-      // upload the same versionCode again.
+      // A lost answer is never repeated: it may hide a commit that landed,
+      // which would come back as 404 and read as a failure, and a CI re-run
+      // would upload the same versionCode again. The one recommit below is
+      // only for a 400 that says the commit was refused.
+      var notSentForReview = target.changesNotSentForReview;
+      Future<void> sendCommit() => _sendJson(
+        context,
+        method: 'POST',
+        apiPath:
+            '/androidpublisher/v3/applications/$encodedPkg/edits/'
+            '$encodedEditId:commit',
+        query: {
+          if (notSentForReview) 'changesNotSentForReview': 'true',
+          if (!target.cancelChangesInReview)
+            'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        },
+        getToken: getToken,
+      );
       try {
-        await _sendJson(
-          context,
-          method: 'POST',
-          apiPath:
-              '/androidpublisher/v3/applications/$encodedPkg/edits/'
-              '$encodedEditId:commit',
-          query: {
-            if (target.changesNotSentForReview)
-              'changesNotSentForReview': 'true',
-            if (!target.cancelChangesInReview)
-              'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
-          },
-          getToken: getToken,
-        );
+        try {
+          await sendCommit();
+        } on ShipHttpException catch (refusal) {
+          final retry = context.isInterrupted
+              ? null
+              : _commitRetryDecision(
+                  refusal,
+                  flagSent: notSentForReview,
+                  allowNotSent: target.retryWithoutSendingForReview,
+                );
+          if (retry == null) {
+            rethrow;
+          }
+          notSentForReview = retry;
+          context.log(
+            retry
+                ? 'WARNING: Google Play will not send changes of this app for '
+                      'review automatically; committing edit `$editId` again '
+                      'with changesNotSentForReview=true '
+                      '(retryWithoutSendingForReview). The release is '
+                      'committed but NOT sent for review: press "Send for '
+                      'review" in Google Play Console.'
+                : 'Google Play sends changes of this app for review '
+                      'automatically, so changesNotSentForReview is not '
+                      'accepted; committing edit `$editId` again without it.',
+          );
+          await sendCommit();
+        }
       } on ShipHttpException catch (error) {
         if (!_commitOutcomeUnknown(error) || context.isInterrupted) {
           rethrow;
@@ -537,6 +577,7 @@ final class GooglePlayClient {
           editId: editId,
           target: target,
           versionCode: versionCode,
+          notSentForReview: notSentForReview,
           getToken: getToken,
         );
       }
@@ -549,6 +590,7 @@ final class GooglePlayClient {
         track: target.track,
         status: target.status,
         validatedOnly: false,
+        sentForReview: !notSentForReview,
         uploadedMappingFile: uploadedMapping,
         uploadedNativeDebugSymbols: uploadedSymbols,
         userFraction: target.userFraction,
@@ -565,6 +607,37 @@ final class GooglePlayClient {
       }
       rethrow;
     }
+  }
+
+  /// The `changesNotSentForReview` value for the one recommit that follows
+  /// [refusal], or `null` when [refusal] is not a refusal over the parameter.
+  ///
+  /// Only a `400` is looked at, and only the two wordings known from fastlane
+  /// `supply`, Bitrise and Codemagic (not from Google): "must not be set"
+  /// (recommit without the flag, only if it was sent) and "set the query
+  /// parameter changesNotSentForReview to true" (recommit with it, only when
+  /// [allowNotSent]).
+  bool? _commitRetryDecision(
+    ShipHttpException refusal, {
+    required bool flagSent,
+    required bool allowNotSent,
+  }) {
+    if (refusal.statusCode != 400) {
+      return null;
+    }
+    final text = refusal.message.toLowerCase();
+    if (!text.contains('changesnotsentforreview')) {
+      return null;
+    }
+    if (text.contains('must not be set')) {
+      return flagSent ? false : null;
+    }
+    if (text.contains(
+      'set the query parameter changesnotsentforreview to true',
+    )) {
+      return !flagSent && allowNotSent ? true : null;
+    }
+    return null;
   }
 
   /// Whether a failed `:commit` may still have been carried out: no answer
@@ -584,6 +657,7 @@ final class GooglePlayClient {
     required String editId,
     required GooglePlayTarget target,
     required int versionCode,
+    required bool notSentForReview,
     required Future<String> Function() getToken,
   }) async {
     final bool? live;
@@ -606,10 +680,14 @@ final class GooglePlayClient {
       );
     }
     if (live ?? false) {
+      const sentNote =
+          '; it was committed WITHOUT being sent for review: press "Send for '
+          'review" in Google Play Console';
       throw ShipException(
         'Google Play commit of edit `$editId` reported a failure '
         '(${error.message}), but versionCode $versionCode is live on track '
-        '`${target.track.name}`: the commit landed; do not upload it again',
+        '`${target.track.name}`: the commit landed; do not upload it again'
+        '${notSentForReview ? sentNote : ''}',
         exitCode: ExitCode.continuationFailed,
         cause: error,
       );
@@ -1153,7 +1231,10 @@ Verb googlePlayUpload({
     );
     final action = result.validatedOnly
         ? 'validated (not committed)'
-        : 'committed';
+        : result.sentForReview
+        ? 'committed'
+        : 'committed, NOT sent for review (press "Send for review" in '
+              'Google Play Console)';
     context.log(
       'Google Play $action: ${result.packageName} versionCode '
       '${result.versionCode} on track `${result.track.name}` '
@@ -1501,8 +1582,20 @@ String? _parseGoogleApiError(ShipHttpResponse response) {
       final message = err['message'] is String
           ? (err['message']! as String).trim()
           : '';
+      // The machine-readable reason of `google.rpc.ErrorInfo`, which tells
+      // apart refusals that share a status (`CHANGES_ALREADY_IN_REVIEW`).
+      final details = err['details'];
+      final reasons = <String>[
+        if (details is List<Object?>)
+          for (final detail in details)
+            if (detail is Map<String, Object?> &&
+                detail['reason'] is String &&
+                (detail['reason']! as String).isNotEmpty)
+              detail['reason']! as String,
+      ];
+      final reasonSuffix = reasons.isEmpty ? '' : ' (${reasons.join(', ')})';
       if (status.isNotEmpty && message.isNotEmpty) {
-        return '[$status] $message';
+        return '[$status] $message$reasonSuffix';
       }
       if (message.isNotEmpty) {
         return message;
@@ -1558,10 +1651,27 @@ String? _diagnoseGooglePlayError({
   // matched by fastlane supply (`supply/lib/supply/client.rb`).
   if (lower.contains('changesnotsentforreview')) {
     final mustBeUnset = lower.contains('must not be set');
+    if (!mustBeUnset) {
+      return 'Google Play no longer sends changes of this app for review '
+          'automatically (it rejected an update), so the commit is refused '
+          'and nothing is committed. Set `retryWithoutSendingForReview: true` '
+          'in the `GooglePlayTarget` to commit with '
+          '`changesNotSentForReview: true` after this refusal (the release '
+          'then waits for "Send for review" in Google Play Console), or '
+          'set `changesNotSentForReview: true` from the start.';
+    }
     return 'Google Play refuses this commit with `changesNotSentForReview` '
         '${mustBeUnset ? 'set' : 'unset'}. Set `changesNotSentForReview: '
         '${mustBeUnset ? 'false' : 'true'}` in the `GooglePlayTarget` and run '
         'again; the release is not committed, so nothing is live yet.';
+  }
+
+  if (lower.contains('changes_already_in_review') ||
+      lower.contains('already have changes in review')) {
+    return 'The app already has changes in review and the target has '
+        '`cancelChangesInReview: false`. Wait for that review to complete, or '
+        'set `cancelChangesInReview: true` to cancel it and send it again '
+        'with this release.';
   }
 
   if (lower.contains('only releases with status draft') ||
