@@ -570,6 +570,42 @@ String _validateIssuerId(String raw) {
   return trimmed;
 }
 
+/// Flattens `errors[].meta.associatedErrors`: an object keyed by the
+/// resource path the problem belongs to, each value a list of error objects
+/// with `code` and `detail` (`ErrorResponse.errors[].meta` is free-form in the
+/// OpenAPI spec; the shape is Apple's, as seen on 409 answers when a review
+/// submission item is added or the submission is submitted).
+List<String> _associatedErrors(Object? meta) {
+  if (meta is! Map<String, Object?>) {
+    return const [];
+  }
+  final associated = meta['associatedErrors'];
+  if (associated is! Map<String, Object?>) {
+    return const [];
+  }
+  String text(Object? value) => value is String ? value.trim() : '';
+  final result = <String>[];
+  for (final entry in associated.entries) {
+    final items = entry.value is List<Object?>
+        ? entry.value! as List<Object?>
+        : [entry.value];
+    for (final item in items) {
+      final code = item is Map<String, Object?> ? text(item['code']) : '';
+      final detail = item is Map<String, Object?>
+          ? text(item['detail'])
+          : text(item);
+      final body = [
+        if (code.isNotEmpty) '[$code]',
+        if (detail.isNotEmpty) detail,
+      ].join(' ');
+      if (body.isNotEmpty) {
+        result.add('${entry.key}: $body');
+      }
+    }
+  }
+  return result;
+}
+
 String? _parseAppleErrors(ShipHttpResponse response) {
   if (response.bodyBytes.isEmpty) {
     return null;
@@ -598,12 +634,16 @@ String? _parseAppleErrors(ShipHttpResponse response) {
         if (title.isNotEmpty) title,
         if (detail.isNotEmpty && detail != title) detail,
       ].join(': ');
+      final associated = _associatedErrors(item['meta']);
+      final suffix = associated.isEmpty
+          ? ''
+          : ' (associated errors: ${associated.join('; ')})';
       if (code.isNotEmpty && headline.isNotEmpty) {
-        parts.add('[$code] $headline');
+        parts.add('[$code] $headline$suffix');
       } else if (headline.isNotEmpty) {
-        parts.add(headline);
+        parts.add('$headline$suffix');
       } else if (code.isNotEmpty) {
-        parts.add('[$code]');
+        parts.add('[$code]$suffix');
       }
     }
     return parts.isEmpty ? null : parts.join('; ');

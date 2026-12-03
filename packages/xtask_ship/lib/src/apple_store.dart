@@ -17,9 +17,15 @@ import 'release_notes.dart';
 import 'secret.dart';
 import 'version.dart';
 
+// `READY_FOR_REVIEW` is the draft a run leaves behind once the version is
+// attached to a review submission that is not submitted yet: a rerun reuses
+// it instead of creating a second version with the same version string.
 const _editableAppVersionStates =
     'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
-    'METADATA_REJECTED,INVALID_BINARY';
+    'METADATA_REJECTED,INVALID_BINARY,READY_FOR_REVIEW';
+
+// A version in one of these states was submitted already.
+const _submittedAppVersionStates = {'WAITING_FOR_REVIEW', 'IN_REVIEW'};
 
 const _openReviewSubmissionStates =
     'READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES';
@@ -102,6 +108,7 @@ final class AppStoreReleaseResult {
     required this.platform,
     required this.createdVersion,
     this.reviewSubmissionId,
+    this.alreadySubmitted = false,
   });
 
   /// App Store Connect `appStoreVersions` resource ID.
@@ -122,6 +129,10 @@ final class AppStoreReleaseResult {
 
   /// Created `reviewSubmissions` ID when `submitForReview` was `true`.
   final String? reviewSubmissionId;
+
+  /// Whether the version was already `WAITING_FOR_REVIEW` / `IN_REVIEW` with
+  /// this build, so nothing was changed.
+  final bool alreadySubmitted;
 }
 
 /// High-level App Store Connect release and TestFlight workflow client built on
@@ -270,8 +281,8 @@ final class AppStoreConnectReleaseClient {
   }
 
   /// Configures TestFlight settings for [buildId]: validates release notes
-  /// (`<= 4000` characters per locale), sets `usesNonExemptEncryption` if
-  /// specified, updates `betaBuildLocalizations`, attaches
+  /// (`<= 4000` characters per locale), updates `betaBuildLocalizations`,
+  /// attaches
   /// [TestFlightOptions.betaGroups], and optionally submits
   /// `betaAppReviewSubmissions` when [TestFlightOptions.distributeExternal] is
   /// `true`.
@@ -279,6 +290,9 @@ final class AppStoreConnectReleaseClient {
   /// When [appId] is supplied, entries in [TestFlightOptions.betaGroups] are
   /// matched by either beta group ID or group name via `GET /v1/betaGroups`.
   /// When [appId] is omitted, entries are used directly as beta group IDs.
+  ///
+  /// The export-compliance answer is not handled here; call
+  /// [ensureExportCompliance] first.
   Future<void> configureTestFlight(
     VerbContext context, {
     required String buildId,
@@ -296,16 +310,6 @@ final class AppStoreConnectReleaseClient {
         maxChars: appStoreReleaseNotesMaxChars,
         storeName: 'TestFlight',
       );
-    }
-
-    if (options.usesNonExemptEncryption case final usesEncryption?) {
-      await api.patchJson(context, '/builds/$safeBuildId', {
-        'data': {
-          'type': 'builds',
-          'id': safeBuildId,
-          'attributes': {'usesNonExemptEncryption': usesEncryption},
-        },
-      });
     }
 
     if (notes != null && notes.isNotEmpty) {
@@ -394,6 +398,106 @@ final class AppStoreConnectReleaseClient {
     }
   }
 
+  /// Settles the export-compliance answer of the processed build [buildId].
+  ///
+  /// Reads the build's `usesNonExemptEncryption` and follows fastlane:
+  /// - build already answered: left alone; when [answer] differs, the
+  ///   difference is logged and the build's answer stands;
+  /// - build unanswered and [answer] given: `PATCH /v1/builds/{id}`, then waits
+  ///   (bounded by [waits]) until the build's beta detail no longer shows
+  ///   `MISSING_EXPORT_COMPLIANCE`, as pilot does;
+  /// - build unanswered, no [answer] and [required] (the run submits for review
+  ///   or to external testers): throws, naming `ITSAppUsesNonExemptEncryption`.
+  ///
+  /// Never answers "no encryption" on the user's behalf.
+  Future<void> ensureExportCompliance(
+    VerbContext context, {
+    required String buildId,
+    required bool? answer,
+    required bool required,
+    List<Duration> waits = defaultAppleBuildProcessingWaits,
+    Future<void> Function(Duration delay)? sleep,
+  }) async {
+    final safeBuildId = validateResourceId(buildId, 'buildId');
+    if (answer == null && !required) {
+      return;
+    }
+    final response = await api.getJson(context, '/builds/$safeBuildId');
+    final data = _optionalMap(response['data']);
+    final current = data == null
+        ? null
+        : AscBuild.fromJson(data).usesNonExemptEncryption;
+    if (current != null) {
+      if (answer != null && answer != current) {
+        context.log(
+          'build $safeBuildId already declares usesNonExemptEncryption='
+          '$current; keeping it instead of the configured $answer',
+        );
+      }
+      return;
+    }
+    if (answer == null) {
+      throw ShipException(
+        'build $safeBuildId has no export-compliance answer and the release '
+        'needs one; add `ITSAppUsesNonExemptEncryption` to Info.plist, or set '
+        '`usesNonExemptEncryption` in the TestFlight / App Store release '
+        'options',
+      );
+    }
+    await api.patchJson(context, '/builds/$safeBuildId', {
+      'data': {
+        'type': 'builds',
+        'id': safeBuildId,
+        'attributes': {'usesNonExemptEncryption': answer},
+      },
+    });
+    context.log(
+      'export compliance set to usesNonExemptEncryption=$answer on build '
+      '$safeBuildId; add `ITSAppUsesNonExemptEncryption` to Info.plist to skip '
+      'this step',
+    );
+    final result = await pollUntil<bool>(
+      context,
+      waits: waits,
+      sleep: sleep,
+      label: 'build $safeBuildId export compliance',
+      check: (_) async {
+        final Map<String, Object?> detail;
+        try {
+          detail = await api.getJson(
+            context,
+            '/builds/$safeBuildId/buildBetaDetail',
+          );
+        } on ShipHttpException catch (error) {
+          if (error.statusCode == 404) {
+            return const PollResult<bool>.succeeded(true);
+          }
+          rethrow;
+        }
+        final attrs = _optionalMap(_optionalMap(detail['data'])?['attributes']);
+        final missing = [
+          attrs?['internalBuildState'],
+          attrs?['externalBuildState'],
+        ].any((state) => state == 'MISSING_EXPORT_COMPLIANCE');
+        return missing
+            ? const PollResult<bool>.pending(
+                message: 'build still reports MISSING_EXPORT_COMPLIANCE',
+              )
+            : const PollResult<bool>.succeeded(true);
+      },
+    );
+    if (result.isSucceeded) {
+      return;
+    }
+    throw ShipException(
+      result.interrupted
+          ? 'interrupted while waiting for build $safeBuildId export '
+                'compliance'
+          : 'timed out waiting for build $safeBuildId export compliance to '
+                'clear (${result.message ?? 'still missing'})',
+    );
+  }
+
   /// Prepares an App Store release version for [appId]: validates release
   /// notes (`<= 4000` characters per locale), finds or updates an editable
   /// `appStoreVersions` resource for [platform] (or creates one for [version]),
@@ -409,6 +513,7 @@ final class AppStoreConnectReleaseClient {
     required String version,
     required AppStoreReleaseOptions options,
     String? releaseNotesVersion,
+    Future<void> Function(Duration delay)? sleep,
   }) async {
     final safeAppId = validateResourceId(appId, 'appId');
     final safeBuildId = validateResourceId(buildId, 'buildId');
@@ -439,10 +544,52 @@ final class AppStoreConnectReleaseClient {
       '/apps/$safeAppId/appStoreVersions',
       query: {
         'filter[platform]': platform.ascValue,
-        'filter[appVersionState]': _editableAppVersionStates,
+        'filter[appVersionState]':
+            '$_editableAppVersionStates,'
+            '${_submittedAppVersionStates.join(',')}',
       },
     );
     final existingVersions = _dataList(versionsResponse);
+
+    for (final item in existingVersions) {
+      final attrs = _optionalMap(item['attributes']);
+      final state = _optionalString(attrs?['appVersionState'])?.toUpperCase();
+      if (_optionalString(attrs?['versionString']) != trimmedVersion ||
+          !_submittedAppVersionStates.contains(state)) {
+        continue;
+      }
+      final submittedId = validateResourceId(
+        _requireStringField(item, 'id', 'appStoreVersions resource'),
+        'appStoreVersionId',
+      );
+      final linked = await api.getJson(
+        context,
+        '/appStoreVersions/$submittedId/relationships/build',
+      );
+      final linkedBuildId = _optionalString(
+        _optionalMap(linked['data'])?['id'],
+      );
+      if (linkedBuildId != safeBuildId) {
+        throw ShipException(
+          'App Store version `$trimmedVersion` is already $state with '
+          '${linkedBuildId == null ? 'no build' : 'build `$linkedBuildId`'}, '
+          'not the uploaded build `$safeBuildId`; withdraw the submission in '
+          'App Store Connect or use a new version number',
+        );
+      }
+      context.log(
+        'App Store version $trimmedVersion is already $state with build '
+        '$safeBuildId; nothing to submit',
+      );
+      return AppStoreReleaseResult(
+        appStoreVersionId: submittedId,
+        buildId: safeBuildId,
+        version: trimmedVersion,
+        platform: platform,
+        createdVersion: false,
+        alreadySubmitted: true,
+      );
+    }
 
     final String versionId;
     final bool createdVersion;
@@ -543,7 +690,27 @@ final class AppStoreConnectReleaseClient {
       }
     }
 
+    // Apple rejects "What's New" on the very first version of an app. Like
+    // Codemagic, the first version is the only one the app has for the
+    // platform.
+    var skipNotes = false;
     if (notes != null && notes.isNotEmpty) {
+      final knownVersions = await api.getJson(
+        context,
+        '/apps/$safeAppId/appStoreVersions',
+        query: {'filter[platform]': platform.ascValue, 'limit': '2'},
+      );
+      if (_dataList(knownVersions).length < 2) {
+        skipNotes = true;
+        context.log(
+          'skipping App Store "What\'s New": $trimmedVersion is the first '
+          'version of this app on ${platform.ascValue}, and Apple rejects '
+          'release notes for a first version',
+        );
+      }
+    }
+
+    if (notes != null && notes.isNotEmpty && !skipNotes) {
       final existingItems = await api.getPaginated(
         context,
         '/appStoreVersions/$versionId/appStoreVersionLocalizations',
@@ -594,6 +761,8 @@ final class AppStoreConnectReleaseClient {
         appId: safeAppId,
         versionId: versionId,
         platform: platform,
+        readyForReviewWaits: options.readyForReviewWaits,
+        sleep: sleep,
       );
     }
 
@@ -643,6 +812,8 @@ final class AppStoreConnectReleaseClient {
     required String appId,
     required String versionId,
     required ApplePlatform platform,
+    required List<Duration> readyForReviewWaits,
+    Future<void> Function(Duration delay)? sleep,
   }) async {
     final openResponse = await api.getJson(
       context,
@@ -757,6 +928,13 @@ final class AppStoreConnectReleaseClient {
       });
     }
 
+    await _waitForReadyForReview(
+      context,
+      versionId: versionId,
+      waits: readyForReviewWaits,
+      sleep: sleep,
+    );
+
     await api.patchJson(context, '/reviewSubmissions/$safeSubId', {
       'data': {
         'type': 'reviewSubmissions',
@@ -765,6 +943,53 @@ final class AppStoreConnectReleaseClient {
       },
     });
     return safeSubId;
+  }
+
+  /// Polls the version until `appVersionState` is `READY_FOR_REVIEW`, which
+  /// App Store Connect reaches a moment after an item is added to the review
+  /// submission. Submitting earlier is refused with a 409. On timeout the
+  /// caller submits anyway (fastlane does) and the timeout is logged.
+  Future<void> _waitForReadyForReview(
+    VerbContext context, {
+    required String versionId,
+    required List<Duration> waits,
+    Future<void> Function(Duration delay)? sleep,
+  }) async {
+    final result = await pollUntil<bool>(
+      context,
+      waits: waits,
+      sleep: sleep,
+      label: 'App Store version $versionId to be READY_FOR_REVIEW',
+      check: (_) async {
+        final response = await api.getJson(
+          context,
+          '/appStoreVersions/$versionId',
+        );
+        final state = _optionalString(
+          _optionalMap(
+            _optionalMap(response['data'])?['attributes'],
+          )?['appVersionState'],
+        );
+        return state?.toUpperCase() == 'READY_FOR_REVIEW'
+            ? const PollResult<bool>.succeeded(true)
+            : PollResult<bool>.pending(
+                message: 'App Store version state: ${state ?? 'unknown'}',
+              );
+      },
+    );
+    if (result.isSucceeded) {
+      return;
+    }
+    if (result.interrupted) {
+      throw const ShipException(
+        'interrupted while waiting for the App Store version to be '
+        'READY_FOR_REVIEW',
+      );
+    }
+    context.log(
+      'App Store version $versionId did not report READY_FOR_REVIEW in time '
+      '(${result.message ?? 'no state'}); submitting anyway',
+    );
   }
 
   Future<List<String>> _resolveBetaGroupIds(
@@ -838,7 +1063,12 @@ final class AppStoreConnectReleaseClient {
 /// - verifies the artifact matches [AppleApp.platform] (`.ipa` for iOS,
 ///   `.pkg` for macOS) and passes [verifyAppleArtifact];
 /// - loads and validates any configured TestFlight or App Store release notes
-///   (`<= 4000` characters per locale).
+///   (`<= 4000` characters per locale);
+/// - when the run submits for App Store review or to external testers, refuses
+///   (`ExitCode.invalidFile`) an `.ipa` whose `Info.plist` lacks
+///   `ITSAppUsesNonExemptEncryption` while no `usesNonExemptEncryption` option
+///   is set. For a `.pkg` the `Info.plist` is not read before the upload; the
+///   missing answer is found after processing and ends with exit 4.
 ///
 /// If the `xcrun altool` upload succeeds and ANY subsequent post-upload step
 /// fails (or is interrupted), returns [ExitCode.continuationFailed] (`4`) so
@@ -908,6 +1138,32 @@ Future<int> uploadToAppStore(
       expectedVersion: effectiveVersion,
       host: effectiveHost,
     );
+
+    // Export compliance: a run that submits for App Store review or to
+    // external testers needs an answer. Find out before the upload when the
+    // `.ipa`'s Info.plist can tell; a `.pkg` is checked after processing.
+    final complianceAnswer = _exportComplianceAnswer(
+      testFlight,
+      appStoreRelease,
+    );
+    final complianceRequired =
+        needsPostUpload &&
+        ((appStoreRelease?.submitForReview ?? false) ||
+            (testFlight?.distributeExternal ?? false));
+    if (complianceRequired &&
+        complianceAnswer == null &&
+        verification.appBundleName != null &&
+        verification.usesNonExemptEncryption == null) {
+      throw const ShipException(
+        'export compliance is unanswered: the `.ipa` Info.plist has no '
+        '`ITSAppUsesNonExemptEncryption` and neither '
+        '`TestFlightOptions.usesNonExemptEncryption` nor '
+        '`AppStoreReleaseOptions.usesNonExemptEncryption` is set; add the key '
+        'to Info.plist once (recommended) or set the option. Nothing was '
+        'uploaded.',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
 
     // Pre-flight release notes validation BEFORE uploading binary (skipped
     // when validateOnly is true / no post-upload steps will run).
@@ -1092,6 +1348,15 @@ Future<int> uploadToAppStore(
         build = found;
       }
 
+      await client.ensureExportCompliance(
+        context,
+        buildId: build.id,
+        answer: complianceAnswer,
+        required: complianceRequired,
+        waits: waits,
+        sleep: sleep,
+      );
+
       if (testFlight case final tfOptions?) {
         await client.configureTestFlight(
           context,
@@ -1111,6 +1376,7 @@ Future<int> uploadToAppStore(
           version: shortVersion,
           options: releaseOptions,
           releaseNotesVersion: effectiveVersion.versionName,
+          sleep: sleep,
         );
       }
 
@@ -1136,6 +1402,27 @@ Future<int> uploadToAppStore(
   } finally {
     ownedHttpClient?.close();
   }
+}
+
+/// The export-compliance answer configured on either option set, refusing
+/// two different answers for the one build.
+bool? _exportComplianceAnswer(
+  TestFlightOptions? testFlight,
+  AppStoreReleaseOptions? appStoreRelease,
+) {
+  final fromTestFlight = testFlight?.usesNonExemptEncryption;
+  final fromRelease = appStoreRelease?.usesNonExemptEncryption;
+  if (fromTestFlight != null &&
+      fromRelease != null &&
+      fromTestFlight != fromRelease) {
+    throw const ShipException(
+      '`TestFlightOptions.usesNonExemptEncryption` and '
+      '`AppStoreReleaseOptions.usesNonExemptEncryption` disagree; the build '
+      'has one answer',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return fromTestFlight ?? fromRelease;
 }
 
 /// `do:` verb wrapping [uploadToAppStore].

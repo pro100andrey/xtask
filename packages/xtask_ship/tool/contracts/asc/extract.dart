@@ -28,7 +28,9 @@ const _operations = <String>[
   // apple_store.dart
   'GET /v1/apps',
   'GET /v1/builds',
+  'GET /v1/builds/{id}',
   'PATCH /v1/builds/{id}',
+  'GET /v1/builds/{id}/buildBetaDetail',
   'GET /v1/builds/{id}/betaBuildLocalizations',
   'POST /v1/betaBuildLocalizations',
   'PATCH /v1/betaBuildLocalizations/{id}',
@@ -38,6 +40,8 @@ const _operations = <String>[
   'GET /v1/betaGroups',
   'GET /v1/apps/{id}/appStoreVersions',
   'POST /v1/appStoreVersions',
+  'GET /v1/appStoreVersions/{id}',
+  'GET /v1/appStoreVersions/{id}/relationships/build',
   'PATCH /v1/appStoreVersions/{id}',
   'PATCH /v1/appStoreVersions/{id}/relationships/build',
   'GET /v1/appStoreVersions/{id}/appStoreVersionPhasedRelease',

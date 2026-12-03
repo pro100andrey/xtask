@@ -58,6 +58,25 @@ ShipHttpResponse _okResponse(ShipHttpRequest req) {
   if (req.method == 'DELETE' || segments.contains('relationships')) {
     return ShipHttpResponse(statusCode: 204);
   }
+  if (req.method == 'GET' &&
+      segments.length == 2 &&
+      segments.first == 'appStoreVersions') {
+    return _jsonResponse({
+      'data': _appVersion(segments[1], '1.0.0', 'READY_FOR_REVIEW'),
+    });
+  }
+  if (req.method == 'GET' && segments.last == 'buildBetaDetail') {
+    return _jsonResponse({
+      'data': {
+        'type': 'buildBetaDetails',
+        'id': 'bbd-1',
+        'attributes': {
+          'internalBuildState': 'READY_FOR_BETA_TESTING',
+          'externalBuildState': 'READY_FOR_BETA_SUBMISSION',
+        },
+      },
+    });
+  }
   final type = segments.length.isEven
       ? segments[segments.length - 2]
       : segments.last;
@@ -66,11 +85,22 @@ ShipHttpResponse _okResponse(ShipHttpRequest req) {
   }, status: req.method == 'POST' ? 201 : 200);
 }
 
+Map<String, Object?> _appVersion(String id, String version, String state) => {
+  'type': 'appStoreVersions',
+  'id': id,
+  'attributes': {
+    'versionString': version,
+    'appVersionState': state,
+    'platform': 'IOS',
+  },
+};
+
 void _writeValidIpa(
   File file, {
   String bundleId = 'com.example.app',
   String shortVersion = '1.2.3',
   String bundleVersion = '42',
+  String extraPlist = '',
 }) {
   final plist =
       '''
@@ -83,6 +113,7 @@ void _writeValidIpa(
   <string>$shortVersion</string>
   <key>CFBundleVersion</key>
   <string>$bundleVersion</string>
+  $extraPlist
 </dict>
 </plist>
 ''';
@@ -436,7 +467,6 @@ void main() {
         appId: 'app-1',
         version: '1.2.3',
         options: const TestFlightOptions(
-          usesNonExemptEncryption: false,
           releaseNotes: InlineReleaseNotes({
             'en-US': 'Bug fixes',
             'de-DE': 'Fehlerbehebungen',
@@ -447,7 +477,6 @@ void main() {
       );
 
       expect(requests.map((r) => '${r.method} ${r.path}').toList(), [
-        'PATCH /v1/builds/build-42',
         'GET /v1/builds/build-42/betaBuildLocalizations',
         'POST /v1/betaBuildLocalizations', // de-DE (sorted first)
         'PATCH /v1/betaBuildLocalizations/loc-en', // en-US (existing)
@@ -457,7 +486,7 @@ void main() {
         'POST /v1/betaAppReviewSubmissions',
       ]);
 
-      final attachBody = requests[5].body! as Map<String, Object?>;
+      final attachBody = requests[4].body! as Map<String, Object?>;
       expect(attachBody['data'], [
         {'type': 'betaGroups', 'id': 'grp-internal'},
         {'type': 'betaGroups', 'id': 'grp-external'},
@@ -611,7 +640,22 @@ void main() {
 
         if (req.method == 'GET' &&
             req.uri.path == '/v1/apps/app-1/appStoreVersions') {
-          return _jsonResponse({'data': <Object?>[]});
+          // The app has an older version already: not a first release.
+          return _jsonResponse({
+            'data':
+                req.uri.queryParameters.containsKey('filter[appVersionState]')
+                ? <Object?>[]
+                : [
+                    _appVersion('ver-old', '1.0.0', 'READY_FOR_DISTRIBUTION'),
+                    _appVersion('ver-100', '2.0.0', 'PREPARE_FOR_SUBMISSION'),
+                  ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/appStoreVersions/ver-100') {
+          return _jsonResponse({
+            'data': _appVersion('ver-100', '2.0.0', 'READY_FOR_REVIEW'),
+          });
         }
         if (req.method == 'POST' && req.uri.path == '/v1/appStoreVersions') {
           return _jsonResponse({
@@ -676,7 +720,8 @@ void main() {
       expect(
         listReq.query['filter[appVersionState]'],
         'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
-        'METADATA_REJECTED,INVALID_BINARY',
+        'METADATA_REJECTED,INVALID_BINARY,READY_FOR_REVIEW,'
+        'WAITING_FOR_REVIEW,IN_REVIEW',
       );
 
       // Verify platform MAC_OS sent on creation
@@ -723,6 +768,12 @@ void main() {
           'PATCH /v1/reviewSubmissions/rev-55',
         ],
       );
+      // Submitted only after the version reported READY_FOR_REVIEW.
+      final order = requests.map((r) => '${r.method} ${r.path}').toList();
+      expect(
+        order.indexOf('GET /v1/appStoreVersions/ver-100'),
+        lessThan(order.indexOf('PATCH /v1/reviewSubmissions/rev-55')),
+      );
     });
 
     test('prepareAppStoreRelease PATCHes existing editable versionString, '
@@ -755,15 +806,18 @@ void main() {
             req.uri.path == '/v1/apps/app-1/appStoreVersions') {
           return _jsonResponse({
             'data': [
-              {
-                'type': 'appStoreVersions',
-                'id': 'ver-existing',
-                'attributes': {
-                  'versionString': '1.9.0',
-                  'appVersionState': 'PREPARE_FOR_SUBMISSION',
-                },
-              },
+              if (!req.uri.queryParameters.containsKey(
+                'filter[appVersionState]',
+              ))
+                _appVersion('ver-old', '1.0.0', 'READY_FOR_DISTRIBUTION'),
+              _appVersion('ver-existing', '1.9.0', 'PREPARE_FOR_SUBMISSION'),
             ],
+          });
+        }
+        if (req.method == 'GET' &&
+            req.uri.path == '/v1/appStoreVersions/ver-existing') {
+          return _jsonResponse({
+            'data': _appVersion('ver-existing', '2.0.0', 'READY_FOR_REVIEW'),
           });
         }
         if (req.method == 'GET' &&
@@ -1162,6 +1216,379 @@ void main() {
           'PATCH /v1/reviewSubmissions/rev-1',
         ]),
       );
+    });
+
+    group('export compliance', () {
+      ShipHttpResponse buildResponse(bool? answer) => _jsonResponse({
+        'data': {
+          'type': 'builds',
+          'id': 'build-7',
+          'attributes': {
+            'version': '7',
+            'processingState': 'VALID',
+            'usesNonExemptEncryption': ?answer,
+          },
+        },
+      });
+
+      ShipHttpResponse detail(String external) => _jsonResponse({
+        'data': {
+          'type': 'buildBetaDetails',
+          'id': 'bbd-1',
+          'attributes': {
+            'internalBuildState': 'READY_FOR_BETA_TESTING',
+            'externalBuildState': external,
+          },
+        },
+      });
+
+      test('answers an unanswered build, then waits until it no longer '
+          'misses compliance', () async {
+        final requests = <String>[];
+        Object? patched;
+        var detailReads = 0;
+        final client = makeReleaseClient((req) async {
+          requests.add('${req.method} ${req.uri.path}');
+          if (req.method == 'GET' && req.uri.path == '/v1/builds/build-7') {
+            return buildResponse(null);
+          }
+          if (req.method == 'PATCH') {
+            patched = jsonDecode(utf8.decode(req.bodyBytes!));
+          }
+          if (req.uri.path == '/v1/builds/build-7/buildBetaDetail') {
+            return detail(
+              ++detailReads < 3
+                  ? 'MISSING_EXPORT_COMPLIANCE'
+                  : 'READY_FOR_BETA_SUBMISSION',
+            );
+          }
+          return _okResponse(req);
+        });
+
+        await client.ensureExportCompliance(
+          makeContext(),
+          buildId: 'build-7',
+          answer: false,
+          required: true,
+          waits: const [Duration.zero, Duration.zero, Duration.zero],
+        );
+
+        expect(requests, [
+          'GET /v1/builds/build-7',
+          'PATCH /v1/builds/build-7',
+          'GET /v1/builds/build-7/buildBetaDetail',
+          'GET /v1/builds/build-7/buildBetaDetail',
+          'GET /v1/builds/build-7/buildBetaDetail',
+        ]);
+        expect(
+          ((patched! as Map<String, Object?>)['data']!
+              as Map<String, Object?>)['attributes'],
+          {'usesNonExemptEncryption': false},
+        );
+      });
+
+      test('times out when the build keeps missing compliance', () async {
+        final client = makeReleaseClient((req) async {
+          if (req.uri.path == '/v1/builds/build-7') {
+            return buildResponse(null);
+          }
+          if (req.uri.path == '/v1/builds/build-7/buildBetaDetail') {
+            return detail('MISSING_EXPORT_COMPLIANCE');
+          }
+          return _okResponse(req);
+        });
+        await expectLater(
+          client.ensureExportCompliance(
+            makeContext(),
+            buildId: 'build-7',
+            answer: true,
+            required: true,
+            waits: const [Duration.zero, Duration.zero],
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              contains('export compliance'),
+            ),
+          ),
+        );
+      });
+
+      test('keeps the answer the build already has and logs the '
+          'difference', () async {
+        final requests = <String>[];
+        final logs = <String>[];
+        final client = makeReleaseClient((req) async {
+          requests.add('${req.method} ${req.uri.path}');
+          return buildResponse(true);
+        });
+        await client.ensureExportCompliance(
+          makeContext(logs: logs),
+          buildId: 'build-7',
+          answer: false,
+          required: true,
+        );
+        expect(requests, ['GET /v1/builds/build-7']);
+        expect(logs.join('\n'), contains('usesNonExemptEncryption=true'));
+        expect(logs.join('\n'), contains('keeping it'));
+      });
+
+      test('fails naming the Info.plist key when a required answer is '
+          'missing, and never invents one', () async {
+        final requests = <String>[];
+        final client = makeReleaseClient((req) async {
+          requests.add('${req.method} ${req.uri.path}');
+          return buildResponse(null);
+        });
+        await expectLater(
+          client.ensureExportCompliance(
+            makeContext(),
+            buildId: 'build-7',
+            answer: null,
+            required: true,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              contains('ITSAppUsesNonExemptEncryption'),
+            ),
+          ),
+        );
+        expect(requests, ['GET /v1/builds/build-7'], reason: 'no PATCH');
+
+        // Not required and no answer: nothing is read or written.
+        requests.clear();
+        await client.ensureExportCompliance(
+          makeContext(),
+          buildId: 'build-7',
+          answer: null,
+          required: false,
+        );
+        expect(requests, isEmpty);
+      });
+    });
+
+    group('rerun and submission', () {
+      /// A fake where the app has [versions] and the version list answers
+      /// them; `GET /appStoreVersions/{id}` answers [versionStates] in turn.
+      ({
+        ShipHttpTransport transport,
+        List<String> requests,
+        List<String> versionReads,
+      })
+      fake({
+        required List<Map<String, Object?>> versions,
+        List<String> versionStates = const ['READY_FOR_REVIEW'],
+        String? linkedBuild,
+        int totalVersions = 2,
+      }) {
+        final requests = <String>[];
+        final versionReads = <String>[];
+        var read = 0;
+        return (
+          requests: requests,
+          versionReads: versionReads,
+          transport: (req) async {
+            requests.add('${req.method} ${req.uri.path}');
+            final path = req.uri.path;
+            if (req.method == 'GET' &&
+                path == '/v1/apps/app-1/appStoreVersions') {
+              return _jsonResponse({
+                'data':
+                    req.uri.queryParameters.containsKey(
+                      'filter[appVersionState]',
+                    )
+                    ? versions
+                    : [
+                        for (var i = 0; i < totalVersions; i++)
+                          _appVersion(
+                            'v$i',
+                            '0.$i.0',
+                            'READY_FOR_DISTRIBUTION',
+                          ),
+                      ],
+              });
+            }
+            if (req.method == 'GET' && path == '/v1/appStoreVersions/ver-1') {
+              final state =
+                  versionStates[read < versionStates.length
+                      ? read
+                      : versionStates.length - 1];
+              read++;
+              versionReads.add(state);
+              return _jsonResponse({
+                'data': _appVersion('ver-1', '2.0.0', state),
+              });
+            }
+            if (req.method == 'GET' &&
+                path == '/v1/appStoreVersions/ver-1/relationships/build') {
+              return _jsonResponse({
+                'data': linkedBuild == null
+                    ? null
+                    : {'type': 'builds', 'id': linkedBuild},
+              });
+            }
+            if (req.method == 'GET' &&
+                path == '/v1/apps/app-1/reviewSubmissions') {
+              return _jsonResponse({'data': <Object?>[]});
+            }
+            if (req.method == 'POST' && path == '/v1/reviewSubmissions') {
+              return _jsonResponse({
+                'data': {'type': 'reviewSubmissions', 'id': 'rev-1'},
+              }, status: 201);
+            }
+            return _okResponse(req);
+          },
+        );
+      }
+
+      Future<AppStoreReleaseResult> prepare(
+        AppStoreConnectReleaseClient client, {
+        VerbContext? context,
+        AppStoreReleaseOptions options = const AppStoreReleaseOptions(
+          submitForReview: true,
+          readyForReviewWaits: [Duration.zero, Duration.zero, Duration.zero],
+        ),
+        Future<void> Function(Duration)? sleep,
+      }) => client.prepareAppStoreRelease(
+        context ?? makeContext(),
+        appId: 'app-1',
+        buildId: 'build-1',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: options,
+        sleep: sleep,
+      );
+
+      test('reuses a READY_FOR_REVIEW draft instead of creating a second '
+          'version with the same string', () async {
+        final f = fake(
+          versions: [_appVersion('ver-1', '2.0.0', 'READY_FOR_REVIEW')],
+        );
+        final result = await prepare(makeReleaseClient(f.transport));
+        expect(result.appStoreVersionId, 'ver-1');
+        expect(result.createdVersion, isFalse);
+        expect(result.alreadySubmitted, isFalse);
+        expect(f.requests, isNot(contains('POST /v1/appStoreVersions')));
+        expect(f.requests, contains('PATCH /v1/reviewSubmissions/rev-1'));
+      });
+
+      test('reports a version already waiting for review with this build '
+          'and changes nothing', () async {
+        for (final state in ['WAITING_FOR_REVIEW', 'IN_REVIEW']) {
+          final logs = <String>[];
+          final f = fake(
+            versions: [_appVersion('ver-1', '2.0.0', state)],
+            linkedBuild: 'build-1',
+          );
+          final result = await prepare(
+            makeReleaseClient(f.transport),
+            context: makeContext(logs: logs),
+          );
+          expect(result.alreadySubmitted, isTrue, reason: state);
+          expect(result.appStoreVersionId, 'ver-1');
+          expect(
+            f.requests.where((r) => !r.startsWith('GET ')),
+            isEmpty,
+            reason: '$state: no write',
+          );
+          expect(logs.join('\n'), contains('already $state'));
+        }
+      });
+
+      test('refuses a version in review with a different build', () async {
+        final f = fake(
+          versions: [_appVersion('ver-1', '2.0.0', 'IN_REVIEW')],
+          linkedBuild: 'build-OTHER',
+        );
+        await expectLater(
+          prepare(makeReleaseClient(f.transport)),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('IN_REVIEW'), contains('build-OTHER')),
+            ),
+          ),
+        );
+        expect(f.requests.where((r) => !r.startsWith('GET ')), isEmpty);
+      });
+
+      test('waits for READY_FOR_REVIEW before submitting', () async {
+        final f = fake(
+          versions: [_appVersion('ver-1', '2.0.0', 'PREPARE_FOR_SUBMISSION')],
+          versionStates: const [
+            'PREPARE_FOR_SUBMISSION',
+            'PREPARE_FOR_SUBMISSION',
+            'READY_FOR_REVIEW',
+          ],
+        );
+        final sleeps = <Duration>[];
+        await prepare(
+          makeReleaseClient(f.transport),
+          options: const AppStoreReleaseOptions(
+            submitForReview: true,
+            readyForReviewWaits: [
+              Duration.zero,
+              Duration(seconds: 15),
+              Duration(seconds: 15),
+            ],
+          ),
+          sleep: (d) async => sleeps.add(d),
+        );
+        expect(f.versionReads, [
+          'PREPARE_FOR_SUBMISSION',
+          'PREPARE_FOR_SUBMISSION',
+          'READY_FOR_REVIEW',
+        ]);
+        expect(sleeps.where((d) => d > Duration.zero), [
+          const Duration(seconds: 15),
+          const Duration(seconds: 15),
+        ]);
+        expect(
+          f.requests.lastIndexOf('GET /v1/appStoreVersions/ver-1'),
+          lessThan(f.requests.indexOf('PATCH /v1/reviewSubmissions/rev-1')),
+        );
+      });
+
+      test('logs the timeout and submits anyway when the version never '
+          'reaches READY_FOR_REVIEW', () async {
+        final f = fake(
+          versions: [_appVersion('ver-1', '2.0.0', 'PREPARE_FOR_SUBMISSION')],
+          versionStates: const ['PREPARE_FOR_SUBMISSION'],
+        );
+        final logs = <String>[];
+        final result = await prepare(
+          makeReleaseClient(f.transport),
+          context: makeContext(logs: logs),
+        );
+        expect(result.reviewSubmissionId, 'rev-1');
+        expect(f.requests, contains('PATCH /v1/reviewSubmissions/rev-1'));
+        expect(logs.join('\n'), contains('submitting anyway'));
+      });
+
+      test('skips "What\'s New" for the first version of an app and says '
+          'so', () async {
+        final f = fake(
+          versions: [_appVersion('ver-1', '2.0.0', 'PREPARE_FOR_SUBMISSION')],
+          totalVersions: 1,
+        );
+        final logs = <String>[];
+        await prepare(
+          makeReleaseClient(f.transport),
+          context: makeContext(logs: logs),
+          options: const AppStoreReleaseOptions(
+            releaseNotes: InlineReleaseNotes({'en-US': 'Hello'}),
+          ),
+        );
+        expect(
+          f.requests.where((r) => r.contains('appStoreVersionLocalizations')),
+          isEmpty,
+        );
+        expect(logs.join('\n'), contains('first version'));
+      });
     });
   });
 
@@ -1579,5 +2006,198 @@ void main() {
         expect(validateArgv, isNot(contains('--validate-package')));
       },
     );
+
+    group('export compliance before and after the upload', () {
+      const iosApp = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        appleId: '123456789',
+        ascApiKey: apiKeySpec,
+      );
+      const version = AppVersion(versionName: '1.2.3', buildNumber: 42);
+
+      File ipaWith(String extraPlist) {
+        final file = File(p.join(tempRoot.path, 'enc.ipa'));
+        _writeValidIpa(file, extraPlist: extraPlist);
+        return file;
+      }
+
+      ShipHttpTransport ascFake({
+        required List<String> calls,
+        bool? buildAnswer,
+        List<String>? patchBodies,
+      }) {
+        var detailReads = 0;
+        var patched = false;
+        return checkedAsc((req) async {
+          calls.add('${req.method} ${req.uri.path}');
+          final path = req.uri.path;
+          Map<String, Object?> build() => {
+            'type': 'builds',
+            'id': 'build-42',
+            'attributes': {
+              'version': '42',
+              'processingState': 'VALID',
+              'usesNonExemptEncryption':
+                  ?(buildAnswer ?? (patched ? false : null)),
+            },
+          };
+          if (req.method == 'GET' && path == '/v1/builds') {
+            return _jsonResponse({
+              'data': [build()],
+            });
+          }
+          if (req.method == 'GET' && path == '/v1/builds/build-42') {
+            return _jsonResponse({'data': build()});
+          }
+          if (req.method == 'PATCH' && path == '/v1/builds/build-42') {
+            patched = true;
+            patchBodies?.add(utf8.decode(req.bodyBytes!));
+            return _okResponse(req);
+          }
+          if (path == '/v1/builds/build-42/buildBetaDetail') {
+            return _jsonResponse({
+              'data': {
+                'type': 'buildBetaDetails',
+                'id': 'bbd-1',
+                'attributes': {
+                  'externalBuildState': ++detailReads < 2
+                      ? 'MISSING_EXPORT_COMPLIANCE'
+                      : 'READY_FOR_BETA_SUBMISSION',
+                },
+              },
+            });
+          }
+          if (path == '/v1/builds/build-42/betaAppReviewSubmission') {
+            return _notFound();
+          }
+          return _okResponse(req);
+        });
+      }
+
+      test(
+        'refuses an .ipa without ITSAppUsesNonExemptEncryption and without '
+        'an option BEFORE uploading, for review and external testers',
+        () async {
+          final ipa = ipaWith('');
+          for (final submit in [true, false]) {
+            final commands = <_RecordedCmd>[];
+            final logs = <String>[];
+            var http = 0;
+            final code = await uploadToAppStore(
+              makeContext(commands: commands, logs: logs),
+              iosApp,
+              artifactPath: ipa.path,
+              version: version,
+              testFlight: submit
+                  ? null
+                  : const TestFlightOptions(distributeExternal: true),
+              appStoreRelease: submit
+                  ? const AppStoreReleaseOptions(submitForReview: true)
+                  : null,
+              transport: (_) async {
+                http++;
+                return _jsonResponse({'data': <Object?>[]});
+              },
+              jwtSigner: _FakeJwtSigner(),
+              host: ShipHost.fake(isMacOS: true),
+            );
+            expect(code, ExitCode.invalidFile, reason: 'submit=$submit');
+            expect(commands, isEmpty, reason: 'no altool');
+            expect(http, 0);
+            expect(logs.join('\n'), contains('ITSAppUsesNonExemptEncryption'));
+            expect(logs.join('\n'), contains('usesNonExemptEncryption'));
+          }
+        },
+      );
+
+      test('uploads when the option answers, and sets the answer on an '
+          'unanswered build, waiting for compliance to clear', () async {
+        final ipa = ipaWith('');
+        final commands = <_RecordedCmd>[];
+        final calls = <String>[];
+        final patches = <String>[];
+        final code = await uploadToAppStore(
+          makeContext(commands: commands),
+          iosApp,
+          artifactPath: ipa.path,
+          version: version,
+          testFlight: const TestFlightOptions(
+            distributeExternal: true,
+            usesNonExemptEncryption: false,
+            waits: [Duration.zero, Duration.zero],
+          ),
+          transport: ascFake(calls: calls, patchBodies: patches),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.success);
+        expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
+        expect(patches, hasLength(1));
+        expect(patches.single, contains('"usesNonExemptEncryption":false'));
+        expect(
+          calls.where((c) => c.endsWith('buildBetaDetail')),
+          hasLength(2),
+        );
+      });
+
+      test('uploads without an option when Info.plist answers, and leaves '
+          'the build alone', () async {
+        final ipa = ipaWith(
+          '<key>ITSAppUsesNonExemptEncryption</key><false/>',
+        );
+        final calls = <String>[];
+        final code = await uploadToAppStore(
+          makeContext(),
+          iosApp,
+          artifactPath: ipa.path,
+          version: version,
+          testFlight: const TestFlightOptions(
+            distributeExternal: true,
+            waits: [Duration.zero],
+          ),
+          transport: ascFake(calls: calls, buildAnswer: false),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.success);
+        expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
+      });
+
+      test('for a .pkg the answer is only checked after the upload: exit 4 '
+          'naming the key', () async {
+        final pkg = File(p.join(tempRoot.path, 'app.pkg'))
+          ..writeAsBytesSync([1, 2, 3]);
+        const macApp = AppleApp(
+          bundleId: 'com.example.app',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.macos,
+          appleId: '123456789',
+          ascApiKey: apiKeySpec,
+        );
+        final commands = <_RecordedCmd>[];
+        final logs = <String>[];
+        final code = await uploadToAppStore(
+          makeContext(commands: commands, logs: logs),
+          macApp,
+          artifactPath: pkg.path,
+          version: version,
+          appStoreRelease: const AppStoreReleaseOptions(
+            submitForReview: true,
+            waits: [Duration.zero],
+          ),
+          transport: ascFake(calls: <String>[]),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
+        expect(logs.join('\n'), contains('ITSAppUsesNonExemptEncryption'));
+      });
+    });
   });
 }

@@ -120,16 +120,46 @@ before it counts as a failure.
 `appStoreUpload` uploads an `.ipa` or `.pkg` with `altool`, then waits for App
 Store Connect to finish processing the build, and does what was asked with it:
 
-- **`testFlight:`** sets the export compliance answer
-  (`usesNonExemptEncryption`), the "What to Test" notes, adds the build to the
-  `betaGroups` (by name or ID; one that does not exist refuses), and with `distributeExternal: true` submits it for Beta
-  App Review.
+- **`testFlight:`** sets the "What to Test" notes, adds the build to the
+  `betaGroups` (by name or ID; one that does not exist refuses), and with
+  `distributeExternal: true` submits it for Beta App Review.
 - **`appStoreRelease:`** prepares the release: the App Store version with this
   version string (an existing one, or a draft still in "Prepare for
   Submission", or a new one), the build attached, the "What's New" notes, a
   phased release if asked, and with `submitForReview: true` the submission
-  for review. A version that was rejected or is in review is not renamed; a
-  review submission already running for another version refuses with `1`.
+  for review. A version that was rejected is not renamed; a review submission
+  already running for another version refuses with `1`.
+  - Run it again after a run that got as far as the submission and it picks
+    up where that stopped: a version already "Ready for Review" is reused, not
+    created a second time, and one already waiting for review or in review
+    with this build is reported as submitted and left alone. With a different
+    build it refuses and tells you which.
+  - After the version is attached to the submission it waits (up to about two
+    and a half minutes, `readyForReviewWaits`) for App Store Connect to call
+    it "Ready for Review", then submits. If that does not happen in time it
+    logs so and submits anyway.
+  - A 409 from App Store Connect shows its associated errors in the message,
+    for example an unfulfilled compliance requirement.
+  - The very first version of an app takes no "What's New": Apple rejects it.
+    It is skipped, and the log says so.
+
+### Export compliance
+
+Review and external testing need an answer to the encryption question. Give it
+once, in `Info.plist`, as `ITSAppUsesNonExemptEncryption`; that is what Apple
+reads, and it costs no extra step. Or set `usesNonExemptEncryption` in
+`testFlight:` or `appStoreRelease:` (the same value in both, or it refuses
+with `2`). xtask never answers "no encryption" for you.
+
+- With `submitForReview: true` or `distributeExternal: true`, an `.ipa`
+  whose `Info.plist` has no `ITSAppUsesNonExemptEncryption` and no option
+  refuses with `2`, before anything is uploaded. A `.pkg` is not opened
+  before the upload, so the same gap shows up after processing, as `4`.
+- After processing, an answer on the build stands. An option is sent only to a
+  build that has none, and then xtask waits until App Store Connect no longer
+  reports the build as missing compliance. When the option disagrees with the
+  build, the log says the build's answer was kept.
+
 - **`validateOnly: true`** asks `altool` to validate the artifact and uploads
   nothing.
 

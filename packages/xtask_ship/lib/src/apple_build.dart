@@ -40,6 +40,7 @@ final class AppleArtifactVerification {
     this.bundleId,
     this.shortVersion,
     this.bundleVersion,
+    this.usesNonExemptEncryption,
     this.hasEmbeddedProvisioningProfile = false,
     this.codesignVerified = false,
   });
@@ -61,6 +62,10 @@ final class AppleArtifactVerification {
   /// `CFBundleVersion` parsed from `Info.plist` (XML or binary `bplist00`), if
   /// available.
   final String? bundleVersion;
+
+  /// `ITSAppUsesNonExemptEncryption` from `Info.plist` when it is a boolean,
+  /// read for `.ipa` artifacts only; `null` when absent (or not an `.ipa`).
+  final bool? usesNonExemptEncryption;
 
   /// Whether `Payload/*.app/embedded.mobileprovision` was present (`.ipa`).
   final bool hasEmbeddedProvisioningProfile;
@@ -1429,6 +1434,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
   String? bundleId;
   String? shortVersion;
   String? bundleVersion;
+  bool? usesNonExemptEncryption;
   var hasEmbeddedProfile = false;
 
   if (lower.endsWith('.ipa')) {
@@ -1503,6 +1509,8 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
     bundleId = _plistStringValue(parsedPlist, 'CFBundleIdentifier');
     shortVersion = _plistStringValue(parsedPlist, 'CFBundleShortVersionString');
     bundleVersion = _plistStringValue(parsedPlist, 'CFBundleVersion');
+    final encryption = parsedPlist['ITSAppUsesNonExemptEncryption'];
+    usesNonExemptEncryption = encryption is bool ? encryption : null;
     _assertExpectedPlistValues(
       artifactPath: artifactPath,
       bundleId: bundleId,
@@ -1728,6 +1736,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
     bundleId: bundleId,
     shortVersion: shortVersion,
     bundleVersion: bundleVersion,
+    usesNonExemptEncryption: usesNonExemptEncryption,
     hasEmbeddedProvisioningProfile: hasEmbeddedProfile,
     codesignVerified: codesignVerified,
   );

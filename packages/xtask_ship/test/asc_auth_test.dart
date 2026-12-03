@@ -607,6 +607,77 @@ void main() {
       );
     });
 
+    test('shows errors[].meta.associatedErrors in the message', () async {
+      final client = AscApiClient(
+        key: const ResolvedAscApiKey(
+          keyId: 'KEY1',
+          issuerId: 'ISS1',
+          privateKeyPem: 'unused',
+        ),
+        signer: _FakeJwtSigner(),
+        transport: checkedAsc(
+          (req) async => ShipHttpResponse(
+            statusCode: 409,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'errors': [
+                    {
+                      'status': '409',
+                      'code': 'ENTITY_ERROR',
+                      'title': 'There is a problem with the request entity',
+                      'detail': 'Unable to add the version to the submission',
+                      'meta': {
+                        'associatedErrors': {
+                          '/v1/appStoreVersions/ver-1': [
+                            {
+                              'code': 'ENTITY_ERROR.ATTRIBUTE.REQUIRED',
+                              'detail':
+                                  'You must provide a value for the export '
+                                  'compliance (unfulfilled compliance '
+                                  'requirement).',
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await expectLater(
+        client.postJson(makeContext(), '/reviewSubmissionItems', const {
+          'data': {
+            'type': 'reviewSubmissionItems',
+            'relationships': {
+              'reviewSubmission': {
+                'data': {'type': 'reviewSubmissions', 'id': 'rev-1'},
+              },
+              'appStoreVersion': {
+                'data': {'type': 'appStoreVersions', 'id': 'ver-1'},
+              },
+            },
+          },
+        }),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('Unable to add the version to the submission'),
+              contains('/v1/appStoreVersions/ver-1'),
+              contains('[ENTITY_ERROR.ATTRIBUTE.REQUIRED]'),
+              contains('unfulfilled compliance requirement'),
+            ),
+          ),
+        ),
+      );
+    });
+
     test('refuses foreign hosts and protocol-relative URLs', () async {
       var called = false;
       final client = AscApiClient(

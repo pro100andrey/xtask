@@ -205,6 +205,24 @@ final class AppleApp {
       'platform: ${platform.name}, exportMethod: ${exportMethod.plistValue})';
 }
 
+/// Default schedule for waiting until an App Store version reports
+/// `READY_FOR_REVIEW` after its build is attached to a review submission: one
+/// immediate check, then ten checks 15 seconds apart (fastlane `deliver` polls
+/// the same 10 x 15 s).
+const defaultReadyForReviewWaits = <Duration>[
+  Duration.zero,
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+  Duration(seconds: 15),
+];
+
 /// Options for post-upload TestFlight configuration via App Store Connect API.
 final class TestFlightOptions {
   /// Creates [TestFlightOptions].
@@ -224,10 +242,13 @@ final class TestFlightOptions {
   /// characters per locale).
   final ReleaseNotesSource? releaseNotes;
 
-  /// Optional export-compliance flag (`PATCH /v1/builds/{id}`).
+  /// Optional export-compliance answer (`PATCH /v1/builds/{id}`).
   ///
-  /// When `null`, the flag is left untouched (for example when declared in
-  /// `Info.plist` via `ITSAppUsesNonExemptEncryption`).
+  /// Sent only when the processed build has no answer of its own; an answer
+  /// declared in `Info.plist` (`ITSAppUsesNonExemptEncryption`) stands. When
+  /// [distributeExternal] is `true` and neither this nor the `.ipa`'s
+  /// `Info.plist` gives an answer, the upload is refused before it starts
+  /// (exit 2). xtask never answers on the user's behalf.
   final bool? usesNonExemptEncryption;
 
   /// Whether to submit the build to Beta App Review for external testing.
@@ -248,8 +269,10 @@ final class AppStoreReleaseOptions {
     this.releaseNotes,
     this.submitForReview = false,
     this.phasedRelease = false,
+    this.usesNonExemptEncryption,
     this.waitForProcessing = true,
     this.waits = defaultAppleBuildProcessingWaits,
+    this.readyForReviewWaits = defaultReadyForReviewWaits,
   });
 
   /// Optional localized "What's New" release notes (validated to <= 4000
@@ -265,11 +288,26 @@ final class AppStoreReleaseOptions {
   /// Whether to enable 7-day phased release on the App Store version.
   final bool phasedRelease;
 
+  /// Export-compliance answer (`PATCH /v1/builds/{id}`), same rules as
+  /// [TestFlightOptions.usesNonExemptEncryption]: sent only when the processed
+  /// build has no answer; required (here or in the `.ipa`'s `Info.plist` as
+  /// `ITSAppUsesNonExemptEncryption`) when [submitForReview] is `true`.
+  ///
+  /// For a `.pkg` the `Info.plist` is not read before the upload; a missing
+  /// answer is found only after processing (exit 4).
+  final bool? usesNonExemptEncryption;
+
   /// Whether to poll App Store Connect until the build reaches `VALID`.
   final bool waitForProcessing;
 
   /// Bounded polling wait schedule when [waitForProcessing] is `true`.
   final List<Duration> waits;
+
+  /// Bounded wait schedule for the App Store version to reach
+  /// `READY_FOR_REVIEW` after it is attached to the review submission. On
+  /// timeout the submission is attempted anyway (as fastlane does) and the
+  /// timeout is logged.
+  final List<Duration> readyForReviewWaits;
 }
 
 /// Options for macOS notarization via `xcrun notarytool`, stapling via

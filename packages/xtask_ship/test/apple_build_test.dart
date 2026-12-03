@@ -1734,6 +1734,40 @@ void main() {
       },
     );
 
+    test('reports ITSAppUsesNonExemptEncryption from the .ipa Info.plist, '
+        'null when absent', () async {
+      Future<bool?> read(String extra) async {
+        final ipa = File(p.join(tempRoot.path, 'enc-${extra.length}.ipa'));
+        _writeFakeIpa(
+          ipa,
+          infoPlistBytes: Uint8List.fromList(
+            utf8.encode(
+              _infoPlistXml(
+                shortVersion: '1.0.0',
+                bundleVersion: '1',
+              ).replaceFirst('</dict>', '$extra</dict>'),
+            ),
+          ),
+        );
+        final result = await verifyAppleArtifact(
+          makeContext(),
+          ipa.path,
+          host: ShipHost.fake(isLinux: true),
+        );
+        return result.usesNonExemptEncryption;
+      }
+
+      expect(await read(''), isNull);
+      expect(
+        await read('<key>ITSAppUsesNonExemptEncryption</key><false/>'),
+        isFalse,
+      );
+      expect(
+        await read('<key>ITSAppUsesNonExemptEncryption</key><true/>'),
+        isTrue,
+      );
+    });
+
     test('parses binary bplist00 Info.plist in .ipa and strictly enforces '
         'expected bundleId/version', () async {
       final ipa = File(p.join(tempRoot.path, 'binary.ipa'));

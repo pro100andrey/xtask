@@ -36,6 +36,99 @@
     "429": "ErrorResponse"
    }
   },
+  "GET /v1/appStoreVersions/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionPhasedReleases]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[gameCenterAppVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[routingAppCoverages]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreReviewDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appClipDefaultExperiences]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersionExperiments]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[alternativeDistributionPackages]": {
+     "type": "string",
+     "array": true
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "app",
+      "appStoreVersionLocalizations",
+      "build",
+      "appStoreVersionPhasedRelease",
+      "gameCenterAppVersion",
+      "routingAppCoverage",
+      "appStoreReviewDetail",
+      "appStoreVersionSubmission",
+      "appClipDefaultExperience",
+      "appStoreVersionExperiments",
+      "appStoreVersionExperimentsV2",
+      "alternativeDistributionPackage"
+     ]
+    },
+    "limit[appStoreVersionExperiments]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersionExperimentsV2]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[appStoreVersionLocalizations]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "AppStoreVersionResponse",
+    "429": "ErrorResponse"
+   }
+  },
   "GET /v1/appStoreVersions/{id}/appStoreVersionLocalizations": {
    "pathParams": [
     "id"
@@ -126,6 +219,20 @@
     "403": "ErrorResponse",
     "404": "ErrorResponse",
     "200": "AppStoreVersionPhasedReleaseWithoutIncludesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/appStoreVersions/{id}/relationships/build": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {},
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "AppStoreVersionBuildLinkageResponse",
     "429": "ErrorResponse"
    }
   },
@@ -1006,6 +1113,111 @@
     "429": "ErrorResponse"
    }
   },
+  "GET /v1/builds/{id}": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[preReleaseVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaTesters]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaGroups]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaBuildLocalizations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appEncryptionDeclarations]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[betaAppReviewSubmissions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[apps]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildBetaDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[appStoreVersions]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildIcons]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildBundles]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[buildUploads]": {
+     "type": "string",
+     "array": true
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "preReleaseVersion",
+      "individualTesters",
+      "betaGroups",
+      "betaBuildLocalizations",
+      "appEncryptionDeclaration",
+      "betaAppReviewSubmission",
+      "app",
+      "buildBetaDetail",
+      "appStoreVersion",
+      "icons",
+      "buildBundles",
+      "buildUpload"
+     ]
+    },
+    "limit[betaBuildLocalizations]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[betaGroups]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[buildBundles]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[icons]": {
+     "type": "integer",
+     "maximum": 50
+    },
+    "limit[individualTesters]": {
+     "type": "integer",
+     "maximum": 50
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "BuildResponse",
+    "429": "ErrorResponse"
+   }
+  },
   "GET /v1/builds/{id}/betaAppReviewSubmission": {
    "pathParams": [
     "id"
@@ -1045,6 +1257,36 @@
     "403": "ErrorResponse",
     "404": "ErrorResponse",
     "200": "BetaBuildLocalizationsWithoutIncludesResponse",
+    "429": "ErrorResponse"
+   }
+  },
+  "GET /v1/builds/{id}/buildBetaDetail": {
+   "pathParams": [
+    "id"
+   ],
+   "query": {
+    "fields[buildBetaDetails]": {
+     "type": "string",
+     "array": true
+    },
+    "fields[builds]": {
+     "type": "string",
+     "array": true
+    },
+    "include": {
+     "type": "string",
+     "array": true,
+     "enum": [
+      "build"
+     ]
+    }
+   },
+   "responses": {
+    "400": "ErrorResponse",
+    "401": "ErrorResponse",
+    "403": "ErrorResponse",
+    "404": "ErrorResponse",
+    "200": "BuildBetaDetailResponse",
     "429": "ErrorResponse"
    }
   },
@@ -3218,6 +3460,36 @@
     "data"
    ]
   },
+  "AppStoreVersionBuildLinkageResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "builds"
+       ]
+      },
+      "id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
   "AppStoreVersionCreateRequest": {
    "type": "object",
    "properties": {
@@ -5327,6 +5599,100 @@
     "APP_STORE_ELIGIBLE"
    ]
   },
+  "BuildBetaDetail": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "buildBetaDetails"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object",
+     "properties": {
+      "autoNotifyEnabled": {
+       "type": "boolean"
+      },
+      "internalBuildState": {
+       "$ref": "InternalBetaState"
+      },
+      "externalBuildState": {
+       "$ref": "ExternalBetaState"
+      }
+     }
+    },
+    "relationships": {
+     "type": "object",
+     "properties": {
+      "build": {
+       "type": "object",
+       "properties": {
+        "links": {
+         "$ref": "RelationshipLinks"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "builds"
+           ]
+          },
+          "id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "type"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "links": {
+     "$ref": "ResourceLinks"
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ]
+  },
+  "BuildBetaDetailResponse": {
+   "type": "object",
+   "properties": {
+    "data": {
+     "$ref": "BuildBetaDetail"
+    },
+    "included": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "Build"
+       }
+      ]
+     },
+     "x-resources": [
+      "Build"
+     ]
+    },
+    "links": {
+     "$ref": "DocumentLinks"
+    }
+   },
+   "required": [
+    "data",
+    "links"
+   ]
+  },
   "BuildBetaGroupsLinkagesRequest": {
    "type": "object",
    "properties": {
@@ -6198,6 +6564,24 @@
     "pointer"
    ]
   },
+  "ExternalBetaState": {
+   "type": "string",
+   "enum": [
+    "PROCESSING",
+    "PROCESSING_EXCEPTION",
+    "MISSING_EXPORT_COMPLIANCE",
+    "READY_FOR_BETA_TESTING",
+    "IN_BETA_TESTING",
+    "EXPIRED",
+    "READY_FOR_BETA_SUBMISSION",
+    "IN_EXPORT_COMPLIANCE_REVIEW",
+    "WAITING_FOR_BETA_REVIEW",
+    "IN_BETA_REVIEW",
+    "BETA_REJECTED",
+    "BETA_APPROVED",
+    "NOT_APPLICABLE"
+   ]
+  },
   "ImageAsset": {
    "type": "object",
    "properties": {
@@ -6211,6 +6595,18 @@
      "type": "integer"
     }
    }
+  },
+  "InternalBetaState": {
+   "type": "string",
+   "enum": [
+    "PROCESSING",
+    "PROCESSING_EXCEPTION",
+    "MISSING_EXPORT_COMPLIANCE",
+    "READY_FOR_BETA_TESTING",
+    "IN_BETA_TESTING",
+    "EXPIRED",
+    "IN_EXPORT_COMPLIANCE_REVIEW"
+   ]
   },
   "PagedDocumentLinks": {
    "type": "object",
