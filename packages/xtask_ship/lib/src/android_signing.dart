@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'android_config.dart';
 import 'platform.dart';
 import 'secret.dart';
@@ -20,6 +21,14 @@ import 'secret.dart';
 /// Environment variable name used to pass the keystore password to
 /// `keytool -storepass:env`.
 const keytoolStorePasswordEnvVar = 'XTASK_KEYTOOL_STOREPASS';
+
+/// Environment variable set alongside `ORG_GRADLE_PROJECT_keyPropertiesPath`
+/// when a scratch `key.properties` file is generated for signing/building.
+const androidKeyPropertiesPathEnvVar = 'ANDROID_KEY_PROPERTIES_PATH';
+
+/// Gradle project-property environment variable automatically read by Gradle
+/// as `-PkeyPropertiesPath=<path>`.
+const gradleKeyPropertiesProjectEnvVar = 'ORG_GRADLE_PROJECT_keyPropertiesPath';
 
 /// Active Android release signing session created by [withAndroidSigning].
 ///
@@ -39,7 +48,10 @@ final class AndroidSigningSession {
   final File keystoreFile;
 
   /// Per-call environment variables (`storePathEnv`, `storePasswordEnv`,
-  /// `keyAliasEnv`, `keyPasswordEnv`) safe to pass to `flutter` or `gradlew`.
+  /// `keyAliasEnv`, `keyPasswordEnv`, plus [androidKeyPropertiesPathEnvVar] and
+  /// [gradleKeyPropertiesProjectEnvVar] when
+  /// [AndroidKeystoreConfig.writeScratchKeyProperties] is `true`) safe to pass
+  /// to `flutter` or `gradlew`.
   final Map<String, String> env;
 
   /// Escaped `key.properties` file inside the scratch directory when
@@ -163,17 +175,39 @@ Future<T> withAndroidSigning<T>(
     field: 'keyPasswordEnv',
   );
 
+  String normalizeEnvKey(String name) =>
+      effectiveHost.isWindows ? name.toLowerCase() : name;
+
   final envNames = <String>{
-    storePathEnv,
-    storePasswordEnv,
-    keyAliasEnv,
-    keyPasswordEnv,
+    normalizeEnvKey(storePathEnv),
+    normalizeEnvKey(storePasswordEnv),
+    normalizeEnvKey(keyAliasEnv),
+    normalizeEnvKey(keyPasswordEnv),
   };
   if (envNames.length != 4) {
     throw const SecretException(
       'Android signing environment variable names (`storePathEnv`, '
       '`storePasswordEnv`, `keyAliasEnv`, `keyPasswordEnv`) must be distinct',
     );
+  }
+  if (config.writeScratchKeyProperties) {
+    if (config.keystoreFileName.trim().toLowerCase() == 'key.properties') {
+      throw const SecretException(
+        'Android `keystoreFileName` must not be `key.properties` when '
+        '`writeScratchKeyProperties` is `true`',
+      );
+    }
+    for (final reserved in const [
+      androidKeyPropertiesPathEnvVar,
+      gradleKeyPropertiesProjectEnvVar,
+    ]) {
+      if (envNames.contains(normalizeEnvKey(reserved))) {
+        throw SecretException(
+          'Android signing environment variable names must not collide with '
+          '`$reserved` when `writeScratchKeyProperties` is `true`',
+        );
+      }
+    }
   }
 
   return context.withScratchDir((scratchDir) async {
@@ -266,6 +300,10 @@ Future<T> withAndroidSigning<T>(
       storePasswordEnv: storePassword,
       keyAliasEnv: keyAlias,
       keyPasswordEnv: keyPassword,
+      if (keyPropertiesFile != null) ...{
+        androidKeyPropertiesPathEnvVar: keyPropertiesFile.path,
+        gradleKeyPropertiesProjectEnvVar: keyPropertiesFile.path,
+      },
     };
 
     final session = AndroidSigningSession(
@@ -295,7 +333,11 @@ Future<void> verifyAndroidSignature(
       'interrupted before verifying Android artifact signature',
     );
   }
-  final resolvedPath = _resolveArtifactPath(context, artifactPath);
+  final resolvedPath = resolveAgainstRoot(
+    context,
+    artifactPath,
+    label: 'Android artifact path',
+  );
   final file = File(resolvedPath);
   if (!file.existsSync()) {
     throw ShipException(
@@ -306,6 +348,22 @@ Future<void> verifyAndroidSignature(
 
   final ext = p.extension(resolvedPath).toLowerCase();
   if (ext == '.apk') {
+    try {
+      ensureToolAvailable(
+        context,
+        'apksigner',
+        workingDirectory: context.root,
+        installHint:
+            'install Android SDK Build-Tools or pass '
+            '`fallbackToJarsigner: true` to fall back to `jarsigner`',
+      );
+    } on ShipException catch (error) {
+      if (error.exitCode == ExitCode.missingTool && fallbackToJarsigner) {
+        await _verifyWithJarsigner(context, artifactPath, resolvedPath);
+        return;
+      }
+      rethrow;
+    }
     final result = await context.capture([
       'apksigner',
       'verify',
@@ -328,7 +386,7 @@ Future<void> verifyAndroidSignature(
       await _verifyWithJarsigner(context, artifactPath, resolvedPath);
       return;
     }
-    final detail = _summarizeProcessOutput(result);
+    final detail = summarizeProcessOutput(result);
     throw ShipException(
       'APK signature verification failed for `$artifactPath` '
       '(`apksigner verify` exit ${result.exitCode})'
@@ -355,6 +413,12 @@ Future<void> _verifyKeystoreWithKeytool(
   required String storePassword,
   required String keyPassword,
 }) async {
+  ensureToolAvailable(
+    context,
+    'keytool',
+    workingDirectory: scratchDir.path,
+    installHint: 'install a JDK or pass `verifyKeystore: false`',
+  );
   final result = await context.capture(
     [
       'keytool',
@@ -382,9 +446,10 @@ Future<void> _verifyKeystoreWithKeytool(
       exitCode: ExitCode.missingTool,
     );
   }
-  final detail = _redactSecrets(_summarizeProcessOutput(result), [
+  final detail = redactSecrets(summarizeProcessOutput(result), [
     storePassword,
     keyPassword,
+    keyAlias,
   ]);
   throw SecretException(
     'Android keystore verification failed (`keytool -list` exit '
@@ -397,8 +462,16 @@ Future<void> _verifyWithJarsigner(
   String displayPath,
   String resolvedPath,
 ) async {
+  ensureToolAvailable(
+    context,
+    'jarsigner',
+    workingDirectory: context.root,
+    installHint: 'install a JDK to verify Android signatures',
+  );
   final result = await context.capture([
     'jarsigner',
+    '-J-Duser.language=en',
+    '-J-Duser.country=US',
     '-verify',
     '-strict',
     resolvedPath,
@@ -408,9 +481,6 @@ Future<void> _verifyWithJarsigner(
       'interrupted while verifying Android artifact signature',
     );
   }
-  if (result.exitCode == ExitCode.success) {
-    return;
-  }
   if (result.exitCode == ExitCode.missingTool) {
     throw const ShipException(
       '`jarsigner` was not found on PATH; install a JDK to verify Android '
@@ -418,41 +488,38 @@ Future<void> _verifyWithJarsigner(
       exitCode: ExitCode.missingTool,
     );
   }
-  final detail = _summarizeProcessOutput(result);
+
+  final stdoutLower = result.stdout.toLowerCase();
+  final combinedLower = '${result.stdout}\n${result.stderr}'.toLowerCase();
+  final hasVerified = stdoutLower.contains('jar verified');
+  final isUnsigned = combinedLower.contains('jar is unsigned');
+
+  if (result.exitCode == ExitCode.success && hasVerified && !isUnsigned) {
+    return;
+  }
+
+  // OpenJDK `jarsigner -verify -strict` sets exit bitmask `4` for signer
+  // certificate chain / self-signed warnings (which applies to essentially
+  // every real Android Play App Signing upload keystore). Accept exit `4`
+  // strictly when stdout confirms `jar verified` and reports none of the
+  // disqualifying certificate-health warnings.
+  if (result.exitCode == 4 && hasVerified && !isUnsigned) {
+    const disallowedWarnings = <String>[
+      'has expired',
+      'not yet valid',
+      'disabled',
+      'weak',
+    ];
+    final hasDisallowedWarning = disallowedWarnings.any(combinedLower.contains);
+    if (!hasDisallowedWarning) {
+      return;
+    }
+  }
+
+  final detail = summarizeProcessOutput(result);
   throw ShipException(
     'Android signature verification failed for `$displayPath` '
     '(`jarsigner -verify -strict` exit ${result.exitCode})'
     '${detail.isEmpty ? '' : ': $detail'}',
   );
-}
-
-String _resolveArtifactPath(VerbContext context, String artifactPath) {
-  final trimmed = artifactPath.trim();
-  if (trimmed.isEmpty) {
-    throw const ShipException(
-      'Android artifact path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(context.root, trimmed));
-}
-
-String _summarizeProcessOutput(Captured result) {
-  final stderr = result.stderr.trim();
-  if (stderr.isNotEmpty) {
-    return stderr;
-  }
-  return result.stdout.trim();
-}
-
-String _redactSecrets(String text, List<String> secrets) {
-  var sanitized = text;
-  for (final secret in secrets) {
-    if (secret.isNotEmpty && sanitized.contains(secret)) {
-      sanitized = sanitized.replaceAll(secret, '<redacted>');
-    }
-  }
-  return sanitized;
 }

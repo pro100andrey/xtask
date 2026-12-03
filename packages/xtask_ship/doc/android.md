@@ -25,20 +25,27 @@ Inside `withAndroidSigning`:
    `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` into the child process
    environment (`session.env`) for `android/app/build.gradle.kts` to read.
 4. When `writeScratchKeyProperties: true`, also writes an escaped `0600`
-   `key.properties` inside the scratch directory (exposed via
-   `ANDROID_KEY_PROPERTIES_PATH` / `ORG_GRADLE_PROJECT_keyPropertiesPath`)
-   so the repository tree stays clean.
+   `key.properties` inside the scratch directory and includes both
+   `ANDROID_KEY_PROPERTIES_PATH` and `ORG_GRADLE_PROJECT_keyPropertiesPath` in
+   `session.env` so the repository tree stays clean (on Windows, Gradle builds
+   rely on `ORG_GRADLE_PROJECT_keyPropertiesPath` in `env` rather than passing
+   `-PkeyPropertiesPath=...` through `gradlew.bat` arguments).
 
 ## Building AABs, APKs, and Native Debug Symbols
 
 - `androidBuildBundle` (`buildAndroidBundle`): Resolves `AppVersion`
   (`androidVersionName`, `androidVersionCode` validated to `1..2100000000`),
-  runs `flutter build appbundle --release` (or `./gradlew bundleRelease` when
-  `useGradle: true`) inside `withAndroidSigning`, and verifies the resulting
-  `.aab` ZIP structure via `verifyAndroidArtifact`.
+  accepts `dartDefines` (`Map<String, String>`) and `dartDefineFromFile`
+  (`List<String>`), runs `flutter build appbundle --release` (or
+  `./gradlew bundleRelease` when `useGradle: true`) inside
+  `withAndroidSigning`, and verifies the resulting `.aab` ZIP structure via
+  `verifyAndroidArtifact`.
 - `androidBuildApk` (`buildAndroidApk`): Builds release `.apk` outputs
   (optionally `--split-per-abi`) and verifies signatures with
-  `verifyAndroidSignature` (`apksigner verify` / `jarsigner -verify`).
+  `verifyAndroidSignature` (`apksigner verify` for `.apk`, or
+  `jarsigner -verify -strict` for `.aab` and optional APK fallback, accepting
+  self-signed upload keystores while rejecting unsigned, expired, weak, or
+  disabled certificates).
 - `packNativeDebugSymbols`: Packages unstripped native `.so` files from ABI
   subdirectories (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) into a clean
   Google Play-compatible `native-debug-symbols.zip` using pure-Dart `ZipWriter`
@@ -51,22 +58,27 @@ Inside `withAndroidSigning`:
 
 - **Authentication:**
   - `ServiceAccountPlayAuth.env()` (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`): signs
-    an RS256 RFC 7523 JWT bearer assertion in pure Dart (`Rs256JwtSigner`) and
-    exchanges it for an OAuth 2.0 access token.
+    an RS256 RFC 7523 JWT bearer assertion in pure Dart (`Rs256JwtSigner`),
+    validates `token_uri` against `GooglePlayClient.allowedTokenHosts`
+    (defaulting to Google OAuth hosts), exchanges it for an OAuth 2.0 access
+    token, and automatically refreshes tokens nearing expiry mid-transaction.
   - `OAuthTokenPlayAuth.env()` (`GOOGLE_PLAY_ACCESS_TOKEN`): accepts a
     short-lived bearer token directly (ideal for GitHub Actions OIDC Workload
     Identity Federation with no static JSON key).
 - **Pre-flight validation (`ExitCode.invalidFile`):** Validates package name,
   track (`PlayTrack.internal`, `alpha`, `beta`, `production`, or
-  `PlayTrack.custom`), staged rollout `userFraction` (required when status is
+  `PlayTrack.custom` including form-factor tracks like `wear:production` and
+  `automotive:beta`), staged rollout `userFraction` (required when status is
   `PlayReleaseStatus.inProgress`), `inAppUpdatePriority` (`0..5`), `.aab` ZIP
   integrity, and localized release notes (<= 500 characters per locale).
 - **Transactional upload:**
   1. Opens an edit (`POST /edits`).
   2. Streams the `.aab` using Google's resumable upload protocol (constant RAM
-     for large bundles, HTTPS `Location` and same-origin Bearer guards).
+     for large bundles, HTTPS `Location` host allowlisting to same-origin /
+     `*.googleapis.com` / `allowedUploadHosts`, and same-origin Bearer guards).
   3. Optionally uploads ProGuard/R8 `mapping.txt` (`proguard`) and native debug
-     symbols `.zip` (`nativeCode`).
+     symbols `.zip` (`nativeCode`) via resumable streaming uploads to
+     `/deobfuscationFiles/{type}`.
   4. Updates the target track (`PUT /edits/{id}/tracks/{track}`).
   5. Calls `:validate` + `DELETE` when `validateOnly: true`, or `:commit`
      (with optional `changesNotSentForReview: true`). If any step fails before

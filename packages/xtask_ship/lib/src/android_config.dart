@@ -10,8 +10,10 @@ import 'secret.dart';
 final _androidPackageNamePattern = RegExp(
   r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$',
 );
-final _playTrackNamePattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
-final _androidFlavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_-]*$');
+final _playTrackNamePattern = RegExp(
+  r'^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$',
+);
+final _androidFlavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]*$');
 final _envVarNamePattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 
 /// Validates an Android application ID / package name (for example
@@ -43,7 +45,7 @@ String validateAndroidFlavor(String flavor) {
       !_androidFlavorPattern.hasMatch(trimmed)) {
     throw ShipException(
       'invalid Android flavor `$flavor`: expected an identifier starting with '
-      'a letter and containing only `[A-Za-z0-9_-]`',
+      'a letter and containing only `[A-Za-z0-9_]`',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -182,7 +184,8 @@ final class AndroidKeystoreConfig {
 
   /// Whether to also write an escaped `key.properties` file inside the scratch
   /// directory (mode `0600` on POSIX) for Gradle builds that read a properties
-  /// file via `-PkeyPropertiesPath=...`.
+  /// file via `ANDROID_KEY_PROPERTIES_PATH`,
+  /// `ORG_GRADLE_PROJECT_keyPropertiesPath`, or `-PkeyPropertiesPath=...`.
   final bool writeScratchKeyProperties;
 
   /// Flat file name used when materializing [keystore] inside scratch.
@@ -256,9 +259,12 @@ final class OAuthTokenPlayAuth extends GooglePlayAuth {
 final class PlayTrack {
   const PlayTrack._(this.name);
 
-  /// Creates a custom closed-testing track identifier.
+  /// Creates a custom closed-testing or form-factor track identifier (for
+  /// example `qa-staging`, `wear:production`, `automotive:beta`, `tv:qa`, or
+  /// `google_play_games_pc:production`).
   ///
   /// The track name must be a non-empty safe identifier (`[A-Za-z0-9._-]+`,
+  /// optionally prefixed with a single `<formFactor>:` segment, each segment
   /// starting with an alphanumeric character and without `..`). Use [validate]
   /// (invoked automatically by [GooglePlayTarget.validate]) for runtime
   /// enforcement.
@@ -295,7 +301,8 @@ final class PlayTrack {
     if (!isValid) {
       throw ShipException(
         'invalid Google Play track name `$name`: must be non-empty, match '
-        '`[A-Za-z0-9][A-Za-z0-9._-]*`, and not contain `..`',
+        '`[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?`, and '
+        'not contain `..`',
         exitCode: ExitCode.invalidFile,
       );
     }

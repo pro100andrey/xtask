@@ -7,12 +7,16 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'android_config.dart';
 import 'android_signing.dart';
 import 'platform.dart';
 import 'secret.dart';
 import 'version.dart';
 import 'zip.dart';
+
+export 'android_signing.dart'
+    show androidKeyPropertiesPathEnvVar, gradleKeyPropertiesProjectEnvVar;
 
 /// Standard Android NDK ABI directory names recognized by Google Play Console
 /// when uploading native debug symbols.
@@ -22,14 +26,6 @@ const androidSupportedAbis = <String>{
   'x86_64',
   'x86',
 };
-
-/// Environment variable set alongside `ORG_GRADLE_PROJECT_keyPropertiesPath`
-/// when a scratch `key.properties` file is generated for a build.
-const androidKeyPropertiesPathEnvVar = 'ANDROID_KEY_PROPERTIES_PATH';
-
-/// Gradle project-property environment variable automatically read by Gradle
-/// as `-PkeyPropertiesPath=<path>`.
-const gradleKeyPropertiesProjectEnvVar = 'ORG_GRADLE_PROJECT_keyPropertiesPath';
 
 /// Result of building an Android App Bundle or APK(s).
 final class AndroidBuildResult {
@@ -86,7 +82,7 @@ Future<AndroidBuildResult> buildAndroidBundle(
   bool obfuscate = false,
   String? splitDebugInfo,
   Map<String, String> dartDefines = const {},
-  String? dartDefineFromFile,
+  List<String> dartDefineFromFile = const [],
   String? target,
   bool useGradle = false,
   bool verifyKeystore = true,
@@ -97,6 +93,9 @@ Future<AndroidBuildResult> buildAndroidBundle(
   List<String> extraArgs = const [],
   ShipHost? host,
 }) async {
+  if (version != null && buildNumber != null) {
+    throw ArgumentError('cannot specify both `version` and `buildNumber`');
+  }
   if (context.isInterrupted) {
     throw const ShipException('interrupted before Android bundle build');
   }
@@ -116,7 +115,7 @@ Future<AndroidBuildResult> buildAndroidBundle(
     if (obfuscate ||
         splitDebugInfo != null ||
         dartDefines.isNotEmpty ||
-        dartDefineFromFile != null ||
+        dartDefineFromFile.isNotEmpty ||
         target != null) {
       throw const ShipException(
         '`obfuscate`, `splitDebugInfo`, `dartDefines`, `dartDefineFromFile`, '
@@ -137,32 +136,53 @@ Future<AndroidBuildResult> buildAndroidBundle(
 
   final validatedVersion = _validateAndroidVersion(effectiveVersion);
 
+  final String runDir;
+  final String toolExecutable;
+  if (useGradle) {
+    runDir = _resolveGradleWorkingDir(projectDir, effectiveHost);
+    toolExecutable = effectiveHost.isWindows ? r'.\gradlew.bat' : './gradlew';
+    ensureToolAvailable(
+      context,
+      toolExecutable,
+      workingDirectory: runDir,
+      installHint: 'ensure the Gradle wrapper exists in `$runDir`',
+    );
+  } else {
+    runDir = projectDir.path;
+    toolExecutable = 'flutter';
+    ensureToolAvailable(
+      context,
+      toolExecutable,
+      workingDirectory: runDir,
+      installHint: 'install the Flutter SDK and add it to PATH',
+    );
+  }
+
   Future<AndroidBuildResult> runBuild(AndroidSigningSession? session) async {
     final childEnv = _buildChildEnv(session);
-    final String runDir;
     final List<String> argv;
 
     if (useGradle) {
-      runDir = _resolveGradleWorkingDir(projectDir, effectiveHost);
-      final gradleExecutable = effectiveHost.isWindows
-          ? r'.\gradlew.bat'
-          : './gradlew';
       final taskName = effectiveFlavor == null
           ? 'bundleRelease'
           : 'bundle${_capitalize(effectiveFlavor)}Release';
       argv = <String>[
-        gradleExecutable,
+        toolExecutable,
         taskName,
         if (validatedVersion != null) ...[
           '-PversionName=${validatedVersion.androidVersionName}',
           '-PversionCode=${validatedVersion.androidVersionCode}',
         ],
-        if (session?.keyPropertiesFile case final keyProps?)
-          '-PkeyPropertiesPath=${keyProps.path}',
+        // On Windows, omit `-PkeyPropertiesPath=...` from `gradlew.bat` argv
+        // so cmd.exe batch metacharacters in `%TEMP%` (`&`, `(`, `)`, `%`) can
+        // never break command parsing; Gradle reads
+        // `ORG_GRADLE_PROJECT_keyPropertiesPath` from `env` automatically.
+        if (!effectiveHost.isWindows)
+          if (session?.keyPropertiesFile case final keyProps?)
+            '-PkeyPropertiesPath=${keyProps.path}',
         ...extraArgs,
       ];
     } else {
-      runDir = projectDir.path;
       argv = _buildFlutterArgv(
         subcommand: 'appbundle',
         version: validatedVersion,
@@ -232,7 +252,7 @@ Verb androidBuildBundle(
   bool obfuscate = false,
   String? splitDebugInfo,
   Map<String, String> dartDefines = const {},
-  String? dartDefineFromFile,
+  List<String> dartDefineFromFile = const [],
   String? target,
   bool useGradle = false,
   bool verifyKeystore = true,
@@ -291,7 +311,7 @@ Future<AndroidBuildResult> buildAndroidApk(
   bool obfuscate = false,
   String? splitDebugInfo,
   Map<String, String> dartDefines = const {},
-  String? dartDefineFromFile,
+  List<String> dartDefineFromFile = const [],
   String? target,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
@@ -301,6 +321,9 @@ Future<AndroidBuildResult> buildAndroidApk(
   List<String> extraArgs = const [],
   ShipHost? host,
 }) async {
+  if (version != null && buildNumber != null) {
+    throw ArgumentError('cannot specify both `version` and `buildNumber`');
+  }
   if (context.isInterrupted) {
     throw const ShipException('interrupted before Android APK build');
   }
@@ -323,6 +346,12 @@ Future<AndroidBuildResult> buildAndroidApk(
     target: target,
   );
   final validatedVersion = _validateAndroidVersion(effectiveVersion);
+  ensureToolAvailable(
+    context,
+    'flutter',
+    workingDirectory: projectDir.path,
+    installHint: 'install the Flutter SDK and add it to PATH',
+  );
 
   Future<AndroidBuildResult> runBuild(AndroidSigningSession? session) async {
     final childEnv = _buildChildEnv(session);
@@ -397,7 +426,7 @@ Verb androidBuildApk(
   bool obfuscate = false,
   String? splitDebugInfo,
   Map<String, String> dartDefines = const {},
-  String? dartDefineFromFile,
+  List<String> dartDefineFromFile = const [],
   String? target,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
@@ -468,7 +497,7 @@ File packNativeDebugSymbols(Directory nativeLibsDir, File outZip) {
   }
 
   final canonicalRoot = nativeLibsDir.resolveSymbolicLinksSync();
-  final canonicalOut = _canonicalOrNearestAncestor(outZip.path);
+  final canonicalOut = resolveRealWithAncestors(outZip.path);
   if (p.equals(canonicalOut, canonicalRoot) ||
       p.isWithin(canonicalRoot, canonicalOut)) {
     throw ShipException(
@@ -572,16 +601,11 @@ Future<void> verifyAndroidArtifact(
   if (context.isInterrupted) {
     throw const ShipException('interrupted before verifying Android artifact');
   }
-  final trimmed = artifactPath.trim();
-  if (trimmed.isEmpty) {
-    throw const ShipException(
-      'Android artifact path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  final resolvedPath = p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(context.root, trimmed));
+  final resolvedPath = resolveAgainstRoot(
+    context,
+    artifactPath,
+    label: 'Android artifact path',
+  );
   final file = File(resolvedPath);
   if (!file.existsSync() || !FileSystemEntity.isFileSync(resolvedPath)) {
     throw ShipException(
@@ -653,14 +677,22 @@ String? _resolveFlavor(String? flavor) =>
     flavor == null ? null : validateAndroidFlavor(flavor);
 
 Directory _resolveProjectDir(VerbContext context, String projectDir) {
+  final Directory dir;
   try {
-    return Directory(p.normalize(context.directory(projectDir).path));
+    dir = Directory(p.normalize(context.directory(projectDir).path));
   } on Object catch (error) {
     throw ShipException(
       'invalid Android project directory `$projectDir`: $error',
       exitCode: ExitCode.invalidFile,
     );
   }
+  if (!dir.existsSync()) {
+    throw ShipException(
+      'Android project directory `$projectDir` does not exist',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return dir;
 }
 
 Future<AppVersion?> _resolveVersionIfNeeded(
@@ -688,6 +720,19 @@ AppVersion? _validateAndroidVersion(AppVersion? version) {
   if (version == null) {
     return null;
   }
+  final versionName = version.androidVersionName;
+  if (versionName.trim().isEmpty ||
+      versionName.startsWith('-') ||
+      versionName.trim().startsWith('-') ||
+      versionName.contains('\n') ||
+      versionName.contains('\r') ||
+      versionName.contains('\x00')) {
+    throw ShipException(
+      'invalid Android versionName `$versionName`: must be a non-empty '
+      'single-line value not starting with `-`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
   try {
     final _ = version.androidVersionCode;
   } on FormatException catch (error) {
@@ -703,7 +748,7 @@ void _validateFlutterBuildFlags({
   required bool obfuscate,
   required String? splitDebugInfo,
   required Map<String, String> dartDefines,
-  required String? dartDefineFromFile,
+  required List<String> dartDefineFromFile,
   required String? target,
 }) {
   if (obfuscate && (splitDebugInfo == null || splitDebugInfo.trim().isEmpty)) {
@@ -734,22 +779,26 @@ void _validateFlutterBuildFlags({
         exitCode: ExitCode.invalidFile,
       );
     }
-    if (value.contains('\x00')) {
+    if (value.contains('\n') ||
+        value.contains('\r') ||
+        value.contains('\x00')) {
       throw ShipException(
-        'invalid `--dart-define` value for `$key`: must not contain NUL bytes',
+        'invalid `--dart-define` value for `$key`: must not contain line '
+        'breaks or NUL bytes',
         exitCode: ExitCode.invalidFile,
       );
     }
   }
-  if (dartDefineFromFile != null &&
-      (dartDefineFromFile.trim().isEmpty ||
-          dartDefineFromFile.contains('\n') ||
-          dartDefineFromFile.contains('\r') ||
-          dartDefineFromFile.contains('\x00'))) {
-    throw const ShipException(
-      '`dartDefineFromFile` must be a non-empty single-line path',
-      exitCode: ExitCode.invalidFile,
-    );
+  for (final file in dartDefineFromFile) {
+    if (file.trim().isEmpty ||
+        file.contains('\n') ||
+        file.contains('\r') ||
+        file.contains('\x00')) {
+      throw const ShipException(
+        'every `dartDefineFromFile` entry must be a non-empty single-line path',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
   }
   if (target != null &&
       (target.trim().isEmpty ||
@@ -783,7 +832,7 @@ List<String> _buildFlutterArgv({
   required bool obfuscate,
   required String? splitDebugInfo,
   required Map<String, String> dartDefines,
-  required String? dartDefineFromFile,
+  required List<String> dartDefineFromFile,
   required String? target,
   required bool splitPerAbi,
   required List<String> extraArgs,
@@ -806,8 +855,8 @@ List<String> _buildFlutterArgv({
     if (splitDebugInfo != null) '--split-debug-info=$splitDebugInfo',
     for (final key in sortedDefineKeys)
       '--dart-define=$key=${dartDefines[key]}',
-    if (dartDefineFromFile != null)
-      '--dart-define-from-file=$dartDefineFromFile',
+    for (final file in dartDefineFromFile)
+      '--dart-define-from-file=${file.trim()}',
     if (target != null) ...['--target', target],
     ...extraArgs,
   ];
@@ -852,9 +901,11 @@ File _locateBundleArtifact(
   required bool requireExisting,
 }) {
   if (outputPath != null) {
-    final resolved = p.isAbsolute(outputPath)
-        ? p.normalize(outputPath)
-        : p.normalize(p.join(context.root, outputPath));
+    final resolved = resolveAgainstRoot(
+      context,
+      outputPath,
+      label: 'outputPath',
+    );
     final file = File(resolved);
     if (requireExisting && !file.existsSync()) {
       throw ShipException(
@@ -864,27 +915,60 @@ File _locateBundleArtifact(
     return file;
   }
 
-  final variantDir = flavor == null ? 'release' : '${flavor}Release';
-  final fileName = flavor == null
-      ? 'app-release.aab'
-      : 'app-${flavor.toLowerCase()}-release.aab';
+  final variantDirs = <String>[
+    if (flavor == null)
+      'release'
+    else ...{
+      '${flavor}Release',
+      '${flavor.toLowerCase()}Release',
+    },
+  ];
+  final fileNames = <String>[
+    if (flavor == null)
+      'app-release.aab'
+    else ...{
+      'app-$flavor-release.aab',
+      'app-${flavor.toLowerCase()}-release.aab',
+    },
+  ];
 
   final candidateDirs = <Directory>[
     if (gradleDir != null)
+      for (final variantDir in variantDirs)
+        Directory(
+          p.join(
+            gradleDir.path,
+            'app',
+            'build',
+            'outputs',
+            'bundle',
+            variantDir,
+          ),
+        ),
+    for (final variantDir in variantDirs)
       Directory(
-        p.join(gradleDir.path, 'app', 'build', 'outputs', 'bundle', variantDir),
+        p.join(
+          projectDir.path,
+          'build',
+          'app',
+          'outputs',
+          'bundle',
+          variantDir,
+        ),
       ),
-    Directory(
-      p.join(projectDir.path, 'build', 'app', 'outputs', 'bundle', variantDir),
-    ),
   ];
 
   for (final dir in candidateDirs) {
-    final canonical = File(p.join(dir.path, fileName));
-    if (canonical.existsSync()) {
-      return canonical;
+    for (final fileName in fileNames) {
+      final canonical = File(p.join(dir.path, fileName));
+      if (canonical.existsSync()) {
+        return canonical;
+      }
     }
   }
+  final lowerFlavorPrefix = flavor == null
+      ? null
+      : 'app-${flavor.toLowerCase()}-';
   for (final dir in candidateDirs) {
     if (!dir.existsSync()) {
       continue;
@@ -896,12 +980,21 @@ File _locateBundleArtifact(
             .where((f) => p.extension(f.path).toLowerCase() == '.aab')
             .toList()
           ..sort((a, b) => a.path.compareTo(b.path));
-    if (found.isNotEmpty) {
-      return found.first;
+    if (found.isEmpty) {
+      continue;
     }
+    if (lowerFlavorPrefix != null) {
+      final matchingFlavor = found.where(
+        (f) => p.basename(f.path).toLowerCase().startsWith(lowerFlavorPrefix),
+      );
+      if (matchingFlavor.isNotEmpty) {
+        return matchingFlavor.first;
+      }
+    }
+    return found.first;
   }
 
-  final expected = File(p.join(candidateDirs.first.path, fileName));
+  final expected = File(p.join(candidateDirs.first.path, fileNames.first));
   if (requireExisting) {
     throw ShipException(
       'Android App Bundle not found after build (expected `${expected.path}`)',
@@ -919,9 +1012,11 @@ List<File> _locateApkArtifacts(
   required bool requireExisting,
 }) {
   if (outputPath != null) {
-    final resolved = p.isAbsolute(outputPath)
-        ? p.normalize(outputPath)
-        : p.normalize(p.join(context.root, outputPath));
+    final resolved = resolveAgainstRoot(
+      context,
+      outputPath,
+      label: 'outputPath',
+    );
     final file = File(resolved);
     if (requireExisting && !file.existsSync()) {
       throw ShipException('expected Android APK not found at `$outputPath`');
@@ -932,15 +1027,31 @@ List<File> _locateApkArtifacts(
   final apkDir = Directory(
     p.join(projectDir.path, 'build', 'app', 'outputs', 'flutter-apk'),
   );
-  final flavorPrefix = flavor == null ? 'app-' : 'app-${flavor.toLowerCase()}-';
-  final canonical = File(p.join(apkDir.path, '${flavorPrefix}release.apk'));
+  final canonicalNames = <String>[
+    if (flavor == null)
+      'app-release.apk'
+    else ...{
+      'app-$flavor-release.apk',
+      'app-${flavor.toLowerCase()}-release.apk',
+    },
+  ];
+  final primaryCanonical = File(p.join(apkDir.path, canonicalNames.first));
+  final lowerFlavorPrefix = flavor == null
+      ? null
+      : 'app-${flavor.toLowerCase()}-';
+  final universalLower = flavor == null
+      ? 'app-release.apk'
+      : 'app-${flavor.toLowerCase()}-release.apk';
 
   if (!splitPerAbi) {
-    if (canonical.existsSync()) {
-      return [canonical];
+    for (final name in canonicalNames) {
+      final candidate = File(p.join(apkDir.path, name));
+      if (candidate.existsSync()) {
+        return [candidate];
+      }
     }
     if (apkDir.existsSync()) {
-      final matches =
+      final releaseApks =
           apkDir
               .listSync(followLinks: false)
               .whereType<File>()
@@ -950,16 +1061,53 @@ List<File> _locateApkArtifacts(
               )
               .toList()
             ..sort((a, b) => a.path.compareTo(b.path));
-      if (matches.isNotEmpty) {
-        return [matches.first];
+      if (lowerFlavorPrefix != null) {
+        final flavorMatches = releaseApks
+            .where(
+              (f) => p
+                  .basename(f.path)
+                  .toLowerCase()
+                  .startsWith(lowerFlavorPrefix),
+            )
+            .toList();
+        final exactMatch = flavorMatches.where(
+          (f) => p.basename(f.path).toLowerCase() == universalLower,
+        );
+        if (exactMatch.isNotEmpty) {
+          return [exactMatch.first];
+        }
+        final nonSplitMatches = flavorMatches.where(
+          (f) => !_hasAbiSegment(p.basename(f.path).toLowerCase()),
+        );
+        if (nonSplitMatches.isNotEmpty) {
+          return [nonSplitMatches.first];
+        }
+        if (flavorMatches.isNotEmpty) {
+          return [flavorMatches.first];
+        }
+      } else {
+        final exactMatch = releaseApks.where(
+          (f) => p.basename(f.path).toLowerCase() == 'app-release.apk',
+        );
+        if (exactMatch.isNotEmpty) {
+          return [exactMatch.first];
+        }
+        final customMatches = releaseApks.where((f) {
+          final base = p.basename(f.path).toLowerCase();
+          return !base.startsWith('app-') && !_hasAbiSegment(base);
+        });
+        if (customMatches.isNotEmpty) {
+          return [customMatches.first];
+        }
       }
     }
     if (requireExisting) {
       throw ShipException(
-        'Android APK not found after build (expected `${canonical.path}`)',
+        'Android APK not found after build (expected '
+        '`${primaryCanonical.path}`)',
       );
     }
-    return [canonical];
+    return [primaryCanonical];
   }
 
   if (apkDir.existsSync()) {
@@ -972,16 +1120,34 @@ List<File> _locateApkArtifacts(
             )
             .toList()
           ..sort((a, b) => a.path.compareTo(b.path));
-    final flavorMatches = allRelease
-        .where(
-          (f) => p.basename(f.path).toLowerCase().startsWith(flavorPrefix),
-        )
-        .toList();
-    if (flavorMatches.isNotEmpty) {
-      return flavorMatches;
-    }
-    if (allRelease.isNotEmpty) {
-      return allRelease;
+    if (lowerFlavorPrefix != null) {
+      final flavorSplitMatches = allRelease.where((f) {
+        final base = p.basename(f.path).toLowerCase();
+        return base.startsWith(lowerFlavorPrefix) &&
+            base != universalLower &&
+            _hasAbiSegment(base);
+      }).toList();
+      if (flavorSplitMatches.isNotEmpty) {
+        return flavorSplitMatches;
+      }
+    } else {
+      final standardSplitMatches = allRelease.where((f) {
+        final base = p.basename(f.path).toLowerCase();
+        return base != 'app-release.apk' &&
+            androidSupportedAbis.any((abi) => base == 'app-$abi-release.apk');
+      }).toList();
+      if (standardSplitMatches.isNotEmpty) {
+        return standardSplitMatches;
+      }
+      final customSplitMatches = allRelease.where((f) {
+        final base = p.basename(f.path).toLowerCase();
+        return base != 'app-release.apk' &&
+            !base.startsWith('app-') &&
+            _hasAbiSegment(base);
+      }).toList();
+      if (customSplitMatches.isNotEmpty) {
+        return customSplitMatches;
+      }
     }
   }
 
@@ -990,30 +1156,11 @@ List<File> _locateApkArtifacts(
       'no split-per-ABI release APKs found after build in `${apkDir.path}`',
     );
   }
-  return [canonical];
+  return [primaryCanonical];
 }
+
+bool _hasAbiSegment(String lowerFileName) =>
+    androidSupportedAbis.any((abi) => lowerFileName.contains('-$abi-'));
 
 String _capitalize(String value) =>
     value.isEmpty ? value : value[0].toUpperCase() + value.substring(1);
-
-String _canonicalOrNearestAncestor(String path) {
-  var probe = p.normalize(path);
-  final tail = <String>[];
-  while (true) {
-    try {
-      final resolved = FileSystemEntity.isDirectorySync(probe)
-          ? Directory(probe).resolveSymbolicLinksSync()
-          : File(probe).resolveSymbolicLinksSync();
-      return tail.isEmpty
-          ? resolved
-          : p.normalize(p.joinAll([resolved, ...tail.reversed]));
-    } on FileSystemException {
-      final parent = p.dirname(probe);
-      if (parent == probe) {
-        return p.canonicalize(path);
-      }
-      tail.add(p.basename(probe));
-      probe = parent;
-    }
-  }
-}

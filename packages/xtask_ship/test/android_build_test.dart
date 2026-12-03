@@ -64,6 +64,7 @@ void main() {
     Map<String, String> env = const {},
     StartProcess? startWith,
     CaptureProcess? collectWith,
+    LocateExecutable? locateWith,
   }) => VerbContext(
     args: args,
     env: env,
@@ -82,6 +83,7 @@ void main() {
           stdin,
         }) async => ExitCode.success,
     collectWith: collectWith,
+    locateWith: locateWith,
   );
 
   group('buildAndroidBundle & androidBuildBundle', () {
@@ -145,7 +147,13 @@ void main() {
               stdin,
             }) async {
               captures.add(argv);
-              return (exitCode: ExitCode.success, stdout: 'ok', stderr: '');
+              return (
+                exitCode: ExitCode.success,
+                stdout: argv.first == 'jarsigner'
+                    ? 'jar verified.\n'
+                    : 'Keystore type: PKCS12',
+                stderr: '',
+              );
             },
       );
 
@@ -168,7 +176,7 @@ void main() {
         obfuscate: true,
         splitDebugInfo: 'build/symbols',
         dartDefines: const {'ENV': 'prod', 'API_URL': 'https://api.example'},
-        dartDefineFromFile: 'config/prod.json',
+        dartDefineFromFile: const ['config/base.json', 'config/prod.json'],
         verifySignature: true,
         host: ShipHost.fake(isLinux: true),
       );
@@ -202,6 +210,7 @@ void main() {
         '--split-debug-info=build/symbols',
         '--dart-define=API_URL=https://api.example',
         '--dart-define=ENV=prod',
+        '--dart-define-from-file=config/base.json',
         '--dart-define-from-file=config/prod.json',
       ]);
       // Secrets stay strictly in env, never argv.
@@ -218,88 +227,268 @@ void main() {
       expect(captures.map((c) => c.first), ['keytool', 'jarsigner']);
     });
 
-    test('supports useGradle: true on POSIX and Windows with '
-        '-PkeyPropertiesPath', () async {
-      final androidDir = Directory(p.join(root.path, 'android'))..createSync();
-      File(p.join(androidDir.path, 'gradlew')).writeAsStringSync('#!/bin/sh');
-      File(p.join(androidDir.path, 'gradlew.bat')).writeAsStringSync('@echo');
+    test(
+      'supports useGradle: true on POSIX (with -PkeyPropertiesPath) and '
+      'Windows (omitting -PkeyPropertiesPath from gradlew.bat argv)',
+      () async {
+        final androidDir = Directory(p.join(root.path, 'android'))
+          ..createSync();
+        File(p.join(androidDir.path, 'gradlew')).writeAsStringSync('#!/bin/sh');
+        File(p.join(androidDir.path, 'gradlew.bat')).writeAsStringSync('@echo');
 
-      for (final isWindows in [false, true]) {
-        final runs = <_RunCall>[];
-        final ctx = makeContext(
-          startWith:
-              (
-                argv, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-                timeout,
-                stdin,
-              }) async {
-                runs.add((
-                  argv: argv,
-                  workingDirectory: workingDirectory,
-                  env: env,
-                ));
-                if (argv.first.contains('gradlew')) {
-                  final aab = File(
-                    p.join(
-                      androidDir.path,
-                      'app',
-                      'build',
-                      'outputs',
-                      'bundle',
-                      'stagingRelease',
-                      'app-staging-release.aab',
-                    ),
+        for (final isWindows in [false, true]) {
+          final runs = <_RunCall>[];
+          final ctx = makeContext(
+            startWith:
+                (
+                  argv, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async {
+                  runs.add((
+                    argv: argv,
+                    workingDirectory: workingDirectory,
+                    env: env,
+                  ));
+                  if (argv.first.contains('gradlew')) {
+                    final aab = File(
+                      p.join(
+                        androidDir.path,
+                        'app',
+                        'build',
+                        'outputs',
+                        'bundle',
+                        'stagingRelease',
+                        'app-staging-release.aab',
+                      ),
+                    );
+                    _writeFakeAab(aab);
+                  }
+                  return ExitCode.success;
+                },
+          );
+
+          const app = AndroidApp(
+            packageName: 'com.example.gradle',
+            flavor: 'staging',
+            keystore: AndroidKeystoreConfig(
+              keystore: InlineSecret('ks'),
+              storePassword: InlineSecret('sp'),
+              keyAlias: InlineSecret('al'),
+              keyPassword: InlineSecret('kp'),
+              writeScratchKeyProperties: true,
+            ),
+          );
+
+          final res = await buildAndroidBundle(
+            ctx,
+            app,
+            version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
+            useGradle: true,
+            verifyKeystore: false,
+            host: isWindows
+                ? ShipHost.fake(isWindows: true)
+                : ShipHost.fake(isLinux: true),
+          );
+
+          expect(res.artifact.existsSync(), isTrue);
+          final gradleCall = runs.singleWhere(
+            (r) => r.argv.first.contains('gradlew'),
+          );
+          expect(gradleCall.workingDirectory, androidDir.path);
+          expect(
+            gradleCall.argv.first,
+            isWindows ? r'.\gradlew.bat' : './gradlew',
+          );
+          expect(gradleCall.argv[1], 'bundleStagingRelease');
+          expect(gradleCall.argv, contains('-PversionName=1.0.0'));
+          expect(gradleCall.argv, contains('-PversionCode=7'));
+          expect(
+            gradleCall.argv.any((a) => a.startsWith('-PkeyPropertiesPath=')),
+            isWindows ? isFalse : isTrue,
+          );
+          expect(
+            gradleCall.env?[gradleKeyPropertiesProjectEnvVar],
+            isNotNull,
+          );
+          expect(
+            gradleCall.env?[androidKeyPropertiesPathEnvVar],
+            gradleCall.env?[gradleKeyPropertiesProjectEnvVar],
+          );
+        }
+      },
+    );
+
+    test(
+      'discovers camelCase flavor AAB artifacts (exact-case and lowercase)',
+      () async {
+        for (final (variantDir, fileName) in const [
+          ('prodFreeRelease', 'app-prodFree-release.aab'),
+          ('prodfreeRelease', 'app-prodfree-release.aab'),
+        ]) {
+          final bundleRoot = Directory(
+            p.join(root.path, 'build', 'app', 'outputs', 'bundle'),
+          );
+          if (bundleRoot.existsSync()) {
+            bundleRoot.deleteSync(recursive: true);
+          }
+          final ctx = makeContext(
+            startWith:
+                (
+                  argv, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async {
+                  _writeFakeAab(
+                    File(p.join(bundleRoot.path, variantDir, fileName)),
                   );
-                  _writeFakeAab(aab);
-                }
-                return ExitCode.success;
-              },
-        );
+                  return ExitCode.success;
+                },
+          );
+          final res = await buildAndroidBundle(
+            ctx,
+            const AndroidApp(
+              packageName: 'com.example.camel',
+              flavor: 'prodFree',
+            ),
+            host: ShipHost.fake(isLinux: true),
+          );
+          expect(p.basename(res.artifact.path), fileName);
+        }
+      },
+    );
 
-        const app = AndroidApp(
-          packageName: 'com.example.gradle',
-          flavor: 'staging',
-          keystore: AndroidKeystoreConfig(
-            keystore: InlineSecret('ks'),
-            storePassword: InlineSecret('sp'),
-            keyAlias: InlineSecret('al'),
-            keyPassword: InlineSecret('kp'),
-            writeScratchKeyProperties: true,
+    test('rejects conflicting version+buildNumber, newlines in dartDefines, '
+        'invalid versionName, missing projectDir, and missing tool via '
+        'locateWith', () async {
+      const app = AndroidApp(packageName: 'com.example.app');
+
+      // Both version and buildNumber -> ArgumentError.
+      await expectLater(
+        buildAndroidBundle(
+          makeContext(),
+          app,
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+          buildNumber: const FixedBuildNumber(2),
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        buildAndroidApk(
+          makeContext(),
+          app,
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+          buildNumber: const FixedBuildNumber(2),
+        ),
+        throwsArgumentError,
+      );
+
+      // Newline / CR in dartDefines value -> ExitCode.invalidFile.
+      for (final badVal in ['line1\nline2', 'line1\rline2']) {
+        await expectLater(
+          buildAndroidBundle(
+            makeContext(),
+            app,
+            dartDefines: {'KEY': badVal},
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
           ),
         );
+      }
 
-        final res = await buildAndroidBundle(
-          ctx,
-          app,
-          version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
-          useGradle: true,
-          verifyKeystore: false,
-          host: isWindows
-              ? ShipHost.fake(isWindows: true)
-              : ShipHost.fake(isLinux: true),
-        );
-
-        expect(res.artifact.existsSync(), isTrue);
-        final gradleCall = runs.singleWhere(
-          (r) => r.argv.first.contains('gradlew'),
-        );
-        expect(gradleCall.workingDirectory, androidDir.path);
-        expect(
-          gradleCall.argv.first,
-          isWindows ? r'.\gradlew.bat' : './gradlew',
-        );
-        expect(gradleCall.argv[1], 'bundleStagingRelease');
-        expect(gradleCall.argv, contains('-PversionName=1.0.0'));
-        expect(gradleCall.argv, contains('-PversionCode=7'));
-        expect(
-          gradleCall.argv.any((a) => a.startsWith('-PkeyPropertiesPath=')),
-          isTrue,
+      // Invalid androidVersionName -> ExitCode.invalidFile.
+      for (final badName in [
+        '',
+        '   ',
+        '-flag',
+        '1.0\n2.0',
+        '1.0\r2.0',
+        '1\x00',
+      ]) {
+        await expectLater(
+          buildAndroidBundle(
+            makeContext(),
+            app,
+            version: AppVersion(versionName: badName, buildNumber: 1),
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+          reason: 'should reject androidVersionName=${jsonEncode(badName)}',
         );
       }
+
+      // Non-existent projectDir -> ExitCode.invalidFile.
+      await expectLater(
+        buildAndroidBundle(
+          makeContext(),
+          const AndroidApp(
+            packageName: 'com.example.app',
+            projectDir: 'does_not_exist',
+          ),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      // Missing flutter via locateWith -> ExitCode.missingTool before run.
+      var runCalled = false;
+      final noFlutterCtx = makeContext(
+        locateWith:
+            (
+              _, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) => null,
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              runCalled = true;
+              return ExitCode.success;
+            },
+      );
+      await expectLater(
+        buildAndroidBundle(noFlutterCtx, app),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.missingTool,
+          ),
+        ),
+      );
+      expect(runCalled, isFalse);
     });
 
     test('validates pre-flight options and preserves ExitCode.missingTool (3) '
@@ -413,6 +602,115 @@ void main() {
           host: ShipHost.fake(isLinux: true),
         )(ctx);
         expect(code, ExitCode.success);
+      },
+    );
+
+    test('discovers camelCase prodFree APK with stale app-dev-release.apk '
+        'present and never falls back to another flavor', () async {
+      final outDir = Directory(
+        p.join(root.path, 'build', 'app', 'outputs', 'flutter-apk'),
+      )..createSync(recursive: true);
+      _writeFakeApk(File(p.join(outDir.path, 'app-dev-release.apk')));
+
+      const app = AndroidApp(
+        packageName: 'com.example.camel',
+        flavor: 'prodFree',
+      );
+
+      // Only stale app-dev-release.apk present -> MUST NOT fall back to dev!
+      await expectLater(
+        buildAndroidApk(
+          makeContext(),
+          app,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(isA<ShipException>()),
+      );
+
+      // Exact-case app-prodFree-release.apk present alongside stale dev APK.
+      final exactApk = File(p.join(outDir.path, 'app-prodFree-release.apk'));
+      _writeFakeApk(exactApk);
+      final exactRes = await buildAndroidApk(
+        makeContext(),
+        app,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(p.basename(exactRes.artifact.path), 'app-prodFree-release.apk');
+
+      // Lowercase app-prodfree-release.apk present alongside stale dev APK.
+      exactApk.deleteSync();
+      final lowerApk = File(p.join(outDir.path, 'app-prodfree-release.apk'));
+      _writeFakeApk(lowerApk);
+      final lowerRes = await buildAndroidApk(
+        makeContext(),
+        app,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(p.basename(lowerRes.artifact.path), 'app-prodfree-release.apk');
+    });
+
+    test(
+      'splitPerAbi excludes universal APKs and stale flavored APKs',
+      () async {
+        final outDir = Directory(
+          p.join(root.path, 'build', 'app', 'outputs', 'flutter-apk'),
+        )..createSync(recursive: true);
+
+        // Seed stale universal, dev universal, and dev split APKs.
+        _writeFakeApk(File(p.join(outDir.path, 'app-release.apk')));
+        _writeFakeApk(File(p.join(outDir.path, 'app-dev-release.apk')));
+        _writeFakeApk(
+          File(p.join(outDir.path, 'app-dev-arm64-v8a-release.apk')),
+        );
+
+        // Unflavored splitPerAbi with NO unflavored ABI APKs -> fails!
+        const plainApp = AndroidApp(packageName: 'com.example.apks');
+        await expectLater(
+          buildAndroidApk(
+            makeContext(),
+            plainApp,
+            splitPerAbi: true,
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(isA<ShipException>()),
+        );
+
+        // Add unflavored ABI APKs -> returns ONLY unflavored ABI APKs.
+        _writeFakeApk(File(p.join(outDir.path, 'app-arm64-v8a-release.apk')));
+        _writeFakeApk(File(p.join(outDir.path, 'app-x86_64-release.apk')));
+        final plainRes = await buildAndroidApk(
+          makeContext(),
+          plainApp,
+          splitPerAbi: true,
+          host: ShipHost.fake(isLinux: true),
+        );
+        expect(
+          plainRes.artifacts.map((f) => p.basename(f.path)),
+          ['app-arm64-v8a-release.apk', 'app-x86_64-release.apk'],
+        );
+
+        // Flavored splitPerAbi excludes universal app-prodFree-release.apk and
+        // other flavors.
+        _writeFakeApk(File(p.join(outDir.path, 'app-prodFree-release.apk')));
+        _writeFakeApk(
+          File(p.join(outDir.path, 'app-prodFree-arm64-v8a-release.apk')),
+        );
+        _writeFakeApk(
+          File(p.join(outDir.path, 'app-prodFree-armeabi-v7a-release.apk')),
+        );
+        final flavoredRes = await buildAndroidApk(
+          makeContext(),
+          const AndroidApp(packageName: 'com.example.apks', flavor: 'prodFree'),
+          splitPerAbi: true,
+          host: ShipHost.fake(isLinux: true),
+        );
+        expect(
+          flavoredRes.artifacts.map((f) => p.basename(f.path)),
+          [
+            'app-prodFree-arm64-v8a-release.apk',
+            'app-prodFree-armeabi-v7a-release.apk',
+          ],
+        );
       },
     );
   });

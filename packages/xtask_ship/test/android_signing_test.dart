@@ -34,6 +34,7 @@ void main() {
     Map<String, String> env = const {},
     StartProcess? startWith,
     CaptureProcess? collectWith,
+    LocateExecutable? locateWith,
     bool Function()? isInterrupted,
   }) => VerbContext(
     args: const [],
@@ -53,6 +54,7 @@ void main() {
           stdin,
         }) async => ExitCode.success,
     collectWith: collectWith,
+    locateWith: locateWith,
     isInterrupted: isInterrupted,
   );
 
@@ -92,7 +94,31 @@ void main() {
       custom.validate();
       expect(custom, const PlayTrack.custom('qa-staging_2.0'));
 
-      for (final bad in ['../evil', 'a/b', r'a\b', 'bad track', 'a..b', '-x']) {
+      for (final formFactor in [
+        'wear:production',
+        'automotive:beta',
+        'tv:qa',
+        'google_play_games_pc:production',
+      ]) {
+        final track = PlayTrack.custom(formFactor);
+        expect(track.isValid, isTrue, reason: 'should accept `$formFactor`');
+        track.validate();
+      }
+
+      for (final bad in [
+        '../evil',
+        'a/b',
+        r'a\b',
+        'bad track',
+        'a..b',
+        '-x',
+        ':production',
+        'wear:',
+        'wear:prod:extra',
+        'wear:-bad',
+        'wear:.hidden',
+        'wear:a..b',
+      ]) {
         final track = PlayTrack.custom(bad);
         expect(track.isValid, isFalse, reason: 'should reject `$bad`');
         expect(
@@ -104,6 +130,33 @@ void main() {
               ExitCode.invalidFile,
             ),
           ),
+        );
+      }
+    });
+
+    test('validateAndroidFlavor enforces Gradle Java identifiers and rejects '
+        'hyphens', () {
+      for (final ok in ['prod', 'prodFree', 'staging_2', 'A']) {
+        expect(validateAndroidFlavor(ok), ok);
+      }
+      for (final bad in [
+        'prod-free',
+        '1prod',
+        '_leading',
+        'bad flavor',
+        '../evil',
+        '',
+      ]) {
+        expect(
+          () => validateAndroidFlavor(bad),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+          reason: 'should reject flavor `$bad`',
         );
       }
     });
@@ -415,6 +468,8 @@ void main() {
             ksPath = session.keystoreFile.path;
             propsPath = session.keyPropertiesFile?.path;
             expect(propsPath, isNotNull);
+            expect(session.env[androidKeyPropertiesPathEnvVar], propsPath);
+            expect(session.env[gradleKeyPropertiesProjectEnvVar], propsPath);
             final propsText = session.keyPropertiesFile!.readAsStringSync();
             expect(
               propsText,
@@ -473,6 +528,14 @@ void main() {
           expect(session.keystoreFile.existsSync(), isTrue);
           expect(session.keyPropertiesFile!.existsSync(), isTrue);
           expect(session.env['ANDROID_KEY_ALIAS'], 'win-alias');
+          expect(
+            session.env[androidKeyPropertiesPathEnvVar],
+            session.keyPropertiesFile!.path,
+          );
+          expect(
+            session.env[gradleKeyPropertiesProjectEnvVar],
+            session.keyPropertiesFile!.path,
+          );
         },
         verifyKeystore: false,
         host: ShipHost.fake(isWindows: true),
@@ -521,7 +584,8 @@ void main() {
         ),
       );
 
-      // Wrong password -> SecretException (2) with password redacted.
+      // Wrong password -> SecretException (2) with password and keyAlias
+      // redacted.
       final badPassCtx = makeContext(
         collectWith:
             (
@@ -535,7 +599,9 @@ void main() {
             }) async => (
               exitCode: ExitCode.taskFailed,
               stdout: '',
-              stderr: 'keystore password $secretPass was incorrect',
+              stderr:
+                  'keystore password $secretPass for alias upload was '
+                  'incorrect',
             ),
       );
       await expectLater(
@@ -553,12 +619,60 @@ void main() {
                 'no password leak',
                 isNot(contains(secretPass)),
               )
+              .having(
+                (e) => e.message,
+                'no alias leak',
+                isNot(contains('upload')),
+              )
               .having((e) => e.message, 'redacted', contains('<redacted>')),
         ),
       );
+
+      // Missing keytool via context.which (locateWith) fails before capture.
+      var captureCalled = false;
+      final missingWhichCtx = makeContext(
+        locateWith:
+            (
+              _, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) => null,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              captureCalled = true;
+              return (exitCode: ExitCode.success, stdout: '', stderr: '');
+            },
+      );
+      await expectLater(
+        withAndroidSigning(
+          missingWhichCtx,
+          cfg,
+          (_) async => 0,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.missingTool,
+          ),
+        ),
+      );
+      expect(captureCalled, isFalse);
     });
 
-    test('refuses unsafe keyAlias and colliding env var names', () async {
+    test('refuses unsafe keyAlias, colliding env var names (case-insensitively '
+        'on Windows), and keystoreFileName == key.properties', () async {
       final ctx = makeContext();
       await expectLater(
         withAndroidSigning(
@@ -593,6 +707,79 @@ void main() {
         ),
         throwsA(isA<SecretException>()),
       );
+
+      // Case-insensitive env collision rejected on Windows, allowed on POSIX.
+      const mixedCaseCfg = AndroidKeystoreConfig(
+        keystore: InlineSecret('ks'),
+        storePassword: InlineSecret('pass'),
+        keyAlias: InlineSecret('upload'),
+        keyPassword: InlineSecret('pass'),
+        storePathEnv: 'SIGN_VAR',
+        storePasswordEnv: 'sign_var',
+      );
+      await expectLater(
+        withAndroidSigning(
+          ctx,
+          mixedCaseCfg,
+          (_) async => 0,
+          verifyKeystore: false,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        throwsA(isA<SecretException>()),
+      );
+      expect(
+        await withAndroidSigning(
+          ctx,
+          mixedCaseCfg,
+          (s) async => s.env.length,
+          verifyKeystore: false,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        4,
+      );
+
+      // Refuses keystoreFileName == key.properties (any case) when
+      // writeScratchKeyProperties is true.
+      for (final badName in ['key.properties', 'KEY.PROPERTIES']) {
+        await expectLater(
+          withAndroidSigning(
+            ctx,
+            AndroidKeystoreConfig(
+              keystore: const InlineSecret('ks'),
+              storePassword: const InlineSecret('pass'),
+              keyAlias: const InlineSecret('upload'),
+              keyPassword: const InlineSecret('pass'),
+              writeScratchKeyProperties: true,
+              keystoreFileName: badName,
+            ),
+            (_) async => 0,
+            verifyKeystore: false,
+            host: ShipHost.fake(isWindows: true),
+          ),
+          throwsA(isA<SecretException>()),
+          reason: 'should reject keystoreFileName `$badName`',
+        );
+      }
+
+      // Refuses env collision with ANDROID_KEY_PROPERTIES_PATH when
+      // writeScratchKeyProperties is true.
+      await expectLater(
+        withAndroidSigning(
+          ctx,
+          const AndroidKeystoreConfig(
+            keystore: InlineSecret('ks'),
+            storePassword: InlineSecret('pass'),
+            keyAlias: InlineSecret('upload'),
+            keyPassword: InlineSecret('pass'),
+            storePathEnv: 'android_key_properties_path',
+            writeScratchKeyProperties: true,
+          ),
+          (_) async => 0,
+          verifyKeystore: false,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        throwsA(isA<SecretException>()),
+      );
     });
   });
 
@@ -617,7 +804,11 @@ void main() {
               stdin,
             }) async {
               ran.add(argv);
-              return (exitCode: ExitCode.success, stdout: 'ok', stderr: '');
+              return (
+                exitCode: ExitCode.success,
+                stdout: argv.first == 'jarsigner' ? 'jar verified.\n' : 'ok',
+                stderr: '',
+              );
             },
       );
 
@@ -625,7 +816,14 @@ void main() {
       await verifyAndroidSignature(okCtx, 'app-release.aab');
       expect(ran, [
         ['apksigner', 'verify', apk.path],
-        ['jarsigner', '-verify', '-strict', aab.path],
+        [
+          'jarsigner',
+          '-J-Duser.language=en',
+          '-J-Duser.country=US',
+          '-verify',
+          '-strict',
+          aab.path,
+        ],
       ]);
 
       // Missing apksigner preserves exit 3 by default.
@@ -729,6 +927,143 @@ void main() {
         ),
       );
       expect(badSigTools, ['apksigner']);
+    });
+
+    test('uses locateWith for fallbackToJarsigner without invoking missing '
+        'apksigner', () async {
+      final apk = File(p.join(root.path, 'fallback.apk'))
+        ..writeAsBytesSync([1, 2, 3]);
+      final invoked = <List<String>>[];
+
+      final ctx = makeContext(
+        locateWith:
+            (
+              exe, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) => exe == 'jarsigner' ? '/usr/bin/jarsigner' : null,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              if (argv.first == 'apksigner') {
+                fail('should not invoke missing apksigner when which is null');
+              }
+              invoked.add(argv);
+              return (
+                exitCode: ExitCode.success,
+                stdout: 'jar verified.\n',
+                stderr: '',
+              );
+            },
+      );
+
+      await expectLater(
+        verifyAndroidSignature(ctx, apk.path),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.missingTool,
+          ),
+        ),
+      );
+      expect(invoked, isEmpty);
+
+      await verifyAndroidSignature(ctx, apk.path, fallbackToJarsigner: true);
+      expect(invoked, [
+        [
+          'jarsigner',
+          '-J-Duser.language=en',
+          '-J-Duser.country=US',
+          '-verify',
+          '-strict',
+          apk.path,
+        ],
+      ]);
+    });
+
+    test('handles jarsigner exit 4 for self-signed upload keystores and '
+        'rejects unsigned, expired, weak, disabled, or exit 16 jars', () async {
+      final aab = File(p.join(root.path, 'signed.aab'))
+        ..writeAsBytesSync([1, 2, 3]);
+
+      VerbContext jarsignerCtx(int code, String stdout, {String stderr = ''}) =>
+          makeContext(
+            collectWith:
+                (
+                  argv, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async => (exitCode: code, stdout: stdout, stderr: stderr),
+          );
+
+      // Exit 4 with self-signed certificate warning and `jar verified` -> OK!
+      await verifyAndroidSignature(
+        jarsignerCtx(
+          4,
+          'jar verified.\n\nWarning:\n'
+          'This jar contains entries whose certificate chain is invalid.\n'
+          'The signer certificate is self-signed.\n',
+        ),
+        aab.path,
+      );
+
+      // Exit 0 without `jar verified` or with `jar is unsigned` -> REJECTED!
+      for (final badCase in const <(int, String)>[
+        (0, 'jar is unsigned.\n'),
+        (0, 'unexpected output\n'),
+        (4, 'jar is unsigned.\n'),
+        (4, 'jar verified.\nWarning: The signer certificate has expired.\n'),
+        (
+          4,
+          'jar verified.\nWarning: The signer certificate is not yet valid.\n',
+        ),
+        (
+          4,
+          'jar verified.\nWarning: SHA-1 digest algorithm is considered '
+              'disabled.\n',
+        ),
+        (
+          4,
+          'jar verified.\nWarning: 1024-bit RSA key is considered a weak '
+              'security risk.\n',
+        ),
+        (16, 'jar verified.\nThis jar contains unsigned entries.\n'),
+        (1, 'jarsigner: java.lang.SecurityException: invalid SHA-256 digest\n'),
+        (8, 'jar verified.\n'),
+        (32, 'jar verified.\n'),
+        (64, 'jar verified.\n'),
+      ]) {
+        await expectLater(
+          verifyAndroidSignature(
+            jarsignerCtx(badCase.$1, badCase.$2),
+            aab.path,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.taskFailed,
+            ),
+          ),
+          reason:
+              'should reject exit=${badCase.$1} '
+              'stdout=${jsonEncode(badCase.$2)}',
+        );
+      }
     });
   });
 }
