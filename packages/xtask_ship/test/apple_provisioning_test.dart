@@ -95,9 +95,19 @@ void main() {
           AppleCertificateType.development: 'DEVELOPMENT',
           AppleCertificateType.developerIdApplication:
               'DEVELOPER_ID_APPLICATION',
+          AppleCertificateType.developerIdKext: 'DEVELOPER_ID_KEXT',
           AppleCertificateType.macAppDistribution: 'MAC_APP_DISTRIBUTION',
           AppleCertificateType.macInstallerDistribution:
               'MAC_INSTALLER_DISTRIBUTION',
+          AppleCertificateType.macAppDevelopment: 'MAC_APP_DEVELOPMENT',
+          AppleCertificateType.passTypeId: 'PASS_TYPE_ID',
+          AppleCertificateType.passTypeIdWithNfc: 'PASS_TYPE_ID_WITH_NFC',
+          AppleCertificateType.applePay: 'APPLE_PAY',
+          AppleCertificateType.applePayMerchantIdentity:
+              'APPLE_PAY_MERCHANT_IDENTITY',
+          AppleCertificateType.applePayPspIdentity: 'APPLE_PAY_PSP_IDENTITY',
+          AppleCertificateType.applePayRsa: 'APPLE_PAY_RSA',
+          AppleCertificateType.identityAccess: 'IDENTITY_ACCESS',
         },
       );
       for (final type in AppleCertificateType.values) {
@@ -116,14 +126,30 @@ void main() {
           AppleProfileType.iosAppStore: 'IOS_APP_STORE',
           AppleProfileType.iosAppAdhoc: 'IOS_APP_ADHOC',
           AppleProfileType.iosAppDevelopment: 'IOS_APP_DEVELOPMENT',
+          AppleProfileType.iosAppInhouse: 'IOS_APP_INHOUSE',
+          AppleProfileType.tvosAppDevelopment: 'TVOS_APP_DEVELOPMENT',
+          AppleProfileType.tvosAppStore: 'TVOS_APP_STORE',
+          AppleProfileType.tvosAppAdhoc: 'TVOS_APP_ADHOC',
+          AppleProfileType.tvosAppInhouse: 'TVOS_APP_INHOUSE',
           AppleProfileType.macAppStore: 'MAC_APP_STORE',
           AppleProfileType.macAppDirect: 'MAC_APP_DIRECT',
           AppleProfileType.macAppDevelopment: 'MAC_APP_DEVELOPMENT',
+          AppleProfileType.macCatalystAppDevelopment:
+              'MAC_CATALYST_APP_DEVELOPMENT',
+          AppleProfileType.macCatalystAppStore: 'MAC_CATALYST_APP_STORE',
+          AppleProfileType.macCatalystAppDirect: 'MAC_CATALYST_APP_DIRECT',
         },
       );
       expect(AppleProfileType.iosAppStore.requiresDevices, isFalse);
+      expect(AppleProfileType.iosAppInhouse.requiresDevices, isFalse);
       expect(AppleProfileType.iosAppAdhoc.requiresDevices, isTrue);
       expect(AppleProfileType.iosAppDevelopment.requiresDevices, isTrue);
+      expect(AppleProfileType.tvosAppDevelopment.requiresDevices, isTrue);
+      expect(AppleProfileType.tvosAppAdhoc.requiresDevices, isTrue);
+      expect(AppleProfileType.tvosAppStore.requiresDevices, isFalse);
+      expect(AppleProfileType.tvosAppInhouse.requiresDevices, isFalse);
+      expect(AppleProfileType.tvosAppStore.isMacOs, isFalse);
+      expect(AppleProfileType.tvosAppStore.fileExtension, 'mobileprovision');
       expect(AppleProfileType.macAppStore.isMacOs, isTrue);
       expect(AppleProfileType.macAppStore.fileExtension, 'provisionprofile');
       expect(AppleProfileType.iosAppStore.fileExtension, 'mobileprovision');
@@ -132,6 +158,22 @@ void main() {
         AppleProfileType.macAppDevelopment.devicePlatform,
         AppleDevicePlatform.macOs,
       );
+      expect(AppleProfileType.macCatalystAppDevelopment.isMacOs, isTrue);
+      expect(
+        AppleProfileType.macCatalystAppDevelopment.requiresDevices,
+        isTrue,
+      );
+      expect(
+        AppleProfileType.macCatalystAppDevelopment.devicePlatform,
+        AppleDevicePlatform.macOs,
+      );
+      expect(
+        AppleProfileType.macCatalystAppStore.fileExtension,
+        'provisionprofile',
+      );
+      expect(AppleProfileType.macCatalystAppStore.requiresDevices, isFalse);
+      expect(AppleProfileType.macCatalystAppDirect.isMacOs, isTrue);
+      expect(AppleProfileType.macCatalystAppDirect.requiresDevices, isFalse);
 
       expect(AppleDevicePlatform.ios.apiValue, 'IOS');
       expect(AppleDevicePlatform.macOs.apiValue, 'MAC_OS');
@@ -144,6 +186,128 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test(
+      'tolerates unknown future ASC enum values in AscCertificate, '
+      'AscProfile, and AscDevice',
+      () async {
+        final cert = AscCertificate.fromApiJson({
+          'id': 'CERT_FUTURE',
+          'type': 'certificates',
+          'attributes': {
+            'name': 'Future Cert',
+            'certificateType': 'DEVELOPER_ID_APPLICATION_G2',
+            'serialNumber': 'DEADBEEF',
+          },
+        });
+        expect(cert.certificateType, isNull);
+        expect(cert.rawCertificateType, 'DEVELOPER_ID_APPLICATION_G2');
+        expect('$cert', contains('DEVELOPER_ID_APPLICATION_G2'));
+
+        final profile = AscProfile.fromApiJson({
+          'id': 'PROF_FUTURE',
+          'type': 'profiles',
+          'attributes': {
+            'name': 'VisionOS Store',
+            'profileType': 'VISIONOS_APP_STORE',
+            'profileState': 'ACTIVE',
+            'uuid': 'u-vision',
+          },
+        });
+        expect(profile.profileType, isNull);
+        expect(profile.rawProfileType, 'VISIONOS_APP_STORE');
+        expect('$profile', contains('VISIONOS_APP_STORE'));
+
+        final device = AscDevice.fromApiJson({
+          'id': 'DEV_FUTURE',
+          'type': 'devices',
+          'attributes': {
+            'name': 'Apple Vision Pro',
+            'udid': '00008112-0011223344556677',
+            'platform': 'VISION_OS',
+            'status': 'ENABLED',
+          },
+        });
+        expect(device.platform, isNull);
+        expect(device.rawPlatform, 'VISION_OS');
+        expect('$device', contains('VISION_OS'));
+
+        // Unfiltered listing across real-world mixed resources must never fail.
+        final client = makeClient((request) async {
+          if (request.uri.path.endsWith('/certificates')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'C_KNOWN',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Pass Cert',
+                    'certificateType': 'PASS_TYPE_ID_WITH_NFC',
+                    'serialNumber': '1111',
+                  },
+                },
+                {
+                  'id': 'C_UNKNOWN',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Future Cert',
+                    'certificateType': 'FUTURE_APPLE_CERT_2030',
+                    'serialNumber': '2222',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.uri.path.endsWith('/profiles')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'P_UNKNOWN',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'Future Profile',
+                    'profileType': 'FUTURE_PROFILE_2030',
+                    'profileState': 'ACTIVE',
+                    'uuid': 'u-f',
+                  },
+                },
+              ],
+            });
+          }
+          return _jsonResponse({
+            'data': [
+              {
+                'id': 'D_UNKNOWN',
+                'type': 'devices',
+                'attributes': {
+                  'name': 'Future Device',
+                  'udid': '00008112-0011223344556677',
+                  'platform': 'FUTURE_OS',
+                  'status': 'ENABLED',
+                },
+              },
+            ],
+          });
+        });
+
+        final certs = await client.listCertificates(makeContext());
+        expect(certs.map((c) => c.id), ['C_KNOWN', 'C_UNKNOWN']);
+        expect(
+          certs.first.certificateType,
+          AppleCertificateType.passTypeIdWithNfc,
+        );
+        expect(certs.last.certificateType, isNull);
+        expect(certs.last.rawCertificateType, 'FUTURE_APPLE_CERT_2030');
+
+        final profiles = await client.listProfiles(makeContext());
+        expect(profiles.single.profileType, isNull);
+        expect(profiles.single.rawProfileType, 'FUTURE_PROFILE_2030');
+
+        final devices = await client.listDevices(makeContext());
+        expect(devices.single.platform, isNull);
+        expect(devices.single.rawPlatform, 'FUTURE_OS');
+      },
+    );
 
     test(
       'parses AscCertificate and AscProfile payloads and decodes base64',
@@ -496,143 +660,257 @@ void main() {
         throwsA(isA<ShipException>()),
       );
     });
-  });
 
-  group('OpenSSL helpers', () {
-    test('generateRsaCsr locks key 0600, emits CI mask, cleans temp files, '
-        'and preserves ExitCode.missingTool', () async {
-      final runCalls = <List<String>>[];
-      List<String>? opensslArgv;
-      String? keyFilePath;
-      String? csrFilePath;
+    test(
+      'createProfile validates deviceIds against profileType.requiresDevices '
+      'pre-flight without sending HTTP requests',
+      () async {
+        var httpCalls = 0;
+        final client = makeClient((_) async {
+          httpCalls++;
+          return _jsonResponse({});
+        });
 
-      final ctx = makeContext(
-        env: const {'GITHUB_ACTIONS': 'true'},
-        startWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              runCalls.add(argv);
-              return ExitCode.success;
-            },
-        collectWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              opensslArgv = argv;
-              keyFilePath = argv[argv.indexOf('-keyout') + 1];
-              csrFilePath = argv[argv.indexOf('-out') + 1];
-              File(keyFilePath!).writeAsStringSync(
-                '-----BEGIN PRIVATE KEY-----\n'
-                'SECRET_KEY_BODY\n'
-                '-----END PRIVATE KEY-----\n',
-              );
-              File(csrFilePath!).writeAsStringSync(
-                '-----BEGIN CERTIFICATE REQUEST-----\n'
-                'CSR_BODY\n'
-                '-----END CERTIFICATE REQUEST-----\n',
-              );
-              return (exitCode: ExitCode.success, stdout: '', stderr: '');
-            },
-      );
-
-      final result = await generateRsaCsr(
-        ctx,
-        scratch,
-        commonName: 'Example Distribution',
-        email: 'ci@example.com',
-        host: ShipHost.fake(isLinux: true),
-      );
-
-      expect(result.privateKeyPem, contains('SECRET_KEY_BODY'));
-      expect(result.csrPem, contains('CSR_BODY'));
-      expect(
-        runCalls.any(
-          (a) =>
-              a.length == 3 &&
-              a[0] == 'chmod' &&
-              a[1] == '0600' &&
-              a[2] == keyFilePath,
-        ),
-        isTrue,
-      );
-      expect(
-        opensslArgv,
-        containsAllInOrder([
-          'openssl',
-          'req',
-          '-new',
-          '-newkey',
-          'rsa:2048',
-          '-nodes',
-        ]),
-      );
-      expect(
-        opensslArgv,
-        contains('/CN=Example Distribution/emailAddress=ci@example.com'),
-      );
-      expect(logs, contains('::add-mask::SECRET_KEY_BODY'));
-      // Temporary files must be deleted after returning.
-      expect(File(keyFilePath!).existsSync(), isFalse);
-      expect(File(csrFilePath!).existsSync(), isFalse);
-
-      // Rejects subject injection.
-      await expectLater(
-        () => generateRsaCsr(ctx, scratch, commonName: 'Bad/O=Injected'),
-        throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.invalidFile,
+        await expectLater(
+          () => client.createProfile(
+            makeContext(),
+            name: 'AdHoc Missing Devices',
+            profileType: AppleProfileType.iosAppAdhoc,
+            bundleIdId: 'BID_MAIN',
+            certificateIds: const ['C1'],
           ),
-        ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        await expectLater(
+          () => client.createProfile(
+            makeContext(),
+            name: 'AppStore Unexpected Devices',
+            profileType: AppleProfileType.iosAppStore,
+            bundleIdId: 'BID_MAIN',
+            certificateIds: const ['C1'],
+            deviceIds: const ['DEV1'],
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        expect(httpCalls, 0);
+      },
+    );
+
+    test('detects pagination cycles via AscApiClient.getPaginated', () async {
+      final client = makeClient(
+        (_) async => _jsonResponse({
+          'data': [
+            {
+              'id': 'C1',
+              'type': 'certificates',
+              'attributes': {
+                'name': 'Cert 1',
+                'certificateType': 'DISTRIBUTION',
+                'serialNumber': '1111',
+              },
+            },
+          ],
+          'links': {
+            'next':
+                'https://api.appstoreconnect.apple.com/v1/certificates?limit=200',
+          },
+        }),
       );
 
-      // Preserves ExitCode.missingTool when openssl is missing.
-      final missingCtx = makeContext(
-        collectWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async => (
-              exitCode: ExitCode.missingTool,
-              stdout: '',
-              stderr: 'openssl not found',
-            ),
-      );
       await expectLater(
-        () => generateRsaCsr(
-          missingCtx,
-          scratch,
-          commonName: 'Example',
-          host: ShipHost.fake(isLinux: true),
-        ),
+        () => client.listCertificates(makeContext()),
         throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.missingTool,
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('cycle'),
           ),
         ),
       );
     });
+  });
+
+  group('OpenSSL helpers', () {
+    test(
+      'generateRsaCsr locks key 0600, emits CI mask, passes MSYS2 env '
+      'guards, cleans temp files, and preserves ExitCode.missingTool',
+      () async {
+        final runCalls = <List<String>>[];
+        List<String>? opensslArgv;
+        Map<String, String>? opensslEnv;
+        String? keyFilePath;
+        String? csrFilePath;
+
+        final ctx = makeContext(
+          env: const {'GITHUB_ACTIONS': 'true'},
+          startWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                runCalls.add(argv);
+                return ExitCode.success;
+              },
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                opensslArgv = argv;
+                opensslEnv = env;
+                keyFilePath = argv[argv.indexOf('-keyout') + 1];
+                csrFilePath = argv[argv.indexOf('-out') + 1];
+                File(keyFilePath!).writeAsStringSync(
+                  '-----BEGIN PRIVATE KEY-----\n'
+                  'SECRET_KEY_BODY\n'
+                  '-----END PRIVATE KEY-----\n',
+                );
+                File(csrFilePath!).writeAsStringSync(
+                  '-----BEGIN CERTIFICATE REQUEST-----\n'
+                  'CSR_BODY\n'
+                  '-----END CERTIFICATE REQUEST-----\n',
+                );
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
+
+        final result = await generateRsaCsr(
+          ctx,
+          scratch,
+          commonName: 'Example Distribution',
+          email: 'ci@example.com',
+          host: ShipHost.fake(isLinux: true),
+        );
+
+        expect(result.privateKeyPem, contains('SECRET_KEY_BODY'));
+        expect(result.csrPem, contains('CSR_BODY'));
+        expect(
+          runCalls.any(
+            (a) =>
+                a.length == 3 &&
+                a[0] == 'chmod' &&
+                a[1] == '0600' &&
+                a[2] == keyFilePath,
+          ),
+          isTrue,
+        );
+        expect(
+          opensslArgv,
+          containsAllInOrder([
+            'openssl',
+            'req',
+            '-new',
+            '-newkey',
+            'rsa:2048',
+            '-nodes',
+          ]),
+        );
+        expect(
+          opensslArgv,
+          contains('/CN=Example Distribution/emailAddress=ci@example.com'),
+        );
+        expect(opensslEnv, const {
+          'MSYS_NO_PATHCONV': '1',
+          'MSYS2_ARG_CONV_EXCL': '*',
+        });
+        expect(logs, contains('::add-mask::SECRET_KEY_BODY'));
+        // Temporary files must be deleted after returning.
+        expect(File(keyFilePath!).existsSync(), isFalse);
+        expect(File(csrFilePath!).existsSync(), isFalse);
+
+        // Rejects subject injection (`/`, `\`, `+`, `=`).
+        for (final badCn in const [
+          'Bad/O=Injected',
+          r'Bad\O=Injected',
+          'Bad+O',
+          'Bad=Value',
+        ]) {
+          await expectLater(
+            () => generateRsaCsr(ctx, scratch, commonName: badCn),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.invalidFile,
+              ),
+            ),
+            reason: 'should reject subject field `$badCn`',
+          );
+        }
+        await expectLater(
+          () => generateRsaCsr(
+            ctx,
+            scratch,
+            commonName: 'Valid CN',
+            email: 'ci+tag@example.com',
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        // Preserves ExitCode.missingTool when openssl is missing.
+        final missingCtx = makeContext(
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async => (
+                exitCode: ExitCode.missingTool,
+                stdout: '',
+                stderr: 'openssl not found',
+              ),
+        );
+        await expectLater(
+          () => generateRsaCsr(
+            missingCtx,
+            scratch,
+            commonName: 'Example',
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.missingTool,
+            ),
+          ),
+        );
+      },
+    );
 
     test(
       'buildPkcs12 passes password strictly via env:XTASK_P12_EXPORT_PASS '
@@ -701,6 +979,24 @@ void main() {
         expect(p12Bytes, Uint8List.fromList([0x30, 0x82, 0x05, 0xaa]));
         expect(certPemContent, startsWith('-----BEGIN CERTIFICATE-----\n'));
         expect(certPemContent, contains('-----END CERTIFICATE-----'));
+
+        // Must explicitly pass macOS-compatible PBE/MAC flags without `-legacy`
+        // so both OpenSSL 3/4 and macOS LibreSSL produce importable `.p12`s.
+        expect(
+          opensslArgv,
+          containsAllInOrder([
+            'openssl',
+            'pkcs12',
+            '-export',
+            '-certpbe',
+            'PBE-SHA1-3DES',
+            '-keypbe',
+            'PBE-SHA1-3DES',
+            '-macalg',
+            'sha1',
+          ]),
+        );
+        expect(opensslArgv, isNot(contains('-legacy')));
 
         // Password must NEVER appear in argv; uses env:XTASK_P12_EXPORT_PASS.
         expect(

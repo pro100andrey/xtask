@@ -10,12 +10,11 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'asc_auth.dart';
 import 'http_transport.dart';
 import 'platform.dart';
 import 'secret.dart';
-
-final _safeResourceId = RegExp(r'^[A-Za-z0-9._-]+$');
 
 /// App Store Connect signing certificate types.
 enum AppleCertificateType {
@@ -35,11 +34,38 @@ enum AppleCertificateType {
   /// notarization outside the Mac App Store).
   developerIdApplication('DEVELOPER_ID_APPLICATION'),
 
+  /// macOS Developer ID Kernel Extension certificate.
+  developerIdKext('DEVELOPER_ID_KEXT'),
+
   /// Mac App Store distribution certificate.
   macAppDistribution('MAC_APP_DISTRIBUTION'),
 
   /// Mac App Store `.pkg` installer distribution certificate.
-  macInstallerDistribution('MAC_INSTALLER_DISTRIBUTION');
+  macInstallerDistribution('MAC_INSTALLER_DISTRIBUTION'),
+
+  /// Legacy Mac App Development certificate.
+  macAppDevelopment('MAC_APP_DEVELOPMENT'),
+
+  /// Apple Wallet Pass Type ID certificate.
+  passTypeId('PASS_TYPE_ID'),
+
+  /// Apple Wallet Pass Type ID with NFC certificate.
+  passTypeIdWithNfc('PASS_TYPE_ID_WITH_NFC'),
+
+  /// Apple Pay Payment Processing certificate.
+  applePay('APPLE_PAY'),
+
+  /// Apple Pay Merchant Identity certificate.
+  applePayMerchantIdentity('APPLE_PAY_MERCHANT_IDENTITY'),
+
+  /// Apple Pay Payment Service Provider (PSP) Identity certificate.
+  applePayPspIdentity('APPLE_PAY_PSP_IDENTITY'),
+
+  /// Apple Pay RSA Payment Processing certificate.
+  applePayRsa('APPLE_PAY_RSA'),
+
+  /// Apple Identity Access certificate.
+  identityAccess('IDENTITY_ACCESS');
 
   const AppleCertificateType(this.apiValue);
 
@@ -75,6 +101,21 @@ enum AppleProfileType {
   /// iOS Development profile (requires registered devices).
   iosAppDevelopment('IOS_APP_DEVELOPMENT'),
 
+  /// iOS Enterprise In-House distribution profile.
+  iosAppInhouse('IOS_APP_INHOUSE'),
+
+  /// tvOS Development profile (requires registered devices).
+  tvosAppDevelopment('TVOS_APP_DEVELOPMENT'),
+
+  /// tvOS App Store distribution profile.
+  tvosAppStore('TVOS_APP_STORE'),
+
+  /// tvOS Ad Hoc distribution profile (requires registered devices).
+  tvosAppAdhoc('TVOS_APP_ADHOC'),
+
+  /// tvOS Enterprise In-House distribution profile.
+  tvosAppInhouse('TVOS_APP_INHOUSE'),
+
   /// Mac App Store distribution profile.
   macAppStore('MAC_APP_STORE'),
 
@@ -82,7 +123,16 @@ enum AppleProfileType {
   macAppDirect('MAC_APP_DIRECT'),
 
   /// macOS Development profile (requires registered devices).
-  macAppDevelopment('MAC_APP_DEVELOPMENT');
+  macAppDevelopment('MAC_APP_DEVELOPMENT'),
+
+  /// Mac Catalyst Development profile (requires registered devices).
+  macCatalystAppDevelopment('MAC_CATALYST_APP_DEVELOPMENT'),
+
+  /// Mac Catalyst App Store distribution profile.
+  macCatalystAppStore('MAC_CATALYST_APP_STORE'),
+
+  /// Mac Catalyst Developer ID direct-distribution profile.
+  macCatalystAppDirect('MAC_CATALYST_APP_DIRECT');
 
   const AppleProfileType(this.apiValue);
 
@@ -90,15 +140,23 @@ enum AppleProfileType {
   final String apiValue;
 
   /// Whether profiles of this type belong to macOS (`.provisionprofile`) rather
-  /// than iOS (`.mobileprovision`).
+  /// than iOS/tvOS (`.mobileprovision`).
   bool get isMacOs =>
-      this == macAppStore || this == macAppDirect || this == macAppDevelopment;
+      this == macAppStore ||
+      this == macAppDirect ||
+      this == macAppDevelopment ||
+      this == macCatalystAppDevelopment ||
+      this == macCatalystAppStore ||
+      this == macCatalystAppDirect;
 
   /// Whether profiles of this type include registered device IDs.
   bool get requiresDevices =>
       this == iosAppAdhoc ||
       this == iosAppDevelopment ||
-      this == macAppDevelopment;
+      this == tvosAppDevelopment ||
+      this == tvosAppAdhoc ||
+      this == macAppDevelopment ||
+      this == macCatalystAppDevelopment;
 
   /// Platform of devices associated with this profile type.
   AppleDevicePlatform get devicePlatform =>
@@ -160,14 +218,28 @@ enum AppleDevicePlatform {
 /// An App Store Connect signing certificate resource.
 final class AscCertificate {
   /// Creates an [AscCertificate].
+  ///
+  /// When [certificateType] is `null` (for an unrecognized future App Store
+  /// Connect certificate type), [rawCertificateType] must be non-empty.
   AscCertificate({
     required this.id,
     required this.name,
     required this.certificateType,
     required this.serialNumber,
+    String? rawCertificateType,
     DateTime? expirationDate,
     this.certificateContentBase64,
-  }) : expirationDate = expirationDate?.toUtc();
+  }) : rawCertificateType =
+           rawCertificateType ?? certificateType?.apiValue ?? '',
+       expirationDate = expirationDate?.toUtc() {
+    if (this.rawCertificateType.trim().isEmpty) {
+      throw ArgumentError.value(
+        rawCertificateType,
+        'rawCertificateType',
+        'must be non-empty when certificateType is null',
+      );
+    }
+  }
 
   /// Parses an [AscCertificate] from an App Store Connect JSON:API resource
   /// object.
@@ -193,7 +265,8 @@ final class AscCertificate {
     return AscCertificate(
       id: id,
       name: name,
-      certificateType: AppleCertificateType.fromApiValue(rawType),
+      certificateType: AppleCertificateType.tryFromApiValue(rawType),
+      rawCertificateType: rawType,
       serialNumber: serialNumber,
       expirationDate: expirationDate,
       certificateContentBase64: content,
@@ -206,8 +279,12 @@ final class AscCertificate {
   /// Certificate display name.
   final String name;
 
-  /// Signing certificate type.
-  final AppleCertificateType certificateType;
+  /// Known signing certificate type, or `null` if App Store Connect returned an
+  /// unrecognized future value (preserved verbatim in [rawCertificateType]).
+  final AppleCertificateType? certificateType;
+
+  /// Raw App Store Connect `certificateType` API string.
+  final String rawCertificateType;
 
   /// Hex certificate serial number.
   final String serialNumber;
@@ -238,7 +315,7 @@ final class AscCertificate {
 
   @override
   String toString() =>
-      'AscCertificate(id: $id, type: ${certificateType.apiValue}, '
+      'AscCertificate(id: $id, type: $rawCertificateType, '
       'serialNumber: $serialNumber)';
 }
 
@@ -289,13 +366,21 @@ final class AscBundleId {
 /// An App Store Connect registered test device resource.
 final class AscDevice {
   /// Creates an [AscDevice].
+  ///
+  /// When [platform] is `null` (for an unrecognized future App Store Connect
+  /// device platform), [rawPlatform] must be non-empty.
   const AscDevice({
     required this.id,
     required this.name,
     required this.udid,
     required this.platform,
     required this.status,
-  });
+    String? rawPlatform,
+  }) : assert(
+         platform != null || (rawPlatform != null && rawPlatform != ''),
+         'rawPlatform must be non-empty when platform is null',
+       ),
+       _rawPlatform = rawPlatform;
 
   /// Parses an [AscDevice] from an App Store Connect JSON:API resource object.
   factory AscDevice.fromApiJson(Map<String, Object?> resource) {
@@ -310,7 +395,8 @@ final class AscDevice {
       id: id,
       name: _optionalString(attrs, 'name') ?? id,
       udid: _requireString(attrs, 'udid', context: 'device `$id`'),
-      platform: AppleDevicePlatform.fromApiValue(rawPlatform),
+      platform: AppleDevicePlatform.tryFromApiValue(rawPlatform),
+      rawPlatform: rawPlatform,
       status: _optionalString(attrs, 'status') ?? 'ENABLED',
     );
   }
@@ -324,8 +410,14 @@ final class AscDevice {
   /// Unique device identifier (UDID).
   final String udid;
 
-  /// Device platform (`IOS` or `MAC_OS`).
-  final AppleDevicePlatform platform;
+  /// Known device platform (`IOS` or `MAC_OS`), or `null` if App Store Connect
+  /// returned an unrecognized future value (preserved in [rawPlatform]).
+  final AppleDevicePlatform? platform;
+
+  final String? _rawPlatform;
+
+  /// Raw App Store Connect `platform` API string.
+  String get rawPlatform => _rawPlatform ?? platform?.apiValue ?? '';
 
   /// Registration status (`ENABLED` or `DISABLED`).
   final String status;
@@ -335,22 +427,35 @@ final class AscDevice {
 
   @override
   String toString() =>
-      'AscDevice(id: $id, udid: $udid, platform: ${platform.apiValue}, '
+      'AscDevice(id: $id, udid: $udid, platform: $rawPlatform, '
       'status: $status)';
 }
 
 /// An App Store Connect provisioning profile resource.
 final class AscProfile {
   /// Creates an [AscProfile].
+  ///
+  /// When [profileType] is `null` (for an unrecognized future App Store Connect
+  /// profile type), [rawProfileType] must be non-empty.
   AscProfile({
     required this.id,
     required this.name,
     required this.profileType,
     required this.profileState,
     required this.uuid,
+    String? rawProfileType,
     DateTime? expirationDate,
     this.profileContentBase64,
-  }) : expirationDate = expirationDate?.toUtc();
+  }) : rawProfileType = rawProfileType ?? profileType?.apiValue ?? '',
+       expirationDate = expirationDate?.toUtc() {
+    if (this.rawProfileType.trim().isEmpty) {
+      throw ArgumentError.value(
+        rawProfileType,
+        'rawProfileType',
+        'must be non-empty when profileType is null',
+      );
+    }
+  }
 
   /// Parses an [AscProfile] from an App Store Connect JSON:API resource object.
   factory AscProfile.fromApiJson(Map<String, Object?> resource) {
@@ -364,7 +469,8 @@ final class AscProfile {
     return AscProfile(
       id: id,
       name: _optionalString(attrs, 'name') ?? id,
-      profileType: AppleProfileType.fromApiValue(rawType),
+      profileType: AppleProfileType.tryFromApiValue(rawType),
+      rawProfileType: rawType,
       profileState: _optionalString(attrs, 'profileState') ?? 'UNKNOWN',
       uuid: _optionalString(attrs, 'uuid') ?? '',
       expirationDate: _optionalUtcDate(
@@ -382,8 +488,12 @@ final class AscProfile {
   /// Provisioning profile display name.
   final String name;
 
-  /// Provisioning profile type.
-  final AppleProfileType profileType;
+  /// Known provisioning profile type, or `null` if App Store Connect returned
+  /// an unrecognized future value (preserved verbatim in [rawProfileType]).
+  final AppleProfileType? profileType;
+
+  /// Raw App Store Connect `profileType` API string.
+  final String rawProfileType;
 
   /// Provisioning profile state (`ACTIVE`, `INVALID`, etc.).
   final String profileState;
@@ -420,7 +530,7 @@ final class AscProfile {
 
   @override
   String toString() =>
-      'AscProfile(id: $id, name: $name, type: ${profileType.apiValue}, '
+      'AscProfile(id: $id, name: $name, type: $rawProfileType, '
       'state: $profileState)';
 }
 
@@ -478,7 +588,7 @@ final class AppleProvisioningClient {
 
   /// Revokes and deletes the signing certificate identified by [id].
   Future<void> revokeCertificate(VerbContext context, String id) async {
-    final safeId = _validateResourceId(id, 'certificate id');
+    final safeId = validateResourceId(id, 'certificate id');
     await client.delete(context, 'certificates/$safeId');
   }
 
@@ -599,7 +709,7 @@ final class AppleProvisioningClient {
     if (cleanName.isEmpty) {
       throw ArgumentError.value(name, 'name', 'must not be empty');
     }
-    final safeBundleId = _validateResourceId(bundleIdId, 'bundleIdId');
+    final safeBundleId = validateResourceId(bundleIdId, 'bundleIdId');
     if (certificateIds.isEmpty) {
       throw ArgumentError.value(
         certificateIds,
@@ -607,13 +717,26 @@ final class AppleProvisioningClient {
         'must contain at least one certificate ID',
       );
     }
+    if (profileType.requiresDevices && deviceIds.isEmpty) {
+      throw ShipException(
+        'profile type `${profileType.apiValue}` requires at least one '
+        'registered device ID',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (!profileType.requiresDevices && deviceIds.isNotEmpty) {
+      throw ShipException(
+        'profile type `${profileType.apiValue}` must not include device IDs',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
     final safeCertIds = [
       for (final certId in certificateIds)
-        _validateResourceId(certId, 'certificateId'),
+        validateResourceId(certId, 'certificateId'),
     ];
     final safeDeviceIds = [
       for (final deviceId in deviceIds)
-        _validateResourceId(deviceId, 'deviceId'),
+        validateResourceId(deviceId, 'deviceId'),
     ];
 
     final relationships = <String, Object?>{
@@ -654,7 +777,7 @@ final class AppleProvisioningClient {
 
   /// Deletes the provisioning profile identified by [id].
   Future<void> deleteProfile(VerbContext context, String id) async {
-    final safeId = _validateResourceId(id, 'profile id');
+    final safeId = validateResourceId(id, 'profile id');
     await client.delete(context, 'profiles/$safeId');
   }
 
@@ -665,48 +788,22 @@ final class AppleProvisioningClient {
     required T Function(Map<String, Object?> resource) parse,
     required String label,
   }) async {
+    final rawItems = await client.getPaginated(
+      context,
+      path,
+      query: query,
+      maxPages: maxPages,
+    );
     final items = <T>[];
-    String? nextPath = path;
-    Map<String, String>? nextQuery = query;
-    var page = 0;
-
-    while (nextPath != null) {
-      if (context.isInterrupted) {
-        throw ShipException(
-          'interrupted while listing App Store Connect $label',
-        );
-      }
-      page++;
-      if (page > maxPages) {
+    for (final raw in rawItems) {
+      try {
+        items.add(parse(raw));
+      } on FormatException catch (error) {
         throw ShipHttpException(
-          'App Store Connect pagination exceeded $maxPages pages for $label',
+          'App Store Connect API returned malformed `$label` entry: '
+          '${error.message}',
         );
       }
-      final body = await client.getJson(context, nextPath, query: nextQuery);
-      final data = body['data'];
-      if (data is! List<Object?>) {
-        throw ShipHttpException(
-          'App Store Connect API returned unexpected `$label` list payload',
-        );
-      }
-      for (final raw in data) {
-        if (raw is! Map<String, Object?>) {
-          throw ShipHttpException(
-            'App Store Connect API returned malformed `$label` entry',
-          );
-        }
-        try {
-          items.add(parse(raw));
-        } on FormatException catch (error) {
-          throw ShipHttpException(
-            'App Store Connect API returned malformed `$label` entry: '
-            '${error.message}',
-          );
-        }
-      }
-
-      nextPath = _nextLink(body);
-      nextQuery = null;
     }
     return items;
   }
@@ -778,20 +875,24 @@ Future<({String privateKeyPem, String csrPem})> generateRsaCsr(
       throw const ShipException('interrupted before generating RSA CSR');
     }
 
-    final result = await context.capture([
-      'openssl',
-      'req',
-      '-new',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-keyout',
-      keyFile.path,
-      '-out',
-      csrFile.path,
-      '-subj',
-      subject,
-    ], workingDirectory: scratchDir.path);
+    final result = await context.capture(
+      [
+        'openssl',
+        'req',
+        '-new',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        keyFile.path,
+        '-out',
+        csrFile.path,
+        '-subj',
+        subject,
+      ],
+      workingDirectory: scratchDir.path,
+      env: const {'MSYS_NO_PATHCONV': '1', 'MSYS2_ARG_CONV_EXCL': '*'},
+    );
     if (context.isInterrupted) {
       throw const ShipException('interrupted while generating RSA CSR');
     }
@@ -828,6 +929,11 @@ Future<({String privateKeyPem, String csrPem})> generateRsaCsr(
 
 /// Bundles a DER-encoded X.509 [certificateDer] and matching [privateKeyPem]
 /// into an encrypted PKCS#12 (`.p12`) archive via `openssl pkcs12 -export`.
+///
+/// Explicitly selects `-certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg
+/// sha1` so `.p12` archives generated with OpenSSL 3.x/4.x import cleanly into
+/// macOS `security import` while remaining compatible with macOS LibreSSL
+/// without requiring `-legacy`.
 ///
 /// Passes [exportPassword] strictly through the environment variable
 /// `XTASK_P12_EXPORT_PASS` (`-passout env:XTASK_P12_EXPORT_PASS`) — never in
@@ -912,6 +1018,12 @@ Future<Uint8List> buildPkcs12(
       'openssl',
       'pkcs12',
       '-export',
+      '-certpbe',
+      'PBE-SHA1-3DES',
+      '-keypbe',
+      'PBE-SHA1-3DES',
+      '-macalg',
+      'sha1',
       '-inkey',
       keyFile.path,
       '-in',
@@ -934,7 +1046,7 @@ Future<Uint8List> buildPkcs12(
       throw const ShipException('interrupted while building PKCS#12 bundle');
     }
     if (result.exitCode != ExitCode.success) {
-      final sanitized = _redactSecrets(result.stderr.trim(), [
+      final sanitized = redactSecrets(result.stderr.trim(), [
         exportPassword,
         privateKeyPem,
       ]);
@@ -969,31 +1081,19 @@ Future<Uint8List> buildPkcs12(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-String _validateResourceId(String raw, String name) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty ||
-      trimmed == '.' ||
-      trimmed == '..' ||
-      !_safeResourceId.hasMatch(trimmed)) {
-    throw ShipException(
-      'invalid App Store Connect `$name`: `$raw`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return trimmed;
-}
-
 String _validateOpenSslSubjectField(String raw, String name) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty ||
       trimmed.contains('/') ||
       trimmed.contains(r'\') ||
+      trimmed.contains('+') ||
+      trimmed.contains('=') ||
       trimmed.contains('\x00') ||
       trimmed.contains('\r') ||
       trimmed.contains('\n')) {
     throw ShipException(
       'invalid OpenSSL CSR subject `$name`: must be non-empty and must not '
-      r'contain `/`, `\`, or control characters',
+      r'contain `/`, `\`, `+`, `=`, or control characters',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -1056,16 +1156,6 @@ String _certificateToPem(Uint8List bytes) {
   return buf.toString();
 }
 
-String _redactSecrets(String text, List<String> secrets) {
-  var out = text;
-  for (final secret in secrets) {
-    if (secret.isNotEmpty && out.contains(secret)) {
-      out = out.replaceAll(secret, '<redacted>');
-    }
-  }
-  return out;
-}
-
 void _deleteBestEffort(File file) {
   try {
     if (file.existsSync()) {
@@ -1074,18 +1164,6 @@ void _deleteBestEffort(File file) {
   } on FileSystemException {
     // Best-effort cleanup of temporary scratch files.
   }
-}
-
-String? _nextLink(Map<String, Object?> body) {
-  final links = body['links'];
-  if (links is! Map<String, Object?>) {
-    return null;
-  }
-  final next = links['next'];
-  if (next is String && next.trim().isNotEmpty) {
-    return next.trim();
-  }
-  return null;
 }
 
 Map<String, Object?> _requireAttributes(

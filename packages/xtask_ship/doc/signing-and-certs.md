@@ -60,29 +60,46 @@ keystores, and Windows `.pfx` files encrypted at rest over any `VaultBackend`
   PBKDF2-HMAC-SHA256 (210,000 iterations by default), random 16-byte salt and
   12-byte nonce, 37-byte header authenticated as AAD, and constant-time tag
   verification.
-- **Fastlane `match` compatibility (`FastlaneMatchCipher`):** Reads and writes
-  OpenSSL `Salted__` AES-256-CBC blobs (PBKDF2-SHA256 and legacy EVP_BytesToKey
-  MD5/SHA-256, raw or base64-armored), so existing `fastlane match` repositories
-  work without re-encrypting first.
+- **Fastlane `match` V2 compatibility (`FastlaneMatchV2Cipher`):** Reads and
+  writes authenticated AES-256-GCM payloads prefixed with `match_encrypted_v2__`
+  (PBKDF2-HMAC-SHA256, 10,000 iterations). `CertVault.readFastlaneMatchEntry`
+  detects V2 payloads automatically before falling back to V1.
+- **Fastlane `match` V1 compatibility (`FastlaneMatchCipher`):** Reads and
+  writes legacy OpenSSL `Salted__` AES-256-CBC blobs
+  (`FastlaneMatchCipher.legacyV1()` using `EVP_BytesToKey` MD5 with Base64
+  armor, plus `PBKDF2-SHA256` and `EVP_BytesToKey` SHA-256). During multi-KDF
+  fallback, decrypted bytes are validated against known certificate/key/profile
+  signatures (ASN.1 DER/BER, PEM, JSON, or XML/plist) so unauthenticated CBC
+  padding collisions never silently return corrupted data.
 
 ## Certificate Verbs
 
 - `certsSync(CertSyncConfig)` (`syncCertificates`): Defaults to `readonly: true`
-  for safe CI runs — clones the vault, verifies required entries exist and are
-  valid, and optionally exports decrypted material into a scratch directory.
-  With `readonly: false` and an `AscApiKey`, creates or repairs missing/expired
-  Apple certificates (via `generateRsaCsr` + `buildPkcs12`) and provisioning
-  profiles through `AppleProvisioningClient`, then commits and pushes to the
-  vault repository.
+  for safe CI runs — clones the vault, verifies required entries exist, are not
+  expired, and have matching certificate/profile bindings, and optionally
+  exports decrypted material into a directory inside the repository root, system
+  temp, or `$RUNNER_TEMP`. Exported `.p12` bundles and any auto-generated
+  `.p12.pass` password file referenced by `metadata.extra['p12PassPath']` are
+  locked to mode `0600` on POSIX hosts, with password bytes masked via
+  `emitCiMask`. With `readonly: false` and an `AscApiKey`, pre-flight validates
+  Bundle IDs and required devices before creating or repairing missing/expired
+  Apple certificates (via `generateRsaCsr` + macOS-compatible `buildPkcs12`) and
+  provisioning profiles through `AppleProvisioningClient`, then commits and
+  pushes to the vault repository (bootstrapping empty repos or new branches
+  automatically).
 - `certsCheck(CertCheckConfig)` (`checkCertificates`): Always opens git vaults
   read-only, audits expiration dates against `warnBeforeExpiry` (default 30
   days), optionally cross-checks live App Store Connect certificates and
-  profiles, and returns `ExitCode.taskFailed` (`1`) when any entry is expired
-  or expiring soon.
+  profiles, and returns `ExitCode.taskFailed` (`1`) when any entry is expired,
+  invalid, or expiring soon. Non-expired App Store Connect profiles whose state
+  is not `ACTIVE` (for example `INVALID`) are reported as
+  `CertHealthStatus.invalid` (`INVALID`) with their true positive remaining
+  duration.
 - `appleDevicesRegister(AppleDevicesRegisterConfig)` (`registerAppleDevices`):
   Parses Fastlane-compatible TSV (`Device ID\tDevice Name`) or CSV
-  (`udid,name`) files and idempotently registers missing test devices in App
-  Store Connect.
+  (`udid,name`) files, validates Apple UDID formats upfront before calling App
+  Store Connect, warns on already-registered `DISABLED` devices, and
+  idempotently registers missing test devices in App Store Connect.
 
 ### Example Configuration
 
@@ -94,7 +111,7 @@ final certSync = CertSyncConfig.git(
   ),
   passphrase: const EnvSecret('MATCH_PASSWORD'),
   readonly: true,
-  ascApiKey: const AscApiKey.env(),
+  // Supply `ascApiKey: const AscApiKey.env()` only when `readonly: false`.
   appleTargets: const [
     AppleCertSyncTarget(
       bundleId: 'com.example.myapp',

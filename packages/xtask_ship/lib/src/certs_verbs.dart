@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'apple_provisioning.dart';
 import 'asc_auth.dart';
 import 'cert_vault.dart';
@@ -18,6 +19,11 @@ import 'crypto.dart';
 import 'http_transport.dart';
 import 'platform.dart';
 import 'secret.dart';
+
+final _appleUdidPattern = RegExp(
+  '^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|'
+  r'[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$',
+);
 
 /// Vault storage source for [CertSyncConfig] and [CertCheckConfig].
 sealed class CertVaultSource {
@@ -417,7 +423,11 @@ Future<int> syncCertificates(
 
     final exportDir = config.exportDirectory == null
         ? null
-        : _resolveSafeExportDir(context, config.exportDirectory!);
+        : _resolveSafeExportDir(
+            context,
+            config.exportDirectory!,
+            host: effectiveHost,
+          );
 
     final passphrase = await resolveSecretString(
       context,
@@ -532,6 +542,21 @@ Future<int> syncCertificates(
     return (vaultCommitted || mutatedRemoteAsc)
         ? ExitCode.continuationFailed
         : ExitCode.invalidFile;
+  } on FileSystemException catch (error) {
+    context.log(
+      'certsSync filesystem error: ${error.osError?.message ?? error.message}',
+    );
+    if (vaultCommitted || mutatedRemoteAsc) {
+      context.log(
+        vaultCommitted
+            ? 'note: vault changes were already committed and pushed before '
+                  'this failure'
+            : 'note: App Store Connect resources were already mutated before '
+                  'this failure',
+      );
+      return ExitCode.continuationFailed;
+    }
+    return ExitCode.taskFailed;
   }
 }
 
@@ -622,6 +647,16 @@ Future<int> _syncReadonly(
           );
         }
       }
+      final p12PassPath = certMatch.metadata.extra['p12PassPath'];
+      if (p12PassPath != null) {
+        final p12PassBytes = await vault.readBytes(p12PassPath);
+        if (p12PassBytes == null || p12PassBytes.isEmpty) {
+          issues.add(
+            'missing PKCS#12 password bytes at `$p12PassPath` for '
+            '`${target.bundleId}`',
+          );
+        }
+      }
       if (_isExpired(certMatch.metadata.expiresAt, currentTime)) {
         issues.add(
           'expired ${target.certificateType.apiValue} certificate '
@@ -674,11 +709,20 @@ Future<int> _syncReadonly(
     }
 
     if (certMatch != null && profileMatch != null) {
+      final boundCertId = profileMatch.metadata.extra['certificateId'];
+      if (boundCertId != certMatch.metadata.id) {
+        issues.add(
+          'profile `${profileMatch.metadata.displayName}` '
+          '(${target.bundleId}) is bound to certificate '
+          '`${boundCertId ?? '<none>'}`, expected `${certMatch.metadata.id}`',
+        );
+      }
       resolvedTargets.add(
         _ResolvedAppleTarget(
           target: target,
           certPath: certMatch.path,
           p12Path: certMatch.metadata.extra['p12Path'],
+          p12PassPath: certMatch.metadata.extra['p12PassPath'],
           profilePath: profileMatch.path,
         ),
       );
@@ -727,55 +771,156 @@ _syncMutableApple(
   final liveCertsByType = <AppleCertificateType, List<AscCertificate>>{};
   final liveProfilesByType = <AppleProfileType, List<AscProfile>>{};
   final liveDevicesByPlatform = <AppleDevicePlatform, List<AscDevice>>{};
+  final bundleIdsByIdentifier = <String, AscBundleId>{};
+  final reusableCertByType = <AppleCertificateType, _VaultEntry?>{};
   final activeCertByType = <AppleCertificateType, _VaultEntry>{};
   final resolvedTargets = <_ResolvedAppleTarget>[];
   var mutatedVault = false;
 
-  for (final target in config.appleTargets) {
+  // Phase 1 (read-only pre-flight): inspect vault + live ASC state and resolve
+  // every Bundle ID and required device list BEFORE creating any ASC
+  // certificate or deleting any ASC profile.
+  final healthyProfileByIndex = <int, _VaultEntry>{};
+  final targetsNeedingProfile = <AppleCertSyncTarget>[];
+
+  for (var i = 0; i < config.appleTargets.length; i++) {
     if (context.isInterrupted) {
       throw const ShipException('certificate sync interrupted');
     }
+    final target = config.appleTargets[i];
 
-    // 1. Ensure a healthy certificate exists in both the vault and ASC.
-    var activeCert = activeCertByType[target.certificateType];
-    if (activeCert == null) {
+    if (!reusableCertByType.containsKey(target.certificateType)) {
       final liveCerts = liveCertsByType[target.certificateType] ??=
           await provisioning.listCertificates(
             context,
             type: target.certificateType,
           );
-      final liveCertIds = {for (final cert in liveCerts) cert.id};
-
+      final liveCertById = {for (final cert in liveCerts) cert.id: cert};
       final existingVaultCert = _findVaultCertificate(
         appleMeta,
         target.certificateType,
       );
+      _VaultEntry? reusableCert;
+      final liveCert = existingVaultCert == null
+          ? null
+          : liveCertById[existingVaultCert.metadata.id];
       if (existingVaultCert != null &&
-          liveCertIds.contains(existingVaultCert.metadata.id) &&
-          !_isExpired(existingVaultCert.metadata.expiresAt, currentTime)) {
+          liveCert != null &&
+          !_isExpired(existingVaultCert.metadata.expiresAt, currentTime) &&
+          !_isExpired(liveCert.expirationDate, currentTime)) {
         final certBytes = await vault.readBytes(existingVaultCert.path);
         final keyPath = existingVaultCert.metadata.extra['keyPath'];
         final p12Path = existingVaultCert.metadata.extra['p12Path'];
+        final p12PassPath = existingVaultCert.metadata.extra['p12PassPath'];
         final keyBytes = keyPath == null
             ? null
             : await vault.readBytes(keyPath);
         final p12Bytes = p12Path == null
             ? null
             : await vault.readBytes(p12Path);
+        final p12PassBytes = p12PassPath == null
+            ? null
+            : await vault.readBytes(p12PassPath);
         final hasKey =
             keyPath == null || (keyBytes != null && keyBytes.isNotEmpty);
         final hasP12 =
             p12Path == null || (p12Bytes != null && p12Bytes.isNotEmpty);
-        if (certBytes != null && certBytes.isNotEmpty && hasKey && hasP12) {
-          activeCert = existingVaultCert;
-          context.log(
-            'reusing valid ${target.certificateType.apiValue} certificate '
-            '`${existingVaultCert.metadata.id}`',
-          );
+        final hasP12Pass =
+            p12PassPath == null ||
+            (p12PassBytes != null && p12PassBytes.isNotEmpty);
+        if (certBytes != null &&
+            certBytes.isNotEmpty &&
+            hasKey &&
+            hasP12 &&
+            hasP12Pass) {
+          reusableCert = existingVaultCert;
         }
       }
+      reusableCertByType[target.certificateType] = reusableCert;
+    }
 
-      if (activeCert == null) {
+    final liveProfiles = liveProfilesByType[target.profileType] ??=
+        List<AscProfile>.of(
+          await provisioning.listProfiles(
+            context,
+            profileType: target.profileType,
+          ),
+        );
+    final liveProfilesById = {
+      for (final profile in liveProfiles) profile.id: profile,
+    };
+
+    final reusableCert = reusableCertByType[target.certificateType];
+    final existingProfile = _findVaultProfile(appleMeta, target);
+    var profileHealthy = false;
+    if (reusableCert != null && existingProfile != null) {
+      final liveMatch = liveProfilesById[existingProfile.metadata.id];
+      final boundCertId = existingProfile.metadata.extra['certificateId'];
+      final profileBytes = await vault.readBytes(existingProfile.path);
+      if (liveMatch != null &&
+          liveMatch.isActive &&
+          boundCertId == reusableCert.metadata.id &&
+          profileBytes != null &&
+          profileBytes.isNotEmpty &&
+          !_isExpired(existingProfile.metadata.expiresAt, currentTime) &&
+          !_isExpired(liveMatch.expirationDate, currentTime)) {
+        profileHealthy = true;
+        healthyProfileByIndex[i] = existingProfile;
+      }
+    }
+
+    if (!profileHealthy) {
+      targetsNeedingProfile.add(target);
+    }
+  }
+
+  for (final target in targetsNeedingProfile) {
+    if (context.isInterrupted) {
+      throw const ShipException('certificate sync interrupted');
+    }
+    bundleIdsByIdentifier[target.bundleId] ??= await provisioning
+        .requireBundleId(context, target.bundleId);
+
+    if (target.profileType.requiresDevices) {
+      final platform = target.profileType.devicePlatform;
+      final devices = liveDevicesByPlatform[platform] ??= await provisioning
+          .listDevices(context, platform: platform);
+      final hasEnabledDevice = devices.any((device) => device.isEnabled);
+      if (!hasEnabledDevice) {
+        throw ShipException(
+          'no enabled ${platform.apiValue} devices are registered in App Store '
+          'Connect for ${target.profileType.apiValue} profile '
+          '`${target.profileName}` — register at least one device via '
+          '`appleDevicesRegister` before syncing',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+    }
+  }
+
+  // Phase 2 (mutations): create missing/expired certificates and repair or
+  // recreate missing/invalid/unbound provisioning profiles.
+  for (var i = 0; i < config.appleTargets.length; i++) {
+    if (context.isInterrupted) {
+      throw const ShipException('certificate sync interrupted');
+    }
+    final target = config.appleTargets[i];
+
+    // 1. Ensure a healthy certificate exists in both the vault and ASC.
+    var activeCert = activeCertByType[target.certificateType];
+    if (activeCert == null) {
+      final reusableCert = reusableCertByType[target.certificateType];
+      if (reusableCert != null) {
+        activeCert = reusableCert;
+        context.log(
+          'reusing valid ${target.certificateType.apiValue} certificate '
+          '`${reusableCert.metadata.id}`',
+        );
+      } else {
+        final existingVaultCert = _findVaultCertificate(
+          appleMeta,
+          target.certificateType,
+        );
         context.log(
           'creating new ${target.certificateType.apiValue} certificate via '
           'App Store Connect',
@@ -801,64 +946,40 @@ _syncMutableApple(
     }
 
     // 2. Ensure a healthy, ACTIVE provisioning profile bound to activeCert.
-    final liveProfiles = liveProfilesByType[target.profileType] ??=
-        await provisioning.listProfiles(
-          context,
-          profileType: target.profileType,
-        );
-    final liveProfilesById = {
-      for (final profile in liveProfiles) profile.id: profile,
-    };
-
-    var activeProfile = _findVaultProfile(appleMeta, target);
-    var profileHealthy = false;
+    var activeProfile = healthyProfileByIndex[i];
     if (activeProfile != null) {
-      final liveMatch = liveProfilesById[activeProfile.metadata.id];
-      final boundCertId = activeProfile.metadata.extra['certificateId'];
-      final profileBytes = await vault.readBytes(activeProfile.path);
-      if (liveMatch != null &&
-          liveMatch.isActive &&
-          boundCertId == activeCert.metadata.id &&
-          profileBytes != null &&
-          profileBytes.isNotEmpty &&
-          !_isExpired(activeProfile.metadata.expiresAt, currentTime) &&
-          !_isExpired(liveMatch.expirationDate, currentTime)) {
-        profileHealthy = true;
-        context.log(
-          'reusing active ${target.profileType.apiValue} profile '
-          '`${activeProfile.metadata.displayName}`',
-        );
-      }
-    }
-
-    if (!profileHealthy) {
+      context.log(
+        'reusing active ${target.profileType.apiValue} profile '
+        '`${activeProfile.metadata.displayName}`',
+      );
+    } else {
+      final staleProfile = _findVaultProfile(appleMeta, target);
       context.log(
         'creating/repairing ${target.profileType.apiValue} profile '
         '`${target.profileName}` for `${target.bundleId}`',
       );
-      final bundle = await provisioning.requireBundleId(
-        context,
-        target.bundleId,
-      );
+      final bundle = bundleIdsByIdentifier[target.bundleId]!;
+      final liveProfiles = liveProfilesByType[target.profileType]!;
 
       // Remove any existing ASC profile with the exact same name & type so
-      // recreation succeeds without name collisions.
-      for (final existing in liveProfiles) {
-        if (existing.name == target.profileName &&
-            existing.profileType == target.profileType) {
-          await provisioning.deleteProfile(context, existing.id);
-          onRemoteAscMutated();
-        }
+      // recreation succeeds without name collisions, keeping cached state in
+      // sync for subsequent targets.
+      final matchingProfiles = [
+        for (final existing in liveProfiles)
+          if (existing.name == target.profileName &&
+              existing.profileType == target.profileType)
+            existing,
+      ];
+      for (final existing in matchingProfiles) {
+        await provisioning.deleteProfile(context, existing.id);
+        onRemoteAscMutated();
+        liveProfiles.removeWhere((profile) => profile.id == existing.id);
       }
 
       var deviceIds = const <String>[];
       if (target.profileType.requiresDevices) {
         final platform = target.profileType.devicePlatform;
-        final devices = liveDevicesByPlatform[platform] ??= await provisioning
-            .listDevices(
-              context,
-              platform: platform,
-            );
+        final devices = liveDevicesByPlatform[platform]!;
         deviceIds = [
           for (final device in devices)
             if (device.isEnabled) device.id,
@@ -874,6 +995,7 @@ _syncMutableApple(
         deviceIds: deviceIds,
       );
       onRemoteAscMutated();
+      liveProfiles.add(createdProfile);
 
       final profileBytes = createdProfile.profileBytes;
       if (profileBytes == null || profileBytes.isEmpty) {
@@ -906,9 +1028,9 @@ _syncMutableApple(
       );
       await vault.writeBytes(profilePath, profileBytes);
       await vault.writeMetadata(profilePath, profileMeta);
-      if (activeProfile != null && activeProfile.path != profilePath) {
-        await vault.deleteEntry(activeProfile.path);
-        appleMeta.remove(activeProfile.path);
+      if (staleProfile != null && staleProfile.path != profilePath) {
+        await vault.deleteEntry(staleProfile.path);
+        appleMeta.remove(staleProfile.path);
       }
       activeProfile = _VaultEntry(path: profilePath, metadata: profileMeta);
       appleMeta[profilePath] = profileMeta;
@@ -920,7 +1042,8 @@ _syncMutableApple(
         target: target,
         certPath: activeCert.path,
         p12Path: activeCert.metadata.extra['p12Path'],
-        profilePath: activeProfile!.path,
+        p12PassPath: activeCert.metadata.extra['p12PassPath'],
+        profilePath: activeProfile.path,
       ),
     );
   }
@@ -952,6 +1075,10 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     csrPem: csrResult.csrPem,
   );
   onRemoteAscMutated();
+  context.log(
+    'created App Store Connect ${target.certificateType.apiValue} certificate '
+    '`${createdCert.id}`',
+  );
 
   final certDer = createdCert.certificateBytes;
   if (certDer == null || certDer.isEmpty) {
@@ -981,6 +1108,7 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
   final certPath = CertVault.appleCertPath(typeKey, createdCert.id);
   final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
   final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
+  final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
 
   await vault.writeBytes(certPath, certDer);
   await vault.writeBytes(
@@ -988,9 +1116,9 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     Uint8List.fromList(utf8.encode(csrResult.privateKeyPem)),
   );
   await vault.writeBytes(p12Path, p12Bytes);
-  if (generatedP12Password) {
+  if (p12PassPath != null) {
     await vault.writeBytes(
-      '$p12Path.pass',
+      p12PassPath,
       Uint8List.fromList(utf8.encode(p12Password)),
     );
   }
@@ -1011,6 +1139,7 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       'certificateType': target.certificateType.apiValue,
       'keyPath': keyPath,
       'p12Path': p12Path,
+      'p12PassPath': ?p12PassPath,
     },
   );
   await vault.writeMetadata(certPath, metadata);
@@ -1115,13 +1244,13 @@ Future<int> checkCertificates(
                 id: cert.id,
                 platform: VaultPlatform.apple,
                 kind: VaultEntryKind.appleCertificate,
-                identifier: cert.certificateType.apiValue,
+                identifier: cert.rawCertificateType,
                 displayName: cert.name,
                 serialNumber: cert.serialNumber.isEmpty
                     ? null
                     : cert.serialNumber,
                 expiresAt: cert.expirationDate,
-                extra: {'certificateType': cert.certificateType.apiValue},
+                extra: {'certificateType': cert.rawCertificateType},
               ),
               status: status,
               remaining: remaining,
@@ -1136,8 +1265,10 @@ Future<int> checkCertificates(
             currentTime,
             config.warnBeforeExpiry,
           );
-          final status = !profile.isActive
+          final status = expiryStatus == CertHealthStatus.expired
               ? CertHealthStatus.expired
+              : !profile.isActive
+              ? CertHealthStatus.invalid
               : expiryStatus;
           allFindings.add(
             CertAuditFinding(
@@ -1150,7 +1281,7 @@ Future<int> checkCertificates(
                 displayName: profile.name,
                 expiresAt: profile.expirationDate,
                 extra: {
-                  'profileType': profile.profileType.apiValue,
+                  'profileType': profile.rawProfileType,
                   'profileState': profile.profileState,
                   'uuid': profile.uuid,
                 },
@@ -1182,7 +1313,8 @@ Future<int> checkCertificates(
     context.log(
       'audit summary: ${report.valid.length} valid, '
       '${report.expiringSoon.length} expiring soon, '
-      '${report.expired.length} expired',
+      '${report.expired.length} expired, '
+      '${report.invalid.length} invalid',
     );
     return report.hasIssues ? ExitCode.taskFailed : ExitCode.success;
   } on ShipException catch (error) {
@@ -1243,6 +1375,12 @@ List<AppleDeviceEntry> parseDevicesFile(
     if (col0.isEmpty) {
       throw FormatException('devices file line $lineNumber has empty UDID');
     }
+    if (!_appleUdidPattern.hasMatch(col0)) {
+      throw FormatException(
+        'devices file line $lineNumber has invalid Apple UDID `$col0` '
+        '(expected 40-char hex, 8-16 hex, or 36-char UUID)',
+      );
+    }
     if (col1.isEmpty) {
       throw FormatException(
         'devices file line $lineNumber has empty device name',
@@ -1279,12 +1417,25 @@ Future<int> registerAppleDevices(
   var registeredCount = 0;
 
   try {
+    if (context.args.length > 1) {
+      throw ShipException(
+        'appleDevicesRegister accepts at most one devicesFile CLI argument, '
+        'got ${context.args.length}',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (context.args.isNotEmpty && config.devicesFile != null) {
+      throw const ShipException(
+        'appleDevicesRegister received a CLI devicesFile argument alongside '
+        '`config.devicesFile`; pass only one',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
     final entries = <AppleDeviceEntry>[...config.devices];
     final filePath =
         config.devicesFile ??
-        (entries.isEmpty && context.args.length == 1
-            ? context.args.first
-            : null);
+        (context.args.length == 1 ? context.args.first : null);
 
     if (filePath != null) {
       final file = _resolveSafeInputFile(context, filePath);
@@ -1311,6 +1462,27 @@ Future<int> registerAppleDevices(
       return ExitCode.success;
     }
 
+    // Validate all entries (both file and programmatic config.devices) upfront
+    // before resolving credentials or making any HTTP call.
+    for (final entry in entries) {
+      final trimmedName = entry.name.trim();
+      final trimmedUdid = entry.udid.trim();
+      if (trimmedName.isEmpty) {
+        throw ArgumentError.value(
+          entry.name,
+          'name',
+          'device name must not be empty',
+        );
+      }
+      if (!_appleUdidPattern.hasMatch(trimmedUdid)) {
+        throw ShipException(
+          'invalid Apple device UDID `${entry.udid}` for `$trimmedName` '
+          '(expected 40-char hex, 8-16 hex, or 36-char UUID)',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+    }
+
     final resolvedKey = await resolveAscApiKey(
       context,
       config.ascApiKey,
@@ -1329,9 +1501,10 @@ Future<int> registerAppleDevices(
       final provisioning = AppleProvisioningClient(ascClient);
 
       final existing = await provisioning.listDevices(context);
-      final knownUdids = <String>{
-        for (final device in existing) device.udid.trim().toLowerCase(),
+      final existingByUdid = <String, AscDevice>{
+        for (final device in existing) device.udid.trim().toLowerCase(): device,
       };
+      final knownUdids = <String>{...existingByUdid.keys};
 
       var skippedCount = 0;
       for (final entry in entries) {
@@ -1347,10 +1520,20 @@ Future<int> registerAppleDevices(
         final normalizedUdid = entry.udid.trim().toLowerCase();
         if (knownUdids.contains(normalizedUdid)) {
           skippedCount++;
-          context.log(
-            'skipping already-registered device `${entry.name}` '
-            '(${entry.udid})',
-          );
+          final existingDevice = existingByUdid[normalizedUdid];
+          if (existingDevice != null && !existingDevice.isEnabled) {
+            context.log(
+              'warning: device `${entry.name}` (${entry.udid}) is already '
+              'registered in App Store Connect as `${existingDevice.name}` '
+              'with status `${existingDevice.status}` and will not be included '
+              'in provisioning profiles until re-enabled',
+            );
+          } else {
+            context.log(
+              'skipping already-registered device `${entry.name}` '
+              '(${entry.udid})',
+            );
+          }
           continue;
         }
 
@@ -1364,7 +1547,7 @@ Future<int> registerAppleDevices(
         registeredCount++;
         context.log(
           'registered device `${created.name}` (${created.udid}, '
-          '${created.platform.apiValue})',
+          '${created.rawPlatform})',
         );
       }
 
@@ -1382,6 +1565,14 @@ Future<int> registerAppleDevices(
       return ExitCode.missingTool;
     }
     return registeredCount > 0 ? ExitCode.continuationFailed : error.exitCode;
+    // Convert programmatic invalid-argument failures (e.g. empty device name
+    // or bad field values) into ExitCode.invalidFile at the verb boundary.
+    // ignore: avoid_catching_errors
+  } on ArgumentError catch (error) {
+    context.log('appleDevicesRegister invalid argument: ${error.message}');
+    return registeredCount > 0
+        ? ExitCode.continuationFailed
+        : ExitCode.invalidFile;
   } on FormatException catch (error) {
     context.log('appleDevicesRegister invalid devices file: ${error.message}');
     return ExitCode.invalidFile;
@@ -1410,12 +1601,14 @@ final class _ResolvedAppleTarget {
     required this.target,
     required this.certPath,
     required this.p12Path,
+    required this.p12PassPath,
     required this.profilePath,
   });
 
   final AppleCertSyncTarget target;
   final String certPath;
   final String? p12Path;
+  final String? p12PassPath;
   final String profilePath;
 }
 
@@ -1454,8 +1647,8 @@ _VaultEntry? _findVaultCertificate(
   if (candidates.isEmpty) {
     return null;
   }
-  // Prefer the entry with the furthest expiration date so renewed certificates
-  // naturally take precedence over older entries.
+  // Prefer the entry with the furthest known expiration date so renewed
+  // certificates naturally take precedence over older or undated entries.
   candidates.sort((a, b) {
     final aExp = a.metadata.expiresAt;
     final bExp = b.metadata.expiresAt;
@@ -1463,12 +1656,13 @@ _VaultEntry? _findVaultCertificate(
       return a.path.compareTo(b.path);
     }
     if (aExp == null) {
-      return -1;
-    }
-    if (bExp == null) {
       return 1;
     }
-    return bExp.compareTo(aExp);
+    if (bExp == null) {
+      return -1;
+    }
+    final cmp = bExp.compareTo(aExp);
+    return cmp != 0 ? cmp : a.path.compareTo(b.path);
   });
   return candidates.first;
 }
@@ -1528,11 +1722,16 @@ bool _isExpiringSoon(DateTime? expiresAt, DateTime now, Duration warnBefore) {
 
 int _auditSeverity(CertHealthStatus status) => switch (status) {
   CertHealthStatus.expired => 0,
-  CertHealthStatus.expiringSoon => 1,
-  CertHealthStatus.valid => 2,
+  CertHealthStatus.invalid => 1,
+  CertHealthStatus.expiringSoon => 2,
+  CertHealthStatus.valid => 3,
 };
 
-Directory _resolveSafeExportDir(VerbContext context, String rawPath) {
+Directory _resolveSafeExportDir(
+  VerbContext context,
+  String rawPath, {
+  required ShipHost host,
+}) {
   final trimmed = rawPath.trim();
   if (trimmed.isEmpty ||
       trimmed.contains('\x00') ||
@@ -1545,16 +1744,31 @@ Directory _resolveSafeExportDir(VerbContext context, String rawPath) {
   }
   final rootNorm = p.normalize(p.absolute(context.root));
   final tempNorm = p.normalize(p.absolute(Directory.systemTemp.path));
+  final rawRunnerTemp = host.envValue('RUNNER_TEMP', env: context.env)?.trim();
+  String? runnerTempNorm;
+  if (rawRunnerTemp != null &&
+      rawRunnerTemp.isNotEmpty &&
+      !rawRunnerTemp.contains('\x00') &&
+      !rawRunnerTemp.contains('\r') &&
+      !rawRunnerTemp.contains('\n') &&
+      p.isAbsolute(rawRunnerTemp)) {
+    final normalized = p.normalize(rawRunnerTemp);
+    if (p.dirname(normalized) != normalized) {
+      runnerTempNorm = normalized;
+    }
+  }
   final resolved = p.isAbsolute(trimmed)
       ? p.normalize(trimmed)
       : p.normalize(p.join(rootNorm, trimmed));
 
   final inRoot = _isSameOrWithin(rootNorm, resolved);
   final inTemp = _isSameOrWithin(tempNorm, resolved);
-  if (!inRoot && !inTemp) {
+  final inRunnerTemp =
+      runnerTempNorm != null && _isSameOrWithin(runnerTempNorm, resolved);
+  if (!inRoot && !inTemp && !inRunnerTemp) {
     throw ShipException(
-      'refusing exportDirectory `$rawPath` outside repository root and system '
-      'scratch directory',
+      'refusing exportDirectory `$rawPath` outside repository root, system '
+      'scratch directory, and RUNNER_TEMP',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -1602,32 +1816,10 @@ File _resolveSafeInputFile(VerbContext context, String rawPath) {
 }
 
 bool _isSameOrWithin(String base, String candidate) {
-  final realBase = _tryRealPath(base) ?? p.normalize(p.absolute(base));
-  final resolvedCandidate = _resolveRealWithAncestors(candidate);
+  final realBase = resolveRealWithAncestors(base);
+  final resolvedCandidate = resolveRealWithAncestors(candidate);
   return p.equals(realBase, resolvedCandidate) ||
       p.isWithin(realBase, resolvedCandidate);
-}
-
-String _resolveRealWithAncestors(String path) {
-  final normalized = p.normalize(p.absolute(path));
-  final direct = _tryRealPath(normalized);
-  if (direct != null) {
-    return direct;
-  }
-  final trailing = <String>[];
-  var cursor = normalized;
-  while (true) {
-    final parent = p.dirname(cursor);
-    if (parent == cursor) {
-      return normalized;
-    }
-    trailing.add(p.basename(cursor));
-    cursor = parent;
-    final parentReal = _tryRealPath(cursor);
-    if (parentReal != null) {
-      return p.normalize(p.joinAll([parentReal, ...trailing.reversed]));
-    }
-  }
 }
 
 Future<void> _deleteStaleCertificateEntry(
@@ -1639,22 +1831,14 @@ Future<void> _deleteStaleCertificateEntry(
       when keyPath.isNotEmpty) {
     await vault.deleteEntry(keyPath, includeMetadata: false);
   }
+  if (stale.metadata.extra['p12PassPath'] case final p12PassPath?
+      when p12PassPath.isNotEmpty) {
+    await vault.deleteEntry(p12PassPath, includeMetadata: false);
+  }
   if (stale.metadata.extra['p12Path'] case final p12Path?
       when p12Path.isNotEmpty) {
     await vault.deleteEntry(p12Path, includeMetadata: false);
     await vault.deleteEntry('$p12Path.pass', includeMetadata: false);
-  }
-}
-
-String? _tryRealPath(String path) {
-  try {
-    return Directory(path).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    try {
-      return File(path).resolveSymbolicLinksSync();
-    } on FileSystemException {
-      return null;
-    }
   }
 }
 
@@ -1689,6 +1873,24 @@ Future<void> _exportResolvedTargets(
             exportDir,
             p.basename(p12Path),
             p12Bytes,
+            secret: true,
+            host: host,
+          );
+        }
+      }
+      if (item.p12PassPath case final p12PassPath?) {
+        final p12PassBytes = await vault.readBytes(p12PassPath);
+        if (p12PassBytes != null && p12PassBytes.isNotEmpty) {
+          emitCiMask(
+            context,
+            utf8.decode(p12PassBytes, allowMalformed: true),
+            host: host,
+          );
+          await _writeExportFile(
+            context,
+            exportDir,
+            p.basename(p12PassPath),
+            p12PassBytes,
             secret: true,
             host: host,
           );
@@ -1773,6 +1975,7 @@ List<String> _parseCsvLine(String line, {required int lineNumber}) {
   final fields = <String>[];
   final current = StringBuffer();
   var inQuotes = false;
+  var closedQuote = false;
 
   for (var i = 0; i < line.length; i++) {
     final ch = line[i];
@@ -1783,9 +1986,23 @@ List<String> _parseCsvLine(String line, {required int lineNumber}) {
           i++;
         } else {
           inQuotes = false;
+          closedQuote = true;
         }
       } else {
         current.write(ch);
+      }
+    } else if (closedQuote) {
+      if (ch == ',') {
+        fields.add(current.toString().trim());
+        current.clear();
+        closedQuote = false;
+      } else if (ch == ' ' || ch == '\t') {
+        // Optional whitespace after closing quote before comma or end of line.
+      } else {
+        throw FormatException(
+          'devices file line $lineNumber has unexpected trailing characters '
+          'after closing CSV quote',
+        );
       }
     } else if (ch == '"') {
       if (current.toString().trim().isNotEmpty) {

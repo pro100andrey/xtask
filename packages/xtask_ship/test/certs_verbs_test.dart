@@ -159,12 +159,17 @@ void main() {
 
       final certPath = CertVault.appleCertPath('distribution', 'CERT1');
       final p12Path = CertVault.appleP12Path('distribution', 'CERT1');
+      final p12PassPath = '$p12Path.pass';
       final profilePath = CertVault.appleProfilePath(
         'ios_app_store',
         'com.example.app',
       );
       await vault.writeBytes(certPath, Uint8List.fromList([1, 2, 3]));
       await vault.writeBytes(p12Path, Uint8List.fromList([4, 5, 6]));
+      await vault.writeBytes(
+        p12PassPath,
+        Uint8List.fromList(utf8.encode('ExportedP12SecretPass')),
+      );
       await vault.writeMetadata(
         certPath,
         CertMetadata(
@@ -174,7 +179,11 @@ void main() {
           identifier: 'com.example.app',
           displayName: 'Apple Distribution',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {'certificateType': 'DISTRIBUTION', 'p12Path': p12Path},
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'p12Path': p12Path,
+            'p12PassPath': p12PassPath,
+          },
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([7, 8, 9]));
@@ -197,6 +206,7 @@ void main() {
       var httpCalled = false;
       final chmodCalls = <List<String>>[];
       final ctx = makeContext(
+        env: const {'GITHUB_ACTIONS': 'true'},
         startWith:
             (
               argv, {
@@ -251,11 +261,16 @@ void main() {
         [4, 5, 6],
       );
       expect(
+        File(p.join(outDir, 'CERT1.p12.pass')).readAsStringSync(),
+        'ExportedP12SecretPass',
+      );
+      expect(
         File(
           p.join(outDir, 'ios_app_store_com.example.app.mobileprovision'),
         ).readAsBytesSync(),
         [7, 8, 9],
       );
+      expect(logs, contains('::add-mask::ExportedP12SecretPass'));
       expect(
         chmodCalls.any(
           (a) =>
@@ -263,6 +278,16 @@ void main() {
               a[0] == 'chmod' &&
               a[1] == '0600' &&
               a[2].endsWith('CERT1.p12'),
+        ),
+        isTrue,
+      );
+      expect(
+        chmodCalls.any(
+          (a) =>
+              a.length == 3 &&
+              a[0] == 'chmod' &&
+              a[1] == '0600' &&
+              a[2].endsWith('CERT1.p12.pass'),
         ),
         isTrue,
       );
@@ -543,6 +568,195 @@ void main() {
       );
       expect(completeCode, ExitCode.success);
     });
+
+    test('fails readonly sync on missing p12PassPath or profile/certificate '
+        'binding mismatch, prefers dated cert over undated cert, and allows '
+        'RUNNER_TEMP exportDirectory', () async {
+      final backend = MemoryVaultBackend();
+      final vault = CertVault(
+        backend: backend,
+        passphrase: 'vault-passphrase',
+        cipher: fastCipher,
+      );
+
+      // Seed an undated cert alongside a dated cert: the dated cert MUST win.
+      final undatedPath = CertVault.appleCertPath(
+        'distribution',
+        'AAA_UNDATED',
+      );
+      final datedPath = CertVault.appleCertPath('distribution', 'ZZZ_DATED');
+      final p12Path = CertVault.appleP12Path('distribution', 'ZZZ_DATED');
+      final p12PassPath = '$p12Path.pass';
+      final profilePath = CertVault.appleProfilePath(
+        'ios_app_store',
+        'com.example.app',
+      );
+
+      await vault.writeBytes(undatedPath, Uint8List.fromList([9, 9]));
+      await vault.writeMetadata(
+        undatedPath,
+        CertMetadata(
+          id: 'AAA_UNDATED',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.app',
+          displayName: 'Undated Cert',
+          extra: const {'certificateType': 'DISTRIBUTION'},
+        ),
+      );
+      await vault.writeBytes(datedPath, Uint8List.fromList([1, 2]));
+      await vault.writeBytes(p12Path, Uint8List.fromList([3, 4]));
+      await vault.writeMetadata(
+        datedPath,
+        CertMetadata(
+          id: 'ZZZ_DATED',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.app',
+          displayName: 'Dated Cert',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'p12Path': p12Path,
+            'p12PassPath': p12PassPath,
+          },
+        ),
+      );
+      await vault.writeBytes(profilePath, Uint8List.fromList([5, 6]));
+      // Intentionally bind profile to the wrong cert ID and omit p12PassPath.
+      await vault.writeMetadata(
+        profilePath,
+        CertMetadata(
+          id: 'PROF1',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.app',
+          displayName: 'AppStore com.example.app',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: const {
+            'profileType': 'IOS_APP_STORE',
+            'certificateId': 'WRONG_CERT_ID',
+          },
+        ),
+      );
+
+      const targets = [
+        AppleCertSyncTarget(
+          bundleId: 'com.example.app',
+          certificateType: AppleCertificateType.distribution,
+          profileType: AppleProfileType.iosAppStore,
+          profileName: 'AppStore com.example.app',
+        ),
+      ];
+
+      logs.clear();
+      final badCode = await syncCertificates(
+        makeContext(),
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('vault-passphrase'),
+          appleTargets: targets,
+          cipher: fastCipher,
+        ),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(badCode, ExitCode.taskFailed);
+      final badLog = logs.join('\n');
+      expect(badLog, contains('missing PKCS#12 password bytes'));
+      expect(badLog, contains('WRONG_CERT_ID'));
+      expect(badLog, contains('ZZZ_DATED'));
+
+      // Fix both p12PassPath and certificateId binding, and export into a
+      // directory under RUNNER_TEMP outside root.
+      await vault.writeBytes(
+        p12PassPath,
+        Uint8List.fromList(utf8.encode('RunnerTempPass99')),
+      );
+      await vault.writeMetadata(
+        profilePath,
+        CertMetadata(
+          id: 'PROF1',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.app',
+          displayName: 'AppStore com.example.app',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: const {
+            'profileType': 'IOS_APP_STORE',
+            'certificateId': 'ZZZ_DATED',
+          },
+        ),
+      );
+
+      // Verify RUNNER_TEMP genuinely allows paths outside BOTH context.root
+      // and Directory.systemTemp (and honors case-insensitive lookup on
+      // Windows), while rejecting the same path when RUNNER_TEMP is unset.
+      const externalRunnerTemp = '/var/runner_temp_xtask_ship_test';
+      const externalExportDir = '$externalRunnerTemp/certs_out';
+
+      final withoutRunnerTempCode = await syncCertificates(
+        makeContext(),
+        CertSyncConfig.backend(
+          backend: MemoryVaultBackend(readonly: true),
+          passphrase: const InlineSecret('vault-passphrase'),
+          exportDirectory: externalExportDir,
+          cipher: fastCipher,
+        ),
+        now: () => fixedNow,
+        host: ShipHost.fake(isMacOS: true),
+      );
+      expect(withoutRunnerTempCode, ExitCode.invalidFile);
+
+      // With RUNNER_TEMP set (and empty vault), _resolveSafeExportDir must
+      // accept the path and proceed to readonly vault verification (returning
+      // taskFailed for empty vault, NOT invalidFile for refused directory).
+      final withRunnerTempCode = await syncCertificates(
+        makeContext(env: const {'runner_temp': externalRunnerTemp}),
+        CertSyncConfig.backend(
+          backend: MemoryVaultBackend(readonly: true),
+          passphrase: const InlineSecret('vault-passphrase'),
+          exportDirectory: externalExportDir,
+          cipher: fastCipher,
+        ),
+        now: () => fixedNow,
+        host: ShipHost.fake(isWindows: true),
+      );
+      expect(withRunnerTempCode, ExitCode.taskFailed);
+
+      // And a real export into a RUNNER_TEMP directory succeeds end-to-end.
+      final runnerTemp = Directory.systemTemp.createTempSync(
+        'xtask_runner_temp_',
+      );
+      addTearDown(() {
+        if (runnerTemp.existsSync()) {
+          runnerTemp.deleteSync(recursive: true);
+        }
+      });
+      final runnerExportDir = p.join(runnerTemp.path, 'exported_certs');
+
+      final okCode = await syncCertificates(
+        makeContext(env: {'RUNNER_TEMP': runnerTemp.path}),
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('vault-passphrase'),
+          appleTargets: targets,
+          exportDirectory: runnerExportDir,
+          cipher: fastCipher,
+        ),
+        now: () => fixedNow,
+        host: ShipHost.fake(isMacOS: true),
+      );
+      expect(okCode, ExitCode.success);
+      expect(
+        File(p.join(runnerExportDir, 'ZZZ_DATED.cer')).readAsBytesSync(),
+        [1, 2],
+      );
+      expect(
+        File(p.join(runnerExportDir, 'ZZZ_DATED.p12.pass')).readAsStringSync(),
+        'RunnerTempPass99',
+      );
+    });
   });
 
   group('certsSync (readonly: false)', () {
@@ -737,8 +951,17 @@ void main() {
         final certMeta = await vault.readMetadata(certPath);
         expect(certMeta?.id, 'NEWCERT1');
         expect(certMeta?.teamId, 'TEAM999');
+        expect(certMeta?.extra['p12PassPath'], '$p12Path.pass');
         // Generated password must NEVER be stored inside CertMetadata.
         expect(certMeta?.extra.values, isNot(contains(generatedPass)));
+        // Created ASC certificate ID must be logged immediately on creation.
+        expect(
+          logs.join('\n'),
+          contains(
+            'created App Store Connect DISTRIBUTION certificate '
+            '`NEWCERT1`',
+          ),
+        );
 
         final profMeta = await vault.readMetadata(profilePath);
         expect(profMeta?.id, 'NEWPROF1');
@@ -1208,12 +1431,512 @@ void main() {
           ],
           cipher: fastCipher,
         ),
-        transport: (_) async => _jsonResponse({'data': const <Object>[]}),
+        transport: (request) async {
+          if (request.uri.path.endsWith('/bundleIds')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'BID1',
+                  'type': 'bundleIds',
+                  'attributes': {
+                    'identifier': 'com.example.app',
+                    'name': 'App',
+                    'platform': 'IOS',
+                  },
+                },
+              ],
+            });
+          }
+          return _jsonResponse({'data': const <Object>[]});
+        },
         jwtSigner: _FakeEs256Signer(),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
       );
       expect(missingToolCode, ExitCode.missingTool);
+    });
+
+    test('pre-flight validates all bundle IDs and required enabled devices '
+        'BEFORE creating any ASC cert or deleting any ASC profile', () async {
+      final backend = MemoryVaultBackend();
+      var mutatingCalls = 0;
+
+      // Case 1: target #2 has missing bundleId -> zero POST/DELETE calls!
+      final missingBundleCode = await syncCertificates(
+        makeContext(collectWith: fakeOpenSsl(calls: [])),
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('preflight-pass'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          appleTargets: const [
+            AppleCertSyncTarget(
+              bundleId: 'com.example.valid',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppStore,
+              profileName: 'AppStore Valid',
+            ),
+            AppleCertSyncTarget(
+              bundleId: 'com.example.missing',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppStore,
+              profileName: 'AppStore Missing',
+            ),
+          ],
+          cipher: fastCipher,
+        ),
+        transport: (request) async {
+          if (request.method != 'GET') {
+            mutatingCalls++;
+          }
+          if (request.uri.path.endsWith('/profiles')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'EXISTING_P',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'AppStore Valid',
+                    'profileType': 'IOS_APP_STORE',
+                    'profileState': 'INVALID',
+                    'uuid': 'u-old',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.uri.path.endsWith('/bundleIds')) {
+            final filter = request.uri.queryParameters['filter[identifier]'];
+            if (filter == 'com.example.valid') {
+              return _jsonResponse({
+                'data': [
+                  {
+                    'id': 'BID_VALID',
+                    'type': 'bundleIds',
+                    'attributes': {
+                      'identifier': 'com.example.valid',
+                      'name': 'Valid',
+                      'platform': 'IOS',
+                    },
+                  },
+                ],
+              });
+            }
+            return _jsonResponse({'data': const <Object>[]});
+          }
+          return _jsonResponse({'data': const <Object>[]});
+        },
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(missingBundleCode, ExitCode.taskFailed);
+      expect(mutatingCalls, 0);
+
+      // Case 2: Ad Hoc profile with only DISABLED devices fails pre-flight
+      // with ExitCode.invalidFile BEFORE creating any ASC certificate.
+      final noEnabledDevicesCode = await syncCertificates(
+        makeContext(collectWith: fakeOpenSsl(calls: [])),
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('preflight-pass'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          appleTargets: const [
+            AppleCertSyncTarget(
+              bundleId: 'com.example.valid',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppAdhoc,
+              profileName: 'AdHoc Valid',
+            ),
+          ],
+          cipher: fastCipher,
+        ),
+        transport: (request) async {
+          if (request.method != 'GET') {
+            mutatingCalls++;
+          }
+          if (request.uri.path.endsWith('/bundleIds')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'BID_VALID',
+                  'type': 'bundleIds',
+                  'attributes': {
+                    'identifier': 'com.example.valid',
+                    'name': 'Valid',
+                    'platform': 'IOS',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.uri.path.endsWith('/devices')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'DEV_OFF',
+                  'type': 'devices',
+                  'attributes': {
+                    'name': 'Disabled iPhone',
+                    'udid': '00008030-0011223344556677',
+                    'platform': 'IOS',
+                    'status': 'DISABLED',
+                  },
+                },
+              ],
+            });
+          }
+          return _jsonResponse({'data': const <Object>[]});
+        },
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(noEnabledDevicesCode, ExitCode.invalidFile);
+      expect(mutatingCalls, 0);
+    });
+
+    test('renews cert when live ASC expirationDate is expired, updates cached '
+        'liveProfiles after deletion, and catches FileSystemException after '
+        'commit as ExitCode.continuationFailed (4)', () async {
+      final backend = MemoryVaultBackend();
+      final vault = CertVault(
+        backend: backend,
+        passphrase: 'live-exp-pass',
+        cipher: fastCipher,
+      );
+
+      // Vault metadata falsely claims cert is valid into 2028, while live ASC
+      // says it already expired in 2026-11.
+      final certPath = CertVault.appleCertPath('distribution', 'STALE_LIVE');
+      final keyPath = CertVault.appleKeyPath('distribution', 'STALE_LIVE');
+      final p12Path = CertVault.appleP12Path('distribution', 'STALE_LIVE');
+      await vault.writeBytes(certPath, Uint8List.fromList([1]));
+      await vault.writeBytes(keyPath, Uint8List.fromList([2]));
+      await vault.writeBytes(p12Path, Uint8List.fromList([3]));
+      await vault.writeMetadata(
+        certPath,
+        CertMetadata(
+          id: 'STALE_LIVE',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.app',
+          displayName: 'Stale Live Cert',
+          expiresAt: DateTime.utc(2028),
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'keyPath': keyPath,
+            'p12Path': p12Path,
+          },
+        ),
+      );
+
+      // Create a regular file at the exportDirectory path so export triggers a
+      // FileSystemException AFTER commitAndPush has already succeeded!
+      final blockingFile = File(p.join(root.path, 'export_conflict'))
+        ..writeAsStringSync('blocking regular file');
+
+      final deletedProfileIds = <String>[];
+      var certCreated = false;
+
+      final code = await syncCertificates(
+        makeContext(collectWith: fakeOpenSsl(calls: [])),
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('live-exp-pass'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          exportDirectory: 'export_conflict',
+          appleTargets: const [
+            AppleCertSyncTarget(
+              bundleId: 'com.example.app',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppStore,
+              profileName: 'AppStore com.example.app',
+            ),
+          ],
+          cipher: fastCipher,
+        ),
+        transport: (request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'STALE_LIVE',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Stale Live Cert',
+                    'certificateType': 'DISTRIBUTION',
+                    'serialNumber': 'SN0',
+                    'expirationDate': '2026-11-01T00:00:00Z',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certCreated = true;
+            return _jsonResponse(
+              {
+                'data': {
+                  'id': 'RENEWED_CERT',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Renewed Dist',
+                    'certificateType': 'DISTRIBUTION',
+                    'serialNumber': 'SN1',
+                    'expirationDate': '2027-12-01T00:00:00Z',
+                    'certificateContent': base64.encode([0x30, 0x82, 0x01]),
+                  },
+                },
+              },
+              statusCode: 201,
+            );
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'DUP_PROF',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'AppStore com.example.app',
+                    'profileType': 'IOS_APP_STORE',
+                    'profileState': 'ACTIVE',
+                    'uuid': 'u-dup',
+                    'expirationDate': '2027-06-01T00:00:00Z',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/profiles/DUP_PROF')) {
+            deletedProfileIds.add('DUP_PROF');
+            return ShipHttpResponse(statusCode: 204);
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'BID1',
+                  'type': 'bundleIds',
+                  'attributes': {
+                    'identifier': 'com.example.app',
+                    'name': 'App',
+                    'platform': 'IOS',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _jsonResponse(
+              {
+                'data': {
+                  'id': 'NEW_PROF',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'AppStore com.example.app',
+                    'profileType': 'IOS_APP_STORE',
+                    'profileState': 'ACTIVE',
+                    'uuid': 'u-new',
+                    'expirationDate': '2027-12-01T00:00:00Z',
+                    'profileContent': base64.encode([7, 8, 9]),
+                  },
+                },
+              },
+              statusCode: 201,
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        },
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+
+      expect(blockingFile.existsSync(), isTrue);
+      expect(certCreated, isTrue);
+      expect(deletedProfileIds, ['DUP_PROF']);
+      expect(backend.commits, hasLength(1));
+      expect(code, ExitCode.continuationFailed);
+      expect(logs.join('\n'), contains('filesystem error'));
+    });
+
+    test('recreates cert when referenced p12PassPath is missing in mutable '
+        'sync and exports p12.pass with chmod 0600 + CI mask', () async {
+      final backend = MemoryVaultBackend();
+      final vault = CertVault(
+        backend: backend,
+        passphrase: 'pass-check',
+        cipher: fastCipher,
+      );
+
+      // Seed a live, unexpired cert whose referenced p12PassPath is missing!
+      final oldCertPath = CertVault.appleCertPath('distribution', 'MISS_PASS');
+      final oldKeyPath = CertVault.appleKeyPath('distribution', 'MISS_PASS');
+      final oldP12Path = CertVault.appleP12Path('distribution', 'MISS_PASS');
+      await vault.writeBytes(oldCertPath, Uint8List.fromList([1]));
+      await vault.writeBytes(oldKeyPath, Uint8List.fromList([2]));
+      await vault.writeBytes(oldP12Path, Uint8List.fromList([3]));
+      await vault.writeMetadata(
+        oldCertPath,
+        CertMetadata(
+          id: 'MISS_PASS',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.app',
+          displayName: 'Missing Pass Cert',
+          expiresAt: DateTime.utc(2028),
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'keyPath': oldKeyPath,
+            'p12Path': oldP12Path,
+            'p12PassPath': '$oldP12Path.pass',
+          },
+        ),
+      );
+
+      final chmodCalls = <List<String>>[];
+      var certPosts = 0;
+      final ctx = makeContext(
+        env: const {'GITHUB_ACTIONS': 'true'},
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              chmodCalls.add(argv);
+              return ExitCode.success;
+            },
+        collectWith: fakeOpenSsl(calls: []),
+      );
+
+      final code = await syncCertificates(
+        ctx,
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('pass-check'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          exportDirectory: 'build/mutable_out',
+          appleTargets: const [
+            AppleCertSyncTarget(
+              bundleId: 'com.example.app',
+              certificateType: AppleCertificateType.distribution,
+              profileType: AppleProfileType.iosAppStore,
+              profileName: 'AppStore com.example.app',
+            ),
+          ],
+          cipher: fastCipher,
+        ),
+        transport: (request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'MISS_PASS',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Missing Pass Cert',
+                    'certificateType': 'DISTRIBUTION',
+                    'serialNumber': 'SN0',
+                    'expirationDate': '2028-01-01T00:00:00Z',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certPosts++;
+            return _jsonResponse(
+              {
+                'data': {
+                  'id': 'REBUILT_CERT',
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': 'Rebuilt Dist',
+                    'certificateType': 'DISTRIBUTION',
+                    'serialNumber': 'SN2',
+                    'expirationDate': '2028-01-01T00:00:00Z',
+                    'certificateContent': base64.encode([0x30, 0x82, 0x01]),
+                  },
+                },
+              },
+              statusCode: 201,
+            );
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _jsonResponse({'data': const <Object>[]});
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _jsonResponse({
+              'data': [
+                {
+                  'id': 'BID1',
+                  'type': 'bundleIds',
+                  'attributes': {
+                    'identifier': 'com.example.app',
+                    'name': 'App',
+                    'platform': 'IOS',
+                  },
+                },
+              ],
+            });
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _jsonResponse(
+              {
+                'data': {
+                  'id': 'REBUILT_PROF',
+                  'type': 'profiles',
+                  'attributes': {
+                    'name': 'AppStore com.example.app',
+                    'profileType': 'IOS_APP_STORE',
+                    'profileState': 'ACTIVE',
+                    'uuid': 'u-rebuilt',
+                    'expirationDate': '2028-01-01T00:00:00Z',
+                    'profileContent': base64.encode([7, 8, 9]),
+                  },
+                },
+              },
+              statusCode: 201,
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        },
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+
+      expect(code, ExitCode.success);
+      expect(certPosts, 1);
+      final outDir = p.join(root.path, 'build', 'mutable_out');
+      final exportedPass = File(
+        p.join(outDir, 'REBUILT_CERT.p12.pass'),
+      ).readAsStringSync();
+      expect(exportedPass.length, 32);
+      expect(logs, contains('::add-mask::$exportedPass'));
+      expect(
+        chmodCalls.any(
+          (a) =>
+              a.length == 3 &&
+              a[0] == 'chmod' &&
+              a[1] == '0600' &&
+              a[2].endsWith('REBUILT_CERT.p12.pass'),
+        ),
+        isTrue,
+      );
     });
   });
 
@@ -1358,20 +2081,24 @@ void main() {
       final output = logs.join('\n');
       expect(output, contains('asc://certificates/LIVE_C1'));
       expect(output, contains('asc://profiles/LIVE_P1'));
-      expect(output, contains('EXPIRED'));
+      expect(output, contains('INVALID'));
+      expect(output, contains('304d'));
+      expect(output, isNot(contains('-304d')));
+      expect(output, isNot(contains('EXPIRED')));
+      expect(output, contains('1 invalid'));
     });
   });
 
   group('parseDevicesFile & appleDevicesRegister', () {
-    test('parses Fastlane TSV with comments, header, BOM, and optional '
-        'platform', () {
+    test('parses Fastlane TSV with comments, header, BOM, all 3 valid Apple '
+        'UDID formats, and optional platform', () {
       const content =
           '\uFEFF# Fastlane devices export\r\n'
           '\r\n'
           'Device ID\tDevice Name\tDevice Platform\r\n'
           '00008030-0011223344556677\tQA iPhone 16\tios\r\n'
-          'MAC-UDID-9999\tBuild Mac Studio\tmacos\r\n'
-          '00008110-AABBCCDDEEFF0011\tQA iPad\r\n';
+          '11112222-3333-4444-5555-666677778888\tBuild Mac Studio\tmacos\r\n'
+          '2b6f0cc904d137be2e1730235f5664094b831186\tLegacy iPhone\r\n';
 
       final parsed = parseDevicesFile(content);
       expect(parsed, const [
@@ -1380,33 +2107,33 @@ void main() {
           name: 'QA iPhone 16',
         ),
         AppleDeviceEntry(
-          udid: 'MAC-UDID-9999',
+          udid: '11112222-3333-4444-5555-666677778888',
           name: 'Build Mac Studio',
           platform: AppleDevicePlatform.macOs,
         ),
         AppleDeviceEntry(
-          udid: '00008110-AABBCCDDEEFF0011',
-          name: 'QA iPad',
+          udid: '2b6f0cc904d137be2e1730235f5664094b831186',
+          name: 'Legacy iPhone',
         ),
       ]);
     });
 
     test('parses CSV with quoted fields, commas, escaped quotes, and rejects '
-        'malformed rows', () {
+        'malformed rows, trailing quote garbage, and invalid UDIDs', () {
       const csv = '''
 # CSV device list
 udid,name,platform
-00008030-AAAABBBB,"Andrey's iPhone, ""Pro""",ios
-00008030-CCCCDDDD,"Office Mac, Studio",MAC_OS
+00008030-AAAABBBBCCCCDDDD,"Andrey's iPhone, ""Pro""" ,ios
+11112222-3333-4444-5555-666677778888,"Office Mac, Studio",MAC_OS
 ''';
       final parsed = parseDevicesFile(csv);
       expect(parsed, const [
         AppleDeviceEntry(
-          udid: '00008030-AAAABBBB',
+          udid: '00008030-AAAABBBBCCCCDDDD',
           name: 'Andrey\'s iPhone, "Pro"',
         ),
         AppleDeviceEntry(
-          udid: '00008030-CCCCDDDD',
+          udid: '11112222-3333-4444-5555-666677778888',
           name: 'Office Mac, Studio',
           platform: AppleDevicePlatform.macOs,
         ),
@@ -1423,23 +2150,42 @@ udid,name,platform
         ),
       );
       expect(
-        () => parseDevicesFile('udid-1,Device,android'),
+        () => parseDevicesFile('00008030-0011223344556677,Device,android'),
         throwsFormatException,
       );
       expect(
-        () => parseDevicesFile('udid-1,"unclosed'),
+        () => parseDevicesFile('00008030-0011223344556677,"unclosed'),
         throwsFormatException,
+      );
+      // Trailing non-whitespace garbage after a closing quote must fail.
+      expect(
+        () => parseDevicesFile(
+          '00008030-0011223344556677,"QA iPhone"garbage,ios',
+        ),
+        throwsFormatException,
+      );
+      // Invalid Apple UDID format must fail.
+      expect(
+        () => parseDevicesFile('not-a-valid-udid,QA iPhone,ios'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('invalid Apple UDID'),
+          ),
+        ),
       );
     });
 
-    test('idempotently registers only new UDIDs and skips existing or '
-        'duplicate entries', () async {
+    test('idempotently registers only new UDIDs, skips existing or duplicate '
+        'entries, and warns when an existing ASC device is DISABLED', () async {
       final devicesFile = File(p.join(root.path, 'devices.tsv'))
         ..writeAsStringSync(
           'Device ID\tDevice Name\n'
-          '00008030-EXISTING\tAlready Registered\n'
-          '00008030-NEWONE\tNew iPhone\n'
-          '00008030-newone\tDuplicate Case Variant\n',
+          '00008030-0011223344556677\tAlready Registered\n'
+          '00008030-1122334455667788\tDisabled Existing\n'
+          '00008030-AABBCCDDEEFF0011\tNew iPhone\n'
+          '00008030-aabbccddeeff0011\tDuplicate Case Variant\n',
         );
 
       final registeredUdids = <String>[];
@@ -1460,9 +2206,19 @@ udid,name,platform
                   'type': 'devices',
                   'attributes': {
                     'name': 'Already Registered',
-                    'udid': '00008030-existing',
+                    'udid': '00008030-0011223344556677',
                     'platform': 'IOS',
                     'status': 'ENABLED',
+                  },
+                },
+                {
+                  'id': 'DEV_DIS',
+                  'type': 'devices',
+                  'attributes': {
+                    'name': 'Old QA Phone',
+                    'udid': '00008030-1122334455667788',
+                    'platform': 'IOS',
+                    'status': 'DISABLED',
                   },
                 },
               ],
@@ -1503,11 +2259,72 @@ udid,name,platform
 
       final code = await verb(ctx);
       expect(code, ExitCode.success);
-      expect(registeredUdids, ['00008030-NEWONE']);
-      expect(
-        logs.join('\n'),
-        contains('1 registered, 2 already present (3 total)'),
+      expect(registeredUdids, ['00008030-AABBCCDDEEFF0011']);
+      final output = logs.join('\n');
+      expect(output, contains('1 registered, 3 already present (4 total)'));
+      expect(output, contains('warning:'));
+      expect(output, contains('DISABLED'));
+    });
+
+    test('validates programmatic UDIDs/names and rejects extra CLI args '
+        'before any HTTP call', () async {
+      var httpCalls = 0;
+      Future<ShipHttpResponse> transport(ShipHttpRequest _) async {
+        httpCalls++;
+        return _jsonResponse({'data': const <Object>[]});
+      }
+
+      // Invalid programmatic UDID -> ExitCode.invalidFile, 0 HTTP calls.
+      final badUdidCode = await registerAppleDevices(
+        makeContext(),
+        const AppleDevicesRegisterConfig(
+          ascApiKey: _testAscKey,
+          devices: [AppleDeviceEntry(udid: 'BAD-UDID', name: 'Phone')],
+        ),
+        transport: transport,
+        jwtSigner: _FakeEs256Signer(),
       );
+      expect(badUdidCode, ExitCode.invalidFile);
+
+      // Empty programmatic device name -> ArgumentError caught as invalidFile.
+      final emptyNameCode = await registerAppleDevices(
+        makeContext(),
+        const AppleDevicesRegisterConfig(
+          ascApiKey: _testAscKey,
+          devices: [
+            AppleDeviceEntry(
+              udid: '00008030-0011223344556677',
+              name: '   ',
+            ),
+          ],
+        ),
+        transport: transport,
+        jwtSigner: _FakeEs256Signer(),
+      );
+      expect(emptyNameCode, ExitCode.invalidFile);
+
+      // More than 1 CLI arg -> ExitCode.invalidFile.
+      final tooManyArgsCode = await registerAppleDevices(
+        makeContext(args: const ['a.tsv', 'b.tsv']),
+        const AppleDevicesRegisterConfig(ascApiKey: _testAscKey),
+        transport: transport,
+        jwtSigner: _FakeEs256Signer(),
+      );
+      expect(tooManyArgsCode, ExitCode.invalidFile);
+
+      // CLI arg alongside config.devicesFile -> ExitCode.invalidFile.
+      final duplicateArgCode = await registerAppleDevices(
+        makeContext(args: const ['extra.tsv']),
+        const AppleDevicesRegisterConfig(
+          ascApiKey: _testAscKey,
+          devicesFile: 'configured.tsv',
+        ),
+        transport: transport,
+        jwtSigner: _FakeEs256Signer(),
+      );
+      expect(duplicateArgCode, ExitCode.invalidFile);
+
+      expect(httpCalls, 0);
     });
 
     test('returns ExitCode.invalidFile on missing file and '
@@ -1531,8 +2348,14 @@ udid,name,platform
         const AppleDevicesRegisterConfig(
           ascApiKey: _testAscKey,
           devices: [
-            AppleDeviceEntry(udid: 'U1', name: 'First Device'),
-            AppleDeviceEntry(udid: 'U2', name: 'Second Device'),
+            AppleDeviceEntry(
+              udid: '00008030-0000000000000001',
+              name: 'First Device',
+            ),
+            AppleDeviceEntry(
+              udid: '00008030-0000000000000002',
+              name: 'Second Device',
+            ),
           ],
         ),
         transport: (request) async {
@@ -1548,7 +2371,7 @@ udid,name,platform
                   'type': 'devices',
                   'attributes': {
                     'name': 'First Device',
-                    'udid': 'U1',
+                    'udid': '00008030-0000000000000001',
                     'platform': 'IOS',
                     'status': 'ENABLED',
                   },

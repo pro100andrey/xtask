@@ -10,12 +10,19 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import '_internal.dart';
 import 'crypto.dart';
 import 'platform.dart';
 import 'secret.dart';
 
 final _windowsDrivePrefix = RegExp('^[A-Za-z]:');
 final _safeBranchChars = RegExp(r'^[A-Za-z0-9._/@+-]+$');
+final _gitShortNameSegment = RegExp(r'^\.?git~\d+$');
+final _pemHeaderPattern = RegExp('-----BEGIN [A-Z0-9 ]+-----');
+final _xmlElementPattern = RegExp(
+  r'^<[A-Za-z_][A-Za-z0-9_.:-]*[\s>/].*</[A-Za-z_][A-Za-z0-9_.:-]*>$',
+  dotAll: true,
+);
 
 /// Target signing platform stored in a [CertVault].
 enum VaultPlatform {
@@ -60,7 +67,12 @@ enum CertHealthStatus {
   /// window.
   expiringSoon,
 
-  /// Certificate or profile has expired (or is otherwise invalid).
+  /// Certificate or profile is marked invalid (for example an `INVALID`
+  /// App Store Connect provisioning profile) even though it has not yet
+  /// expired.
+  invalid,
+
+  /// Certificate or profile has expired.
   expired,
 }
 
@@ -346,14 +358,20 @@ final class CertAuditReport {
       if (finding.status == CertHealthStatus.expiringSoon) finding,
   ];
 
+  /// Findings whose status is [CertHealthStatus.invalid].
+  List<CertAuditFinding> get invalid => [
+    for (final finding in findings)
+      if (finding.status == CertHealthStatus.invalid) finding,
+  ];
+
   /// Findings whose status is [CertHealthStatus.expired].
   List<CertAuditFinding> get expired => [
     for (final finding in findings)
       if (finding.status == CertHealthStatus.expired) finding,
   ];
 
-  /// Whether any finding is [CertHealthStatus.expiringSoon] or
-  /// [CertHealthStatus.expired].
+  /// Whether any finding is [CertHealthStatus.expiringSoon],
+  /// [CertHealthStatus.invalid], or [CertHealthStatus.expired].
   bool get hasIssues =>
       findings.any((finding) => finding.status != CertHealthStatus.valid);
 
@@ -448,8 +466,10 @@ abstract interface class VaultBackend {
 /// Validates and normalizes a POSIX vault-relative file path.
 ///
 /// Rejects empty paths, leading/trailing `/`, Windows separators (`\`) or drive
-/// prefixes, NUL or newline characters, empty segments (`//`), `.` or `..`, and
-/// any `.git` segment (case-insensitively).
+/// prefixes, NUL or newline characters, empty segments (`//`), `.` or `..`,
+/// segments ending with `.` or space (Windows NTFS canonicalization bypasses
+/// such as `.git.` / `.git `), and any `.git` or Windows 8.3 `git~1` alias
+/// segment (case-insensitively).
 String validateVaultRelativePath(String relativePath) {
   if (relativePath.isEmpty || relativePath.trim().isEmpty) {
     throw const ShipException(
@@ -493,7 +513,15 @@ String validateVaultRelativePath(String relativePath) {
         exitCode: ExitCode.invalidFile,
       );
     }
-    if (segment.toLowerCase() == '.git') {
+    if (segment.endsWith('.') || segment.endsWith(' ')) {
+      throw ShipException(
+        'vault relative path `$relativePath` contains disallowed trailing `.` '
+        'or space in segment `$segment`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final lower = segment.toLowerCase();
+    if (lower == '.git' || _gitShortNameSegment.hasMatch(lower)) {
       throw ShipException(
         'vault relative path `$relativePath` must not access `.git`',
         exitCode: ExitCode.invalidFile,
@@ -807,16 +835,48 @@ final class GitVaultBackend implements VaultBackend {
       'user.name=${_config.authorName}',
       '-c',
       'user.email=${_config.authorEmail}',
+      '-c',
+      'commit.gpgsign=false',
       'commit',
+      '--no-verify',
       '-m',
       message,
     ], action: 'commit vault changes');
 
-    await _runGit([
+    final pushResult = await _captureGit([
       'push',
+      '-u',
       'origin',
-      _config.branch,
+      'HEAD:refs/heads/${_config.branch}',
     ], action: 'push vault changes to `${_config.branch}`');
+    if (pushResult.exitCode != ExitCode.success) {
+      final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
+      final lower = stderr.toLowerCase();
+      final isConcurrentConflict =
+          lower.contains('non-fast-forward') ||
+          lower.contains('fetch first') ||
+          lower.contains('rejected');
+      if (isConcurrentConflict) {
+        final detail = stderr.isEmpty ? '' : ' ($stderr)';
+        throw ShipException(
+          'concurrent push conflict while pushing certificate vault branch '
+          '`${_config.branch}` — another sync updated the remote branch '
+          'first; re-run `certsSync` to pull the latest vault state and retry'
+          '$detail',
+          exitCode: pushResult.exitCode == ExitCode.missingTool
+              ? ExitCode.missingTool
+              : ExitCode.taskFailed,
+        );
+      }
+      final detail = stderr.isEmpty ? '' : ': $stderr';
+      throw ShipException(
+        'git failed to push vault changes to `${_config.branch}` '
+        '(exit ${pushResult.exitCode})$detail',
+        exitCode: pushResult.exitCode == ExitCode.missingTool
+            ? ExitCode.missingTool
+            : ExitCode.taskFailed,
+      );
+    }
   }
 
   File _resolveSafeFile(String relativePath) {
@@ -871,7 +931,10 @@ final class GitVaultBackend implements VaultBackend {
     }
   }
 
-  Future<Captured> _runGit(List<String> args, {required String action}) async {
+  Future<Captured> _captureGit(
+    List<String> args, {
+    required String action,
+  }) async {
     if (_context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
     }
@@ -883,8 +946,13 @@ final class GitVaultBackend implements VaultBackend {
     if (_context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
     }
+    return result;
+  }
+
+  Future<Captured> _runGit(List<String> args, {required String action}) async {
+    final result = await _captureGit(args, action: action);
     if (result.exitCode != ExitCode.success) {
-      final stderr = _redactText(result.stderr.trim(), _redactions);
+      final stderr = redactSecrets(result.stderr.trim(), _redactions);
       final detail = stderr.isEmpty ? '' : ': $stderr';
       throw ShipException(
         'git failed to $action (exit ${result.exitCode})$detail',
@@ -901,6 +969,10 @@ final class GitVaultBackend implements VaultBackend {
 /// scratch directory managed by [VerbContext.withScratchDir], runs [body], and
 /// deletes the scratch directory (including any materialized SSH key or askpass
 /// helper) when [body] completes.
+///
+/// When [GitVaultConfig.readonly] is `false` and the remote repository is empty
+/// or does not yet contain [GitVaultConfig.branch], initializes a local branch
+/// wired to `origin` so new vaults and branches can be bootstrapped cleanly.
 ///
 /// Preserves [ExitCode.missingTool] (`3`) if `git` is unavailable. Refuses
 /// repository URLs containing embedded HTTP/HTTPS credentials.
@@ -936,31 +1008,54 @@ Future<T> withGitVault<T>(
         scratchDir,
         host: effectiveHost,
       );
-      gitEnv['GIT_ASKPASS'] = askpassFile.path;
-      gitEnv['XTASK_GIT_USERNAME'] = config.gitUsername;
+      final askpassPath = effectiveHost.isWindows
+          ? askpassFile.path.replaceAll(r'\', '/')
+          : askpassFile.path;
+      gitEnv['GIT_ASKPASS'] = askpassPath;
+      gitEnv['XTASK_GIT_USERNAME'] = config.gitUsername.trim();
       gitEnv['XTASK_GIT_TOKEN'] = token;
+      // Disable global/system credential helpers (e.g. osxkeychain / GCM) so
+      // GIT_ASKPASS is always used and ephemeral CI tokens are never persisted.
+      gitEnv['GIT_CONFIG_COUNT'] = '1';
+      gitEnv['GIT_CONFIG_KEY_0'] = 'credential.helper';
+      gitEnv['GIT_CONFIG_VALUE_0'] = '';
     }
 
-    if (config.sshPrivateKey case final sshKeySource?) {
-      final keyFile = await materializeSecretFile(
-        context,
-        sshKeySource,
-        scratchDir,
-        'vault_ssh_key',
-        host: effectiveHost,
-      );
+    final trimmedKnownHosts = config.sshKnownHostsPath?.trim();
+    final hasKnownHosts =
+        trimmedKnownHosts != null && trimmedKnownHosts.isNotEmpty;
+    if (config.sshPrivateKey != null || hasKnownHosts) {
+      String? sshKeyPath;
+      if (config.sshPrivateKey case final sshKeySource?) {
+        final keyFile = await materializeSecretFile(
+          context,
+          sshKeySource,
+          scratchDir,
+          'vault_ssh_key',
+          host: effectiveHost,
+        );
+        sshKeyPath = effectiveHost.isWindows
+            ? keyFile.path.replaceAll(r'\', '/')
+            : keyFile.path;
+      }
+      final normalizedKnownHosts = hasKnownHosts
+          ? (effectiveHost.isWindows
+                ? trimmedKnownHosts.replaceAll(r'\', '/')
+                : trimmedKnownHosts)
+          : null;
       final sshArgs = <String>[
         'ssh',
-        '-i',
-        _posixShellQuote(keyFile.path),
-        '-o',
-        'IdentitiesOnly=yes',
+        if (sshKeyPath != null) ...[
+          '-i',
+          _posixShellQuote(sshKeyPath),
+          '-o',
+          'IdentitiesOnly=yes',
+        ],
         '-o',
         'BatchMode=yes',
-        if (config.sshKnownHostsPath case final knownHosts?
-            when knownHosts.trim().isNotEmpty) ...[
+        if (normalizedKnownHosts != null) ...[
           '-o',
-          'UserKnownHostsFile=${_posixShellQuote(knownHosts.trim())}',
+          _posixShellQuote('UserKnownHostsFile="$normalizedKnownHosts"'),
           '-o',
           'StrictHostKeyChecking=yes',
         ],
@@ -992,16 +1087,107 @@ Future<T> withGitVault<T>(
       throw const ShipException('interrupted while cloning certificate vault');
     }
     if (cloneResult.exitCode != ExitCode.success) {
-      final stderr = _redactText(cloneResult.stderr.trim(), redactions);
-      final detail = stderr.isEmpty ? '' : ': $stderr';
-      throw ShipException(
-        'failed to clone certificate vault '
-        '`${_redactRepoUrl(config.repositoryUrl)}` '
-        '(branch `${config.branch}`, exit ${cloneResult.exitCode})$detail',
-        exitCode: cloneResult.exitCode == ExitCode.missingTool
-            ? ExitCode.missingTool
-            : ExitCode.taskFailed,
-      );
+      if (cloneResult.exitCode == ExitCode.missingTool) {
+        final stderr = redactSecrets(cloneResult.stderr.trim(), redactions);
+        final detail = stderr.isEmpty ? '' : ': $stderr';
+        throw ShipException(
+          'failed to clone certificate vault '
+          '`${_redactRepoUrl(config.repositoryUrl)}` '
+          '(branch `${config.branch}`, exit ${cloneResult.exitCode})$detail',
+          exitCode: ExitCode.missingTool,
+        );
+      }
+
+      var bootstrapped = false;
+      if (!config.readonly) {
+        final probeResult = await context.capture(
+          [
+            'git',
+            'ls-remote',
+            '--heads',
+            '--',
+            config.repositoryUrl,
+            config.branch,
+          ],
+          workingDirectory: scratchDir.path,
+          env: gitEnv,
+        );
+        if (context.isInterrupted) {
+          throw const ShipException(
+            'interrupted while probing certificate vault branch',
+          );
+        }
+        if (probeResult.exitCode == ExitCode.success &&
+            !_lsRemoteHasBranch(probeResult.stdout, config.branch)) {
+          context.log(
+            'remote branch `${config.branch}` does not exist yet; '
+            'initializing empty local certificate vault branch',
+          );
+          if (repoDir.existsSync()) {
+            repoDir.deleteSync(recursive: true);
+          }
+          repoDir.createSync(recursive: true);
+
+          final initResult = await context.capture(
+            ['git', 'init', '-b', config.branch],
+            workingDirectory: repoDir.path,
+            env: gitEnv,
+          );
+          if (context.isInterrupted) {
+            throw const ShipException(
+              'interrupted while initializing certificate vault branch',
+            );
+          }
+          if (initResult.exitCode != ExitCode.success) {
+            final detail = redactSecrets(initResult.stderr.trim(), redactions);
+            throw ShipException(
+              'failed to initialize empty certificate vault branch '
+              '`${config.branch}` (exit ${initResult.exitCode})'
+              '${detail.isEmpty ? '' : ': $detail'}',
+              exitCode: initResult.exitCode == ExitCode.missingTool
+                  ? ExitCode.missingTool
+                  : ExitCode.taskFailed,
+            );
+          }
+
+          final remoteResult = await context.capture(
+            ['git', 'remote', 'add', 'origin', '--', config.repositoryUrl],
+            workingDirectory: repoDir.path,
+            env: gitEnv,
+          );
+          if (context.isInterrupted) {
+            throw const ShipException(
+              'interrupted while configuring certificate vault remote',
+            );
+          }
+          if (remoteResult.exitCode != ExitCode.success) {
+            final detail = redactSecrets(
+              remoteResult.stderr.trim(),
+              redactions,
+            );
+            throw ShipException(
+              'failed to configure certificate vault remote '
+              '`${_redactRepoUrl(config.repositoryUrl)}` '
+              '(exit ${remoteResult.exitCode})'
+              '${detail.isEmpty ? '' : ': $detail'}',
+              exitCode: remoteResult.exitCode == ExitCode.missingTool
+                  ? ExitCode.missingTool
+                  : ExitCode.taskFailed,
+            );
+          }
+          bootstrapped = true;
+        }
+      }
+
+      if (!bootstrapped) {
+        final stderr = redactSecrets(cloneResult.stderr.trim(), redactions);
+        final detail = stderr.isEmpty ? '' : ': $stderr';
+        throw ShipException(
+          'failed to clone certificate vault '
+          '`${_redactRepoUrl(config.repositoryUrl)}` '
+          '(branch `${config.branch}`, exit ${cloneResult.exitCode})$detail',
+        );
+      }
     }
 
     final backend = GitVaultBackend._(
@@ -1022,8 +1208,11 @@ final class CertVault {
   /// Creates a [CertVault] backed by [backend] and encrypted with [passphrase].
   ///
   /// Defaults [cipher] to [Aes256GcmCipher]. When [fastlaneCompatCipher] is
-  /// omitted, [readFastlaneMatchEntry] tries OpenSSL `Salted__` PBKDF2-SHA256
-  /// followed by legacy `EVP_BytesToKey` MD5 and SHA-256.
+  /// omitted, [readFastlaneMatchEntry] automatically detects Fastlane `match`
+  /// V2 (`match_encrypted_v2__` AES-256-GCM via [FastlaneMatchV2Cipher]) and
+  /// otherwise tries Fastlane `match` V1 (`FastlaneMatchCipher.legacyV1()`
+  /// `EVP_BytesToKey` MD5, then `PBKDF2-SHA256`, then `EVP_BytesToKey` SHA-256)
+  /// with payload signature verification.
   CertVault({
     required this.backend,
     required String passphrase,
@@ -1245,6 +1434,12 @@ final class CertVault {
   /// `certs/distribution/<id>.p12`, or
   /// `profiles/appstore/AppStore_<bundleId>.mobileprovision`).
   ///
+  /// Supports both Fastlane `match` Encryption V2 (`match_encrypted_v2__`
+  /// authenticated AES-256-GCM via [FastlaneMatchV2Cipher]) and Encryption V1
+  /// (OpenSSL `Salted__` AES-256-CBC via [FastlaneMatchCipher.legacyV1] and
+  /// `PBKDF2-SHA256`, validating decrypted bytes against known certificate,
+  /// key, profile, JSON, or XML signatures during multi-KDF fallback).
+  ///
   /// Returns `null` if [relativePath] does not exist in [backend].
   Future<Uint8List?> readFastlaneMatchEntry(String relativePath) async {
     final safe = validateVaultRelativePath(relativePath);
@@ -1264,22 +1459,41 @@ final class CertVault {
       }
     }
 
+    if (FastlaneMatchV2Cipher.isV2Payload(encrypted)) {
+      try {
+        return FastlaneMatchV2Cipher().decrypt(encrypted, _passphrase);
+      } on CryptoException catch (error) {
+        throw ShipException(
+          'failed to decrypt Fastlane match entry `$safe`: ${error.message}',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+    }
+
     final candidates = <VaultCipher>[
+      const FastlaneMatchCipher.legacyV1(),
       FastlaneMatchCipher(),
-      FastlaneMatchCipher(kdf: FastlaneMatchKdf.evpBytesToKeyMd5),
       FastlaneMatchCipher(kdf: FastlaneMatchKdf.evpBytesToKeySha256),
     ];
     CryptoException? lastError;
+    var sawUnrecognizedPlaintext = false;
     for (final candidate in candidates) {
       try {
-        return candidate.decrypt(encrypted, _passphrase);
+        final decrypted = candidate.decrypt(encrypted, _passphrase);
+        if (_looksLikeValidFastlanePayload(decrypted)) {
+          return decrypted;
+        }
+        sawUnrecognizedPlaintext = true;
       } on CryptoException catch (error) {
         lastError = error;
       }
     }
+    final detail = sawUnrecognizedPlaintext
+        ? 'decrypted bytes did not match any known certificate, key, or '
+              'provisioning profile signature (wrong passphrase or KDF)'
+        : (lastError?.message ?? 'unknown error');
     throw ShipException(
-      'failed to decrypt Fastlane match entry `$safe`: '
-      '${lastError?.message ?? 'unknown error'}',
+      'failed to decrypt Fastlane match entry `$safe`: $detail',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -1374,11 +1588,15 @@ String? _optionalString(Map<String, Object?> json, String field) {
 }
 
 String _validateSegment(String value, String name) {
+  final lower = value.toLowerCase();
   if (value.isEmpty ||
       value.trim() != value ||
       value == '.' ||
       value == '..' ||
-      value.toLowerCase() == '.git' ||
+      value.endsWith('.') ||
+      value.endsWith(' ') ||
+      lower == '.git' ||
+      _gitShortNameSegment.hasMatch(lower) ||
       value.contains('/') ||
       value.contains(r'\') ||
       value.contains(':') ||
@@ -1402,13 +1620,15 @@ bool _matchesPrefix(String path, String prefix) {
 
 int _severityOrder(CertHealthStatus status) => switch (status) {
   CertHealthStatus.expired => 0,
-  CertHealthStatus.expiringSoon => 1,
-  CertHealthStatus.valid => 2,
+  CertHealthStatus.invalid => 1,
+  CertHealthStatus.expiringSoon => 2,
+  CertHealthStatus.valid => 3,
 };
 
 String _statusLabel(CertHealthStatus status) => switch (status) {
   CertHealthStatus.valid => 'VALID',
   CertHealthStatus.expiringSoon => 'EXPIRING',
+  CertHealthStatus.invalid => 'INVALID',
   CertHealthStatus.expired => 'EXPIRED',
 };
 
@@ -1455,6 +1675,7 @@ void _validateGitVaultConfig(GitVaultConfig config) {
     );
   }
   if (url.startsWith('-') ||
+      url.contains('"') ||
       url.contains('\x00') ||
       url.contains('\r') ||
       url.contains('\n')) {
@@ -1496,11 +1717,12 @@ void _validateGitVaultConfig(GitVaultConfig config) {
     );
   }
 
-  if (config.gitUsername.contains('\r') ||
+  if ((config.gitToken != null && config.gitUsername.trim().isEmpty) ||
+      config.gitUsername.contains('\r') ||
       config.gitUsername.contains('\n') ||
       config.gitUsername.contains('\x00')) {
     throw const ShipException(
-      'invalid git vault username',
+      'invalid git vault username: must be a non-empty single-line value',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -1520,11 +1742,15 @@ void _validateGitVaultConfig(GitVaultConfig config) {
   }
 
   if (config.sshKnownHostsPath case final knownHosts?) {
+    final trimmed = knownHosts.trim();
     if (knownHosts.contains('\r') ||
         knownHosts.contains('\n') ||
-        knownHosts.contains('\x00')) {
+        knownHosts.contains('\x00') ||
+        knownHosts.contains('"') ||
+        trimmed.startsWith('-')) {
       throw const ShipException(
-        'invalid sshKnownHostsPath',
+        'invalid sshKnownHostsPath: must not start with `-` or contain quotes '
+        'or control characters',
         exitCode: ExitCode.invalidFile,
       );
     }
@@ -1540,11 +1766,12 @@ Future<File> _createAskpassHelper(
   final script = host.isWindows
       ? '@echo off\r\n'
             'setlocal DisableDelayedExpansion\r\n'
+            'set "XTASK_PROMPT="\r\n'
             'set "XTASK_PROMPT=%~1"\r\n'
             'setlocal EnableDelayedExpansion\r\n'
-            'set "XTASK_PROMPT=!XTASK_PROMPT:"=!"\r\n'
-            'if /I not "!XTASK_PROMPT:username=!"=="!XTASK_PROMPT!" '
-            'goto :user\r\n'
+            'if defined XTASK_PROMPT set "XTASK_PROMPT=!XTASK_PROMPT:"=!"\r\n'
+            'if defined XTASK_PROMPT if /I not '
+            '"!XTASK_PROMPT:username=!"=="!XTASK_PROMPT!" goto :user\r\n'
             'echo(!XTASK_GIT_TOKEN!\r\n'
             'exit /b 0\r\n'
             ':user\r\n'
@@ -1582,6 +1809,106 @@ Future<File> _createAskpassHelper(
 
 String _posixShellQuote(String value) => "'${value.replaceAll("'", r"'\''")}'";
 
+bool _lsRemoteHasBranch(String stdout, String branch) {
+  final expectedRef = 'refs/heads/$branch';
+  for (final rawLine in stdout.split(RegExp(r'\r?\n'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty) {
+      continue;
+    }
+    final tabIdx = line.indexOf('\t');
+    if (tabIdx > 0 && line.substring(tabIdx + 1).trim() == expectedRef) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _looksLikeValidFastlanePayload(Uint8List bytes) {
+  if (bytes.isEmpty) {
+    return false;
+  }
+  if (_looksLikeAsn1Sequence(bytes)) {
+    return true;
+  }
+  final String text;
+  try {
+    text = utf8.decode(bytes);
+  } on FormatException {
+    return false;
+  }
+  final trimmed = text.startsWith('\uFEFF')
+      ? text.substring(1).trim()
+      : text.trim();
+  if (trimmed.isEmpty || _hasDisallowedTextControl(trimmed)) {
+    return false;
+  }
+  if (_pemHeaderPattern.hasMatch(trimmed) && trimmed.contains('-----END ')) {
+    return true;
+  }
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      jsonDecode(trimmed);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+  if ((trimmed.startsWith('<?xml') ||
+          trimmed.startsWith('<!DOCTYPE plist') ||
+          trimmed.startsWith('<plist') ||
+          _xmlElementPattern.hasMatch(trimmed)) &&
+      trimmed.endsWith('>')) {
+    return true;
+  }
+  return false;
+}
+
+bool _looksLikeAsn1Sequence(Uint8List bytes) {
+  // DER/BER X.509 certificate (.cer), PKCS#12 (.p12), DER private key, or
+  // CMS/PKCS#7 provisioning profile (.mobileprovision / .provisionprofile).
+  if (bytes.length < 4 || bytes[0] != 0x30) {
+    return false;
+  }
+  final lenOctet = bytes[1];
+  if (lenOctet == 0x80) {
+    // Indefinite-length BER SEQUENCE terminated by EOC (0x00 0x00).
+    final innerTag = bytes[2];
+    final validInner = innerTag == 0x02 || innerTag == 0x06 || innerTag == 0x30;
+    return validInner &&
+        bytes[bytes.length - 2] == 0x00 &&
+        bytes[bytes.length - 1] == 0x00;
+  }
+  if ((lenOctet & 0x80) == 0) {
+    return 2 + lenOctet == bytes.length;
+  }
+  final lenBytes = lenOctet & 0x7f;
+  if (lenBytes < 1 || lenBytes > 4 || 2 + lenBytes > bytes.length) {
+    return false;
+  }
+  if (bytes[2] == 0x00) {
+    return false;
+  }
+  var contentLen = 0;
+  for (var i = 0; i < lenBytes; i++) {
+    contentLen = (contentLen << 8) | bytes[2 + i];
+  }
+  return 2 + lenBytes + contentLen == bytes.length;
+}
+
+bool _hasDisallowedTextControl(String text) {
+  for (final codeUnit in text.codeUnits) {
+    if (codeUnit < 0x20 &&
+        codeUnit != 0x09 &&
+        codeUnit != 0x0A &&
+        codeUnit != 0x0D) {
+      return true;
+    }
+  }
+  return false;
+}
+
 String _redactRepoUrl(String url) {
   final parsed = Uri.tryParse(url);
   if (parsed != null && (parsed.scheme == 'http' || parsed.scheme == 'https')) {
@@ -1591,14 +1918,4 @@ String _redactRepoUrl(String url) {
     return '${parsed.scheme}://$authority${parsed.path}';
   }
   return url;
-}
-
-String _redactText(String text, List<String> secrets) {
-  var result = text;
-  for (final secret in secrets) {
-    if (secret.isNotEmpty && result.contains(secret)) {
-      result = result.replaceAll(secret, '<redacted>');
-    }
-  }
-  return result;
 }

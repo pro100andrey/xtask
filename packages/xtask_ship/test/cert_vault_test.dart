@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
@@ -219,7 +221,8 @@ void main() {
       );
     });
 
-    test('rejects traversal, absolute, backslash, drive, and .git paths', () {
+    test('rejects traversal, absolute, backslash, drive, .git, NTFS trailing '
+        'dot/space, and Windows 8.3 git~1 paths', () {
       const badPaths = [
         '',
         '   ',
@@ -230,6 +233,12 @@ void main() {
         './apple/cert.cer',
         '.git/config',
         'apple/.GIT/hooks',
+        '.git./config',
+        'apple/.git /hooks',
+        'git~1/config',
+        'apple/GIT~1/hooks',
+        'apple/certs/foo.',
+        'apple/certs/foo ',
         r'apple\certs\a.cer',
         'C:/Windows/win.ini',
         'apple//certs/a.cer',
@@ -255,6 +264,14 @@ void main() {
       );
       expect(
         () => CertVault.windowsPfxPath('app', name: '.git'),
+        throwsA(isA<ShipException>()),
+      );
+      expect(
+        () => CertVault.windowsPfxPath('app', name: 'git~1'),
+        throwsA(isA<ShipException>()),
+      );
+      expect(
+        () => CertVault.windowsPfxPath('app', name: 'cert.'),
         throwsA(isA<ShipException>()),
       );
     });
@@ -388,17 +405,29 @@ void main() {
       expect((await vault.listMetadata()).length, 2);
     });
 
-    test('reads Fastlane match repos encrypted with PBKDF2-SHA256, base64 '
-        'armor, and legacy EVP_BytesToKey MD5', () async {
+    test('reads Fastlane match V2 (AES-256-GCM) and V1 (legacyV1 MD5, '
+        'PBKDF2-SHA256, base64 armor, PEM/DER/BER/JSON/XML) repos', () async {
       final backend = MemoryVaultBackend();
       const passphrase = 'match-password-123';
 
-      final modernCipher = FastlaneMatchCipher();
-      final armoredCipher = FastlaneMatchCipher(base64Armor: true);
-      final legacyMd5Cipher = FastlaneMatchCipher(
-        kdf: FastlaneMatchKdf.evpBytesToKeyMd5,
+      final v2ArmoredCipher = FastlaneMatchV2Cipher(random: Random(1));
+      final v2RawCipher = FastlaneMatchV2Cipher(
+        base64Armor: false,
+        random: Random(2),
+      );
+      const legacyV1Cipher = FastlaneMatchCipher.legacyV1();
+      final pbkdf2Cipher = FastlaneMatchCipher(random: Random(3));
+      final pbkdf2ArmoredCipher = FastlaneMatchCipher(
+        base64Armor: true,
+        random: Random(4),
       );
 
+      final v2Path = CertVault.fastlaneMatchCertPath('distribution', 'V2CERT');
+      final v2RawPath = CertVault.fastlaneMatchCertPath(
+        'distribution',
+        'V2RAW',
+        extension: 'p12',
+      );
       final cerPath = CertVault.fastlaneMatchCertPath('distribution', 'CERT9');
       final p12Path = CertVault.fastlaneMatchCertPath(
         'distribution',
@@ -410,22 +439,96 @@ void main() {
         'AppStore',
         'com.example.app',
       );
+      final keyPath = CertVault.fastlaneMatchCertPath(
+        'distribution',
+        'CERT9',
+        extension: 'key',
+      );
+      const jsonPath = 'certs/distribution/meta.json';
+      const plistPath = 'profiles/appstore/sample.plist';
 
-      final cerBytes = Uint8List.fromList(utf8.encode('DER-CERT-DATA'));
-      final p12Bytes = Uint8List.fromList(utf8.encode('PKCS12-BINARY-DATA'));
-      final profBytes = Uint8List.fromList(utf8.encode('MOBILEPROVISION-DATA'));
+      // V2 is authenticated AEAD so any arbitrary binary payload round-trips.
+      final v2Bytes = Uint8List.fromList(utf8.encode('ARBITRARY-V2-PAYLOAD'));
+      final v2RawBytes = Uint8List.fromList([0xde, 0xad, 0xbe, 0xef, 0x01]);
+      // Realistic V1 DER/BER/PEM/JSON/XML payloads.
+      final cerBytes = derEncodeSequence([
+        derEncodeInteger(BigInt.from(3)),
+        derEncodeTag(0x04, utf8.encode('X509-DER-CERT-BODY')),
+      ]);
+      // Indefinite-length BER PKCS#12 SEQUENCE (0x30 0x80 0x02 ... 0x00 0x00).
+      final p12Bytes = Uint8List.fromList([
+        0x30,
+        0x80,
+        0x02,
+        0x01,
+        0x03,
+        0x04,
+        0x04,
+        0x50,
+        0x4b,
+        0x31,
+        0x32,
+        0x00,
+        0x00,
+      ]);
+      // CMS/PKCS#7 DER SEQUENCE wrapping an XML plist.
+      final profBytes = derEncodeSequence([
+        derEncodeTag(0x06, const [
+          0x2a,
+          0x86,
+          0x48,
+          0x86,
+          0xf7,
+          0x0d,
+          0x01,
+          0x07,
+          0x02,
+        ]),
+        derEncodeTag(0x04, utf8.encode('<plist><dict/></plist>')),
+      ]);
+      final keyBytes = Uint8List.fromList(
+        utf8.encode(
+          '-----BEGIN PRIVATE KEY-----\n'
+          'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n'
+          '-----END PRIVATE KEY-----\n',
+        ),
+      );
+      final jsonBytes = Uint8List.fromList(utf8.encode('{"team":"ABC123"}'));
+      final plistBytes = Uint8List.fromList(
+        utf8.encode('<?xml version="1.0"?><plist><dict/></plist>'),
+      );
 
       await backend.writeEncrypted(
+        v2Path,
+        v2ArmoredCipher.encrypt(v2Bytes, passphrase),
+      );
+      await backend.writeEncrypted(
+        v2RawPath,
+        v2RawCipher.encrypt(v2RawBytes, passphrase),
+      );
+      await backend.writeEncrypted(
         cerPath,
-        modernCipher.encrypt(cerBytes, passphrase),
+        pbkdf2Cipher.encrypt(cerBytes, passphrase),
       );
       await backend.writeEncrypted(
         p12Path,
-        armoredCipher.encrypt(p12Bytes, passphrase),
+        pbkdf2ArmoredCipher.encrypt(p12Bytes, passphrase),
       );
       await backend.writeEncrypted(
         profilePath,
-        legacyMd5Cipher.encrypt(profBytes, passphrase),
+        legacyV1Cipher.encrypt(profBytes, passphrase),
+      );
+      await backend.writeEncrypted(
+        keyPath,
+        legacyV1Cipher.encrypt(keyBytes, passphrase),
+      );
+      await backend.writeEncrypted(
+        jsonPath,
+        legacyV1Cipher.encrypt(jsonBytes, passphrase),
+      );
+      await backend.writeEncrypted(
+        plistPath,
+        legacyV1Cipher.encrypt(plistBytes, passphrase),
       );
 
       final vault = CertVault(
@@ -434,23 +537,166 @@ void main() {
         cipher: Aes256GcmCipher(iterations: 500),
       );
 
+      expect(await vault.readFastlaneMatchEntry(v2Path), v2Bytes);
+      expect(await vault.readFastlaneMatchEntry(v2RawPath), v2RawBytes);
       expect(await vault.readFastlaneMatchEntry(cerPath), cerBytes);
       expect(await vault.readFastlaneMatchEntry(p12Path), p12Bytes);
       expect(await vault.readFastlaneMatchEntry(profilePath), profBytes);
+      expect(await vault.readFastlaneMatchEntry(keyPath), keyBytes);
+      expect(await vault.readFastlaneMatchEntry(jsonPath), jsonBytes);
+      expect(await vault.readFastlaneMatchEntry(plistPath), plistBytes);
       expect(await vault.readFastlaneMatchEntry('certs/missing.cer'), isNull);
 
+      // Wrong passphrase fails cleanly for both V2 and V1 without leaking it.
       final wrongVault = CertVault(
         backend: backend,
         passphrase: 'wrong-match-pass',
         cipher: Aes256GcmCipher(iterations: 500),
       );
+      for (final entryPath in [v2Path, v2RawPath, cerPath, profilePath]) {
+        await expectLater(
+          () => wrongVault.readFastlaneMatchEntry(entryPath),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  isNot(contains('wrong-match-pass')),
+                ),
+          ),
+          reason: 'wrong passphrase must fail on `$entryPath`',
+        );
+      }
+
+      // Tampering with V2 GCM ciphertext fails authentication immediately.
+      final rawV2 = (await backend.readEncrypted(v2RawPath))!;
+      final tamperedV2 = Uint8List.fromList(rawV2);
+      tamperedV2[tamperedV2.length - 1] ^= 0xff;
+      await backend.writeEncrypted(v2RawPath, tamperedV2);
       await expectLater(
-        () => wrongVault.readFastlaneMatchEntry(cerPath),
+        () => vault.readFastlaneMatchEntry(v2RawPath),
         throwsA(
           isA<ShipException>().having(
-            (e) => e.message,
-            'message',
-            isNot(contains('wrong-match-pass')),
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+    });
+
+    test('Fastlane V1 multi-KDF fallback rejects 1/255 CBC PKCS#7 padding '
+        'collisions and never returns corrupted garbage', () async {
+      const passphrase = 'collision-test-passphrase';
+      final salt = Uint8List.fromList(const [1, 2, 3, 4, 5, 6, 7, 8]);
+      final passBytes = Uint8List.fromList(utf8.encode(passphrase));
+
+      // Derive PBKDF2-SHA256 key/IV once (matching FastlaneMatchCipher defaults)
+      // and legacyV1 MD5 key/IV once.
+      final pbkdf2Derived = pbkdf2HmacSha256(
+        passBytes,
+        salt,
+        iterations: FastlaneMatchCipher.defaultIterations,
+        keyLength: 48,
+      );
+      final pbkdf2Key = Uint8List.sublistView(pbkdf2Derived, 0, 32);
+      final pbkdf2Iv = Uint8List.sublistView(pbkdf2Derived, 32, 48);
+
+      final md5Out = BytesBuilder(copy: false);
+      var prev = const <int>[];
+      while (md5Out.length < 48) {
+        final input = BytesBuilder(copy: false)
+          ..add(prev)
+          ..add(passBytes)
+          ..add(salt);
+        prev = crypto.md5.convert(input.takeBytes()).bytes;
+        md5Out.add(prev);
+      }
+      final md5Derived = md5Out.takeBytes();
+      final md5Key = Uint8List.sublistView(md5Derived, 0, 32);
+      final md5Iv = Uint8List.sublistView(md5Derived, 32, 48);
+
+      // Construct a valid DER certificate encrypted under PBKDF2-SHA256 whose
+      // ciphertext happens to pass PKCS#7 padding under legacyV1 (MD5).
+      Uint8List? genuineDer;
+      Uint8List? collidingEnvelope;
+      for (var n = 1; n < 4096; n++) {
+        final candidateDer = derEncodeSequence([
+          derEncodeInteger(BigInt.from(n)),
+          derEncodeTag(0x04, utf8.encode('REAL-DER-CERT-PAYLOAD-$n')),
+        ]);
+        final ct = aes256CbcEncrypt(
+          key: pbkdf2Key,
+          iv: pbkdf2Iv,
+          plaintext: candidateDer,
+        );
+        try {
+          aes256CbcDecrypt(key: md5Key, iv: md5Iv, ciphertext: ct);
+          // Found a genuine 1/255 PKCS#7 padding collision under legacyV1 MD5!
+          genuineDer = candidateDer;
+          collidingEnvelope = Uint8List(16 + ct.length)
+            ..setRange(0, 8, FastlaneMatchCipher.saltedHeader)
+            ..setRange(8, 16, salt)
+            ..setRange(16, 16 + ct.length, ct);
+          break;
+        } on CryptoException {
+          continue;
+        }
+      }
+
+      expect(collidingEnvelope, isNotNull, reason: 'must find colliding salt');
+      expect(genuineDer, isNotNull);
+
+      // Confirm legacyV1 alone WOULD silently return garbage without raising!
+      final legacyGarbage = const FastlaneMatchCipher.legacyV1().decrypt(
+        collidingEnvelope!,
+        passphrase,
+      );
+      expect(legacyGarbage, isNot(equals(genuineDer)));
+
+      // readFastlaneMatchEntry MUST reject the garbage from legacyV1 and fall
+      // through to PBKDF2-SHA256, returning the exact genuine DER bytes!
+      final backend = MemoryVaultBackend();
+      const entryPath = 'certs/distribution/COLLISION.cer';
+      await backend.writeEncrypted(entryPath, collidingEnvelope);
+
+      final vault = CertVault(
+        backend: backend,
+        passphrase: passphrase,
+        cipher: Aes256GcmCipher(iterations: 500),
+      );
+      expect(await vault.readFastlaneMatchEntry(entryPath), genuineDer);
+
+      // Also verify a wrong passphrase that collides under legacyV1 MD5 is
+      // rejected rather than returning garbage.
+      String? collidingWrongPass;
+      for (var i = 0; i < 4096; i++) {
+        final candidatePass = 'wrong-pass-$i';
+        try {
+          const FastlaneMatchCipher.legacyV1().decrypt(
+            collidingEnvelope,
+            candidatePass,
+          );
+          collidingWrongPass = candidatePass;
+          break;
+        } on CryptoException {
+          continue;
+        }
+      }
+      expect(collidingWrongPass, isNotNull);
+      final wrongVault = CertVault(
+        backend: backend,
+        passphrase: collidingWrongPass!,
+        cipher: Aes256GcmCipher(iterations: 500),
+      );
+      await expectLater(
+        () => wrongVault.readFastlaneMatchEntry(entryPath),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
           ),
         ),
       );
@@ -539,6 +785,37 @@ void main() {
         CertAuditReport(const []).formatTable(),
         contains('No certificates'),
       );
+
+      // Verify CertHealthStatus.invalid sits between expiringSoon and expired
+      // and renders INVALID with positive remaining duration.
+      expect(CertHealthStatus.values, const [
+        CertHealthStatus.valid,
+        CertHealthStatus.expiringSoon,
+        CertHealthStatus.invalid,
+        CertHealthStatus.expired,
+      ]);
+      final invalidReport = CertAuditReport([
+        CertAuditFinding(
+          path: 'asc://profiles/P_INVALID',
+          metadata: CertMetadata(
+            id: 'P_INVALID',
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleProfile,
+            identifier: 'Broken Profile',
+            displayName: 'Broken Profile',
+            expiresAt: DateTime.utc(2027, 10),
+          ),
+          status: CertHealthStatus.invalid,
+          remaining: const Duration(days: 304),
+        ),
+      ]);
+      expect(invalidReport.hasIssues, isTrue);
+      expect(invalidReport.invalid, hasLength(1));
+      expect(invalidReport.expired, isEmpty);
+      final invalidTable = invalidReport.formatTable();
+      expect(invalidTable, contains('INVALID'));
+      expect(invalidTable, contains('304d'));
+      expect(invalidTable, isNot(contains('-304d')));
     });
 
     test(
@@ -709,11 +986,35 @@ void main() {
       expect(clone.env?['GIT_TERMINAL_PROMPT'], '0');
       expect(clone.env?['XTASK_GIT_TOKEN'], 'ghp_super_secret_token_987');
       expect(clone.env?['XTASK_GIT_USERNAME'], 'x-access-token');
+      expect(clone.env?['GIT_CONFIG_COUNT'], '1');
+      expect(clone.env?['GIT_CONFIG_KEY_0'], 'credential.helper');
+      expect(clone.env?['GIT_CONFIG_VALUE_0'], '');
       expect(capturedAskpass, isNotNull);
 
       // Scratch directory (both cloned repo & askpass script) must be cleaned.
       expect(Directory(capturedScratchRepo!).existsSync(), isFalse);
       expect(File(capturedAskpass!).existsSync(), isFalse);
+
+      // Empty gitUsername with gitToken must be rejected upfront.
+      await expectLater(
+        () => withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://github.com/org/cert-vault.git',
+            gitToken: EnvSecret('VAULT_GIT_TOKEN'),
+            gitUsername: '   ',
+          ),
+          (_) async {},
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
     });
 
     test('wires SSH key via chmod 0600 + GIT_SSH_COMMAND and refuses embedded '
@@ -810,54 +1111,147 @@ void main() {
       expect(sshCmd, contains('ssh -i '));
       expect(sshCmd, contains('IdentitiesOnly=yes'));
       expect(sshCmd, contains('BatchMode=yes'));
-    });
 
-    test('Windows git_askpass.cmd uses delayed expansion without parentheses '
-        'or pipes so metacharacter tokens are safe', () async {
-      String? askpassScript;
-      final ctx = makeContext(
-        env: const {'VAULT_GIT_TOKEN': 'tok&|><^%!)special'},
-        collectWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              if (argv[0] == 'git' && argv[1] == 'clone') {
-                Directory(argv.last).createSync(recursive: true);
-                final askpassPath = env?['GIT_ASKPASS'];
-                expect(askpassPath, endsWith('git_askpass.cmd'));
-                askpassScript = File(askpassPath!).readAsStringSync();
-              }
-              return (exitCode: ExitCode.success, stdout: '', stderr: '');
-            },
-      );
-
+      // GIT_SSH_COMMAND must also be built when ONLY sshKnownHostsPath is set,
+      // wrapping UserKnownHostsFile in inner double quotes inside single quotes
+      // so spaces work, and normalizing `\` -> `/` on Windows.
+      recordedCapture.clear();
       await withGitVault(
         ctx,
         const GitVaultConfig(
-          repositoryUrl: 'https://github.com/org/cert-vault.git',
-          gitToken: EnvSecret('VAULT_GIT_TOKEN'),
+          repositoryUrl: 'git@github.com:org/cert-vault.git',
+          sshKnownHostsPath: '/tmp/my dir/known_hosts',
+        ),
+        (_) async {},
+        host: ShipHost.fake(isLinux: true),
+      );
+      final knownHostsOnlyCmd =
+          recordedCapture.single.env?['GIT_SSH_COMMAND'] ?? '';
+      expect(knownHostsOnlyCmd, startsWith('ssh '));
+      expect(knownHostsOnlyCmd, isNot(contains('IdentitiesOnly=yes')));
+      expect(knownHostsOnlyCmd, contains('BatchMode=yes'));
+      expect(
+        knownHostsOnlyCmd,
+        contains('''-o 'UserKnownHostsFile="/tmp/my dir/known_hosts"' '''),
+      );
+      expect(knownHostsOnlyCmd, contains('-o StrictHostKeyChecking=yes'));
+
+      // Windows normalizes backslashes to forward slashes in GIT_SSH_COMMAND.
+      recordedCapture.clear();
+      await withGitVault(
+        ctx,
+        const GitVaultConfig(
+          repositoryUrl: 'git@github.com:org/cert-vault.git',
+          sshPrivateKey: InlineSecret('-----BEGIN OPENSSH PRIVATE KEY-----\n'),
+          sshKnownHostsPath: r'C:\Users\CI Runner\known_hosts',
         ),
         (_) async {},
         host: ShipHost.fake(isWindows: true),
       );
+      final winSshCmd = recordedCapture.single.env?['GIT_SSH_COMMAND'] ?? '';
+      expect(
+        winSshCmd,
+        contains(
+          '''-o 'UserKnownHostsFile="C:/Users/CI Runner/known_hosts"' ''',
+        ),
+      );
+      expect(winSshCmd, isNot(contains(r'\')));
 
-      expect(askpassScript, isNotNull);
-      expect(askpassScript, contains('setlocal DisableDelayedExpansion'));
-      expect(askpassScript, contains('setlocal EnableDelayedExpansion'));
-      expect(askpassScript, contains('echo(!XTASK_GIT_TOKEN!'));
-      expect(askpassScript, contains('echo(!XTASK_GIT_USERNAME!'));
-      expect(askpassScript, contains('goto :user'));
-      expect(askpassScript, isNot(contains('%XTASK_GIT_TOKEN%')));
-      expect(askpassScript, isNot(contains('%XTASK_GIT_USERNAME%')));
-      expect(askpassScript, isNot(contains('findstr')));
-      expect(askpassScript, isNot(contains('if %errorlevel%')));
+      // Rejects `"` and leading `-` in sshKnownHostsPath.
+      for (final badKnownHosts in const [
+        '-oProxyCommand=evil',
+        '  -oProxyCommand=evil',
+        '/tmp/bad"quote/known_hosts',
+      ]) {
+        await expectLater(
+          () => withGitVault(
+            ctx,
+            GitVaultConfig(
+              repositoryUrl: 'git@github.com:org/cert-vault.git',
+              sshKnownHostsPath: badKnownHosts,
+            ),
+            (_) async {},
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+          reason: 'should reject sshKnownHostsPath `$badKnownHosts`',
+        );
+      }
     });
+
+    test(
+      'Windows git_askpass.cmd guards quote-stripping with if defined '
+      'XTASK_PROMPT, avoids metacharacter hazards, and normalizes path',
+      () async {
+        String? askpassScript;
+        String? capturedAskpassPath;
+        final ctx = makeContext(
+          env: const {'VAULT_GIT_TOKEN': 'tok&|><^%!)special'},
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv[0] == 'git' && argv[1] == 'clone') {
+                  Directory(argv.last).createSync(recursive: true);
+                  final askpassPath = env?['GIT_ASKPASS'];
+                  capturedAskpassPath = askpassPath;
+                  expect(askpassPath, endsWith('git_askpass.cmd'));
+                  askpassScript = File(askpassPath!).readAsStringSync();
+                }
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
+
+        await withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://github.com/org/cert-vault.git',
+            gitToken: EnvSecret('VAULT_GIT_TOKEN'),
+          ),
+          (_) async {},
+          host: ShipHost.fake(isWindows: true),
+        );
+
+        expect(capturedAskpassPath, isNotNull);
+        expect(capturedAskpassPath, isNot(contains(r'\')));
+        expect(askpassScript, isNotNull);
+        expect(askpassScript, contains('setlocal DisableDelayedExpansion'));
+        expect(askpassScript, contains('set "XTASK_PROMPT="'));
+        expect(askpassScript, contains('setlocal EnableDelayedExpansion'));
+        expect(
+          askpassScript,
+          contains(
+            'if defined XTASK_PROMPT set "XTASK_PROMPT=!XTASK_PROMPT:"=!"',
+          ),
+        );
+        expect(
+          askpassScript,
+          contains(
+            'if defined XTASK_PROMPT if /I not '
+            '"!XTASK_PROMPT:username=!"=="!XTASK_PROMPT!" goto :user',
+          ),
+        );
+        expect(askpassScript, contains('echo(!XTASK_GIT_TOKEN!'));
+        expect(askpassScript, contains('echo(!XTASK_GIT_USERNAME!'));
+        expect(askpassScript, contains('goto :user'));
+        expect(askpassScript, isNot(contains('%XTASK_GIT_TOKEN%')));
+        expect(askpassScript, isNot(contains('%XTASK_GIT_USERNAME%')));
+        expect(askpassScript, isNot(contains('findstr')));
+        expect(askpassScript, isNot(contains('if %errorlevel%')));
+      },
+    );
 
     test('writable GitVaultBackend writes, rejects traversal & symlinks, and '
         'commits & pushes cleanly', () async {
@@ -956,12 +1350,218 @@ void main() {
         'user.name=xtask-ship',
         '-c',
         'user.email=xtask-ship@users.noreply.github.com',
+        '-c',
+        'commit.gpgsign=false',
         'commit',
+        '--no-verify',
         '-m',
         'sync certs',
       ]);
-      expect(gitCommands[4], ['git', 'push', 'origin', 'main']);
+      expect(gitCommands[4], [
+        'git',
+        'push',
+        '-u',
+        'origin',
+        'HEAD:refs/heads/main',
+      ]);
     });
+
+    test(
+      'bootstraps empty git repo or missing remote branch when writable '
+      'and surfaces clear concurrent-push conflict on rejected push',
+      () async {
+        final gitCommands = <List<String>>[];
+        final ctx = makeContext(
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                gitCommands.add(argv);
+                if (argv[0] == 'git' && argv[1] == 'clone') {
+                  return (
+                    exitCode: 128,
+                    stdout: '',
+                    stderr:
+                        'fatal: Remote branch certs-new not found in upstream',
+                  );
+                }
+                if (argv[0] == 'git' && argv[1] == 'ls-remote') {
+                  // Empty stdout confirms the remote is reachable and the
+                  // branch does not exist yet.
+                  return (exitCode: ExitCode.success, stdout: '', stderr: '');
+                }
+                if (argv[0] == 'git' && argv[1] == 'status') {
+                  return (
+                    exitCode: ExitCode.success,
+                    stdout: 'A  apple/certs/dist/C1.cer\n',
+                    stderr: '',
+                  );
+                }
+                if (argv[0] == 'git' && argv[1] == 'push') {
+                  return (
+                    exitCode: 1,
+                    stdout: '',
+                    stderr:
+                        '! [rejected] HEAD -> certs-new (fetch first) '
+                        'non-fast-forward',
+                  );
+                }
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
+
+        await withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://github.com/org/empty-vault.git',
+            branch: 'certs-new',
+            readonly: false,
+          ),
+          (backend) async {
+            await backend.writeEncrypted(
+              'apple/certs/dist/C1.cer',
+              Uint8List.fromList([1, 2, 3]),
+            );
+            await expectLater(
+              () => backend.commitAndPush('bootstrap certs'),
+              throwsA(
+                isA<ShipException>()
+                    .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+                    .having(
+                      (e) => e.message,
+                      'message',
+                      allOf(
+                        contains('concurrent push conflict'),
+                        contains('certs-new'),
+                        contains('re-run'),
+                      ),
+                    ),
+              ),
+            );
+          },
+          host: ShipHost.fake(isLinux: true),
+        );
+
+        expect(gitCommands[0].take(6).toList(), [
+          'git',
+          'clone',
+          '--depth=1',
+          '--branch',
+          'certs-new',
+          '--',
+        ]);
+        expect(gitCommands[1], [
+          'git',
+          'ls-remote',
+          '--heads',
+          '--',
+          'https://github.com/org/empty-vault.git',
+          'certs-new',
+        ]);
+        expect(gitCommands[2], ['git', 'init', '-b', 'certs-new']);
+        expect(gitCommands[3], [
+          'git',
+          'remote',
+          'add',
+          'origin',
+          '--',
+          'https://github.com/org/empty-vault.git',
+        ]);
+        expect(gitCommands[7], [
+          'git',
+          'push',
+          '-u',
+          'origin',
+          'HEAD:refs/heads/certs-new',
+        ]);
+
+        // In readonly mode, a missing branch must fail without bootstrapping.
+        final readonlyCommands = <List<String>>[];
+        final readonlyCtx = makeContext(
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                readonlyCommands.add(argv);
+                return (
+                  exitCode: 128,
+                  stdout: '',
+                  stderr: 'fatal: Remote branch certs-new not found',
+                );
+              },
+        );
+        await expectLater(
+          () => withGitVault(
+            readonlyCtx,
+            const GitVaultConfig(
+              repositoryUrl: 'https://github.com/org/empty-vault.git',
+              branch: 'certs-new',
+            ),
+            (_) async {},
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(isA<ShipException>()),
+        );
+        expect(readonlyCommands, hasLength(1));
+
+        // When writable but ls-remote fails (e.g. auth failure), must NOT
+        // bootstrap a local repo and must surface the clone error instead.
+        final authFailCommands = <List<String>>[];
+        final authFailCtx = makeContext(
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                authFailCommands.add(argv);
+                return (
+                  exitCode: 128,
+                  stdout: '',
+                  stderr: 'fatal: Authentication failed',
+                );
+              },
+        );
+        await expectLater(
+          () => withGitVault(
+            authFailCtx,
+            const GitVaultConfig(
+              repositoryUrl: 'https://github.com/org/private-vault.git',
+              readonly: false,
+            ),
+            (_) async {},
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              contains('Authentication failed'),
+            ),
+          ),
+        );
+        expect(authFailCommands.map((c) => c[1]).toList(), [
+          'clone',
+          'ls-remote',
+        ]);
+      },
+    );
 
     test(
       'commitAndPush skips commit and push when working tree is clean',
