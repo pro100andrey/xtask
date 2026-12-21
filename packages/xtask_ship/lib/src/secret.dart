@@ -158,6 +158,7 @@ Future<Uint8List> resolveSecretBytes(
     ),
     InlineSecret(:final value, :final encoding) => _decodeSecretValue(
       context,
+      effectiveHost,
       value,
       encoding,
       label: 'inline secret',
@@ -315,7 +316,7 @@ void emitCiMask(VerbContext context, String secret, {ShipHost? host}) {
   }
 }
 
-Uint8List _resolveEnvSecret(
+Future<Uint8List> _resolveEnvSecret(
   VerbContext context,
   ShipHost host,
   String envVar,
@@ -334,25 +335,32 @@ Uint8List _resolveEnvSecret(
   }
   return _decodeSecretValue(
     context,
+    host,
     value,
     encoding,
     label: 'environment variable `$envVar`',
   );
 }
 
-Uint8List _decodeSecretValue(
+Future<Uint8List> _decodeSecretValue(
   VerbContext context,
+  ShipHost host,
   String value,
   SecretEncoding encoding, {
   required String label,
-}) {
+}) async {
   if (value.isEmpty) {
     throw SecretException('$label is empty');
   }
   return switch (encoding) {
     SecretEncoding.utf8 => Uint8List.fromList(utf8.encode(value)),
     SecretEncoding.base64 => _decodeBase64Secret(value, label: label),
-    SecretEncoding.rawFilePath => _readRawFilePath(context, value, label),
+    SecretEncoding.rawFilePath => await _readRawFilePath(
+      context,
+      host,
+      value,
+      label,
+    ),
   };
 }
 
@@ -368,7 +376,14 @@ Uint8List _decodeBase64Secret(String value, {required String label}) {
   }
 }
 
-Uint8List _readRawFilePath(VerbContext context, String rawPath, String label) {
+const int _maxSecretFileBytes = 16 * 1024 * 1024;
+
+Future<Uint8List> _readRawFilePath(
+  VerbContext context,
+  ShipHost host,
+  String rawPath,
+  String label,
+) async {
   final trimmed = rawPath.trim();
   if (trimmed.isEmpty) {
     throw SecretException('$label does not contain a file path');
@@ -378,7 +393,16 @@ Uint8List _readRawFilePath(VerbContext context, String rawPath, String label) {
   if (!file.existsSync()) {
     throw SecretException('secret file referenced by $label does not exist');
   }
+  if (context.collect != null || context.collectWith != null) {
+    await _refuseIfGitTracked(context, host, rawPath, resolvedPath);
+  }
   try {
+    if (file.lengthSync() > _maxSecretFileBytes) {
+      throw SecretException(
+        'secret file referenced by $label exceeds maximum size '
+        '($_maxSecretFileBytes bytes)',
+      );
+    }
     return file.readAsBytesSync();
   } on FileSystemException catch (error) {
     throw SecretException(
@@ -407,12 +431,36 @@ Future<Uint8List> _resolveFileSecret(
     await _refuseIfGitTracked(context, host, path, resolvedPath);
   }
   try {
+    if (file.lengthSync() > _maxSecretFileBytes) {
+      throw SecretException(
+        'secret file `$path` exceeds maximum size '
+        '($_maxSecretFileBytes bytes)',
+      );
+    }
     return file.readAsBytesSync();
   } on FileSystemException catch (error) {
     throw SecretException(
       'cannot read secret file `$path`: '
       '${error.osError?.message ?? error.message}',
     );
+  }
+}
+
+bool _hasGitAncestor(String directoryPath) {
+  var current = p.normalize(p.absolute(directoryPath));
+  while (true) {
+    if (FileSystemEntity.typeSync(
+          p.join(current, '.git'),
+          followLinks: false,
+        ) !=
+        FileSystemEntityType.notFound) {
+      return true;
+    }
+    final parent = p.dirname(current);
+    if (parent == current) {
+      return false;
+    }
+    current = parent;
   }
 }
 
@@ -426,6 +474,7 @@ Future<void> _refuseIfGitTracked(
   final fileNorm = p.normalize(p.absolute(resolvedPath));
   final rootReal = _tryResolveLinks(rootNorm);
   final fileReal = _tryResolveLinks(fileNorm);
+  final caseInsensitive = host.isWindows || host.isMacOS;
 
   final candidateRelPaths = <String>{};
   if (p.isWithin(rootNorm, fileNorm)) {
@@ -434,27 +483,63 @@ Future<void> _refuseIfGitTracked(
   if (rootReal != null && fileReal != null && p.isWithin(rootReal, fileReal)) {
     candidateRelPaths.add(_toPosixRelative(rootReal, fileReal));
   }
-  if (candidateRelPaths.isEmpty) {
-    return;
+
+  final probes = <(List<String>, bool)>[];
+  if (candidateRelPaths.isNotEmpty) {
+    for (final relPath in candidateRelPaths) {
+      probes.add((
+        caseInsensitive
+            ? <String>[
+                'git',
+                'ls-files',
+                '--error-unmatch',
+                '--',
+                ':(icase,literal)$relPath',
+              ]
+            : <String>[
+                'git',
+                '--literal-pathspecs',
+                'ls-files',
+                '--error-unmatch',
+                '--',
+                relPath,
+              ],
+        true,
+      ));
+    }
+  } else {
+    final targetPath = fileReal ?? fileNorm;
+    final targetDir = p.dirname(targetPath);
+    if (!_hasGitAncestor(targetDir)) {
+      return;
+    }
+    final baseName = p.basename(targetPath);
+    probes.add((
+      caseInsensitive
+          ? <String>[
+              'git',
+              '-C',
+              targetDir,
+              'ls-files',
+              '--error-unmatch',
+              '--',
+              ':(icase,literal)$baseName',
+            ]
+          : <String>[
+              'git',
+              '-C',
+              targetDir,
+              '--literal-pathspecs',
+              'ls-files',
+              '--error-unmatch',
+              '--',
+              baseName,
+            ],
+      true,
+    ));
   }
 
-  for (final relPath in candidateRelPaths) {
-    final argv = host.isWindows
-        ? <String>[
-            'git',
-            'ls-files',
-            '--error-unmatch',
-            '--',
-            ':(icase,literal)$relPath',
-          ]
-        : <String>[
-            'git',
-            '--literal-pathspecs',
-            'ls-files',
-            '--error-unmatch',
-            '--',
-            relPath,
-          ];
+  for (final (argv, _) in probes) {
     final result = context.collectWith != null
         ? await context.capture(
             argv,

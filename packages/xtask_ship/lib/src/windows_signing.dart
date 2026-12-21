@@ -394,7 +394,11 @@ Future<void> signWindowsBinary(
   }
 
   final active = session!;
-  final resolvedPath = _resolvePath(context.root, filePath);
+  final resolvedPath = resolveAgainstRoot(
+    context,
+    filePath,
+    label: 'file to sign',
+  );
   if (!File(resolvedPath).existsSync()) {
     throw ShipException(
       'file to sign does not exist: `$filePath`',
@@ -488,6 +492,11 @@ Future<void> signWindowsBinary(
           resolvedPath,
         ];
       } else {
+        context.log(
+          '⚠ PfxSigner(ephemeralCertStore: false) passes the PFX password on '
+          'the `signtool.exe` command line (`/p`); prefer '
+          '`ephemeralCertStore: true`',
+        );
         final password = active._pfxPassword!;
         secretToSanitize = password;
         argv = <String>[
@@ -573,7 +582,11 @@ Future<void> verifyWindowsSignature(
     operation: 'Windows signature verification',
   );
 
-  final resolvedPath = _resolvePath(context.root, filePath);
+  final resolvedPath = resolveAgainstRoot(
+    context,
+    filePath,
+    label: 'file to verify',
+  );
   if (!File(resolvedPath).existsSync()) {
     throw ShipException(
       'file to verify does not exist: `$filePath`',
@@ -899,20 +912,4 @@ void _validateAzureTrustedSigner({
   }
   _validateTimestampUrl(timestampUrl);
   _validateDigestAlgorithm(digestAlgorithm);
-}
-
-String _resolvePath(String root, String path) {
-  final trimmed = path.trim();
-  if (trimmed.isEmpty ||
-      trimmed.contains('\x00') ||
-      trimmed.contains('\r') ||
-      trimmed.contains('\n')) {
-    throw const ShipException(
-      'file path must not be empty or contain control characters',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(root, trimmed));
 }

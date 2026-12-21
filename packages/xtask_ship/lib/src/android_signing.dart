@@ -353,7 +353,7 @@ Future<void> verifyAndroidSignature(
   if (ext == '.apk') {
     var apksigner = 'apksigner';
     try {
-      ensureToolAvailable(
+      apksigner = ensureToolAvailable(
         context,
         'apksigner',
         workingDirectory: context.root,
@@ -367,7 +367,10 @@ Future<void> verifyAndroidSignature(
       }
       // Build-tools is rarely on PATH, but the SDK that holds it is usually
       // named by an environment variable.
-      final inSdk = findApksignerInAndroidSdk(host ?? ShipHost.current());
+      final inSdk = findApksignerInAndroidSdk(
+        host ?? ShipHost.current(),
+        env: context.env,
+      );
       if (inSdk != null) {
         apksigner = inSdk;
       } else if (fallbackToJarsigner) {
@@ -546,10 +549,10 @@ Future<void> _verifyWithJarsigner(
 /// Finds `apksigner` in the highest `build-tools/<version>` directory that has
 /// it, under `ANDROID_HOME` and then `ANDROID_SDK_ROOT`; `null` when there is
 /// none.
-String? findApksignerInAndroidSdk(ShipHost host) {
+String? findApksignerInAndroidSdk(ShipHost host, {Map<String, String>? env}) {
   final fileName = host.isWindows ? 'apksigner.bat' : 'apksigner';
   for (final variable in const ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
-    final sdk = host.envValue(variable);
+    final sdk = host.envValue(variable, env: env);
     if (sdk == null || sdk.trim().isEmpty) {
       continue;
     }
@@ -558,7 +561,13 @@ String? findApksignerInAndroidSdk(ShipHost host) {
       continue;
     }
     final versions = <(List<int>, Directory)>[];
-    for (final entry in buildTools.listSync().whereType<Directory>()) {
+    final List<FileSystemEntity> listing;
+    try {
+      listing = buildTools.listSync();
+    } on FileSystemException {
+      continue;
+    }
+    for (final entry in listing.whereType<Directory>()) {
       final parts = p.basename(entry.path).split('.');
       final numbers = parts.map(int.tryParse).toList();
       if (numbers.contains(null)) {

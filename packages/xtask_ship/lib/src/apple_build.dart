@@ -176,7 +176,7 @@ Future<int> buildIosIpa(
       buildNumber: buildNumber,
       host: effectiveHost,
     );
-    final effectiveFlavor = _nonEmptyOrNull(flavor ?? app.flavor);
+    final effectiveFlavor = _validateOptionalFlavor(flavor ?? app.flavor);
     final effectiveSigningStyle =
         signingStyle ??
         ((app.signing != null || (provisioningProfiles?.isNotEmpty ?? false))
@@ -259,9 +259,19 @@ Future<int> buildIosIpa(
         );
       }
 
-      final scheme = _nonEmptyOrNull(app.scheme) ?? effectiveFlavor ?? 'Runner';
+      final scheme =
+          _validateOptionalFlavor(app.scheme) ?? effectiveFlavor ?? 'Runner';
       final workspace =
           _nonEmptyOrNull(app.workspace) ?? 'ios/Runner.xcworkspace';
+      if (workspace.startsWith('-') ||
+          workspace.contains('\x00') ||
+          workspace.contains('\r') ||
+          workspace.contains('\n')) {
+        throw ShipException(
+          'invalid Apple workspace `$workspace`',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
       final resolvedArchivePath = archivePath == null
           ? p.join(scratch.path, '$scheme.xcarchive')
           : _resolveWritablePath(context, archivePath);
@@ -1253,10 +1263,6 @@ Future<int> notarizeMacos(
         submitArgv,
         timeout: captureTimeout,
       );
-      if (context.isInterrupted) {
-        context.log('interrupted during macOS notarization');
-        return ExitCode.taskFailed;
-      }
       if (submitResult.exitCode == ExitCode.missingTool) {
         context.log('macOS `xcrun` CLI not found on PATH');
         return ExitCode.missingTool;
@@ -1278,6 +1284,19 @@ Future<int> notarizeMacos(
           _nonEmptyOrNull(
             parsed?['message'] is String ? parsed!['message']! as String : null,
           );
+      if (context.isInterrupted) {
+        if (submitResult.exitCode == ExitCode.success &&
+            status?.toLowerCase() == 'accepted') {
+          context.log(
+            'interrupted right after macOS notarization was Accepted'
+            '${submissionId == null ? '' : ' (id: $submissionId)'}; '
+            'stapling/assessment did not run',
+          );
+          return ExitCode.continuationFailed;
+        }
+        context.log('interrupted during macOS notarization');
+        return ExitCode.taskFailed;
+      }
 
       if (status != null && status.toLowerCase() != 'accepted') {
         context.log(
@@ -1462,13 +1481,23 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
     }
 
     String? infoPlistEntryName;
+    final ipaApps = <String>{};
     for (final header in reader.listEntries()) {
       final match = _ipaInfoPlistPattern.firstMatch(header.name);
       if (match != null) {
-        appBundleName = match.group(1);
-        infoPlistEntryName = header.name;
-        break;
+        final bundle = match.group(1)!;
+        if (ipaApps.add(bundle)) {
+          appBundleName ??= bundle;
+          infoPlistEntryName ??= header.name;
+        }
       }
+    }
+    if (ipaApps.length > 1) {
+      throw ShipException(
+        'IPA archive `$artifactPath` contains multiple `.app` bundles '
+        '(${ipaApps.join(', ')})',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     if (appBundleName == null || infoPlistEntryName == null) {
       throw ShipException(
@@ -1560,33 +1589,49 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
         exitCode: ExitCode.invalidFile,
       );
     }
+    final ZipReader reader;
+    try {
+      reader = ZipReader.fromFile(file);
+    } on ZipException catch (error) {
+      throw ShipException(
+        'invalid ZIP archive `$artifactPath`: ${error.message}',
+        exitCode: ExitCode.invalidFile,
+      );
+    } on FileSystemException catch (error) {
+      throw ShipException(
+        'cannot read ZIP archive `$artifactPath`: '
+        '${error.osError?.message ?? error.message}',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
     if (expectedBundleId != null || expectedVersion != null) {
-      final ZipReader reader;
-      try {
-        reader = ZipReader.fromFile(file);
-      } on ZipException catch (error) {
-        throw ShipException(
-          'invalid ZIP archive `$artifactPath`: ${error.message}',
-          exitCode: ExitCode.invalidFile,
-        );
-      } on FileSystemException catch (error) {
-        throw ShipException(
-          'cannot read ZIP archive `$artifactPath`: '
-          '${error.osError?.message ?? error.message}',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
       String? infoEntryName;
+      final zipApps = <String>{};
       for (final header in reader.listEntries()) {
         if (header.name.startsWith('__MACOSX/')) {
           continue;
         }
         final match = _zipInfoPlistPattern.firstMatch(header.name);
         if (match != null) {
-          appBundleName = p.posix.basename(match.group(1)!);
-          infoEntryName = header.name;
-          break;
+          final appPath = match.group(1)!;
+          final parentDir = p.posix.dirname(appPath);
+          // Skip nested helper bundles inside an outer `.app/`.
+          if (parentDir.toLowerCase().contains('.app/') ||
+              parentDir.toLowerCase().endsWith('.app')) {
+            continue;
+          }
+          if (zipApps.add(appPath)) {
+            appBundleName ??= p.posix.basename(appPath);
+            infoEntryName ??= header.name;
+          }
         }
+      }
+      if (zipApps.length > 1) {
+        throw ShipException(
+          'ZIP archive `$artifactPath` contains multiple `.app` bundles '
+          '(${zipApps.map(p.posix.basename).join(', ')})',
+          exitCode: ExitCode.invalidFile,
+        );
       }
       if (infoEntryName == null) {
         throw ShipException(
@@ -1687,7 +1732,6 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
         );
         final extractedApp = _locateExtractedZipApp(
           scratch: scratch,
-          zipFile: File(resolvedPath),
           artifactPath: artifactPath,
         );
         appBundleName ??= p.basename(extractedApp);
@@ -2516,7 +2560,6 @@ Future<void> _verifyCapturedCommand(
 
 String _locateExtractedZipApp({
   required Directory scratch,
-  required File zipFile,
   required String artifactPath,
 }) {
   final diskApps = <String>[];

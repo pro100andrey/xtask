@@ -562,7 +562,10 @@ String _validateKeyId(String raw) {
 
 String _validateIssuerId(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.contains('\r')) {
+  if (trimmed.isEmpty ||
+      trimmed.contains('\n') ||
+      trimmed.contains('\r') ||
+      trimmed.contains('\x00')) {
     throw const SecretException(
       'App Store Connect issuer ID must be a non-empty single-line value',
     );

@@ -791,7 +791,11 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   );
   _validateTargetOptions(target);
 
-  final resolvedPackagePath = _resolvePath(context.root, packagePath);
+  final resolvedPackagePath = resolveAgainstRoot(
+    context,
+    packagePath,
+    label: 'Microsoft Store package',
+  );
   final packageFile = File(resolvedPackagePath);
   if (!packageFile.existsSync()) {
     throw ShipException(
@@ -1012,7 +1016,7 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
           'not deleted',
         );
       }
-      if (current.isPendingCommit || current.isFailed) {
+      if (current.isPendingCommit || current.isCommitRejected) {
         throw await _abandonSubmission(
           context,
           activeClient,
@@ -1023,6 +1027,15 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
             '(${error.message}) and it was not accepted (status '
             '`${current.status}`)',
           ),
+        );
+      }
+      if (current.isFailed) {
+        throw ShipException(
+          'Microsoft Store submission `$submissionId` was accepted after an '
+          'ambiguous commit error (${error.message}) and later failed with '
+          'status `${current.status}`',
+          exitCode: ExitCode.continuationFailed,
+          cause: error,
         );
       }
       context.log(
@@ -1224,7 +1237,11 @@ Future<int> msstoreCliUpload(
     );
     return ExitCode.invalidFile;
   } else {
-    final resolvedInput = _resolvePath(context.root, trimmedInput);
+    final resolvedInput = resolveAgainstRoot(
+      context,
+      trimmedInput,
+      label: 'msstore inputPath',
+    );
     final isFile = FileSystemEntity.isFileSync(resolvedInput);
     final isDir = Directory(resolvedInput).existsSync();
     if (!isFile && !isDir) {
@@ -1655,12 +1672,13 @@ Future<ShipException> _abandonSubmission(
   }
 }
 
+final _xmlCommentPattern = RegExp('<!--.*?-->', dotAll: true);
 final _manifestIdentityVersion = RegExp(
-  r'<(?:\w+:)?Identity\b[^>]*?\bVersion="(\d+(?:\.\d+){1,3})"',
+  r'''<(?:\w+:)?Identity\b[^>]*?\bVersion=["'](\d+(?:\.\d+){1,3})["']''',
   caseSensitive: false,
 );
 final _manifestIdentityArch = RegExp(
-  r'<(?:\w+:)?Identity\b[^>]*?\bProcessorArchitecture="([^"]+)"',
+  r'''<(?:\w+:)?Identity\b[^>]*?\bProcessorArchitecture=["']([^"']+)["']''',
   caseSensitive: false,
 );
 
@@ -1671,6 +1689,7 @@ final _manifestIdentityArch = RegExp(
   File packageFile,
   String ext,
 ) {
+  Directory? tempDir;
   try {
     var reader = ZipReader.fromFile(packageFile);
     if (ext == '.msixupload') {
@@ -1689,14 +1708,31 @@ final _manifestIdentityArch = RegExp(
       if (bytes == null) {
         return null;
       }
-      reader = ZipReader.fromBytes(bytes);
+      // Stage inner archive to disk so ZipReader.fromFile avoids a second
+      // full-buffer copy via ZipReader.fromBytes.
+      tempDir = Directory.systemTemp.createTempSync('xtask_msix_ver_');
+      final staged = File(p.join(tempDir.path, 'inner.zip'))
+        ..writeAsBytesSync(bytes, flush: true);
+      reader = ZipReader.fromFile(staged);
     }
-    for (final name in const ['AppxManifest.xml', 'AppxBundleManifest.xml']) {
-      final manifest = reader.readEntry(name)?.bytes;
+    const manifestTargets = {
+      'appxmanifest.xml',
+      'appxmetadata/appxbundlemanifest.xml',
+      'appxbundlemanifest.xml',
+    };
+    for (final header in reader.listEntries()) {
+      if (header.isDirectory) {
+        continue;
+      }
+      if (!manifestTargets.contains(header.name.toLowerCase())) {
+        continue;
+      }
+      final manifest = reader.readEntry(header.name)?.bytes;
       if (manifest == null) {
         continue;
       }
-      final text = utf8.decode(manifest, allowMalformed: true);
+      final rawText = utf8.decode(manifest, allowMalformed: true);
+      final text = rawText.replaceAll(_xmlCommentPattern, '');
       final version = _manifestIdentityVersion.firstMatch(text)?.group(1);
       if (version != null) {
         return (
@@ -1707,6 +1743,14 @@ final _manifestIdentityArch = RegExp(
     }
   } on Object {
     return null;
+  } finally {
+    if (tempDir != null && tempDir.existsSync()) {
+      try {
+        tempDir.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Best-effort cleanup of temp inspection directory.
+      }
+    }
   }
   return null;
 }
@@ -1794,17 +1838,4 @@ Object? _deepClone(Object? value) {
     return [for (final item in value) _deepClone(item)];
   }
   return value;
-}
-
-String _resolvePath(String root, String path) {
-  final trimmed = path.trim();
-  if (trimmed.isEmpty) {
-    throw const ShipException(
-      'file path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(root, trimmed));
 }

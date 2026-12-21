@@ -565,7 +565,15 @@ final class GooglePlayClient {
           await sendCommit();
         }
       } on ShipHttpException catch (error) {
-        if (!_commitOutcomeUnknown(error) || context.isInterrupted) {
+        if (context.isInterrupted) {
+          throw ShipException(
+            'interrupted while committing Google Play edit `$editId` '
+            '(versionCode $versionCode); the commit may or may not have '
+            'landed — check Google Play Console before re-running',
+            cause: error,
+          );
+        }
+        if (!_commitOutcomeUnknown(error)) {
           rethrow;
         }
         // The edit may have been committed, so it is never deleted.
@@ -679,7 +687,17 @@ final class GooglePlayClient {
         cause: error,
       );
     }
-    if (live ?? false) {
+    if (live == null) {
+      throw ShipHttpException(
+        'Google Play commit of edit `$editId` (versionCode $versionCode) '
+        'failed (${error.message}) and the track `${target.track.name}` '
+        'could not be read to tell whether it landed; check Google Play '
+        'Console before re-running',
+        statusCode: error.statusCode,
+        cause: error,
+      );
+    }
+    if (live) {
       const sentNote =
           '; it was committed WITHOUT being sent for review: press "Send for '
           'review" in Google Play Console';
@@ -718,7 +736,13 @@ final class GooglePlayClient {
     if (id is! String) {
       return null;
     }
-    final encodedId = Uri.encodeComponent(id);
+    final String safeId;
+    try {
+      safeId = validateResourceId(id, 'edit id');
+    } on ShipException {
+      return null;
+    }
+    final encodedId = Uri.encodeComponent(safeId);
     try {
       final track = await _sendJson(
         context,

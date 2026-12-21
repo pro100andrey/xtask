@@ -334,6 +334,10 @@ final class AppleSigningSession {
 /// key, runs [body], and tears everything down in `finally`, whatever [body]
 /// did.
 ///
+/// Note: macOS `security` takes keychain and `.p12` passwords on `argv` and
+/// mutates the user-global keychain search list, so overlapping runs under the
+/// same macOS user account are not concurrency-safe.
+///
 /// Refuses immediately off macOS (`ShipException` with
 /// [ExitCode.invalidFile]).
 ///

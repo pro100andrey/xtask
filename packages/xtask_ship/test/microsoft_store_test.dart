@@ -1460,6 +1460,74 @@ void main() {
         expect(createCalls, 1);
       },
     );
+
+    test('reads AppxMetadata/AppxBundleManifest.xml in .msixbundle inside '
+        '.msixupload and returns exit 4 without deleting on post-5xx '
+        'CertificationFailed', () async {
+      final bundleBytes = ZipWriter.writeBytes([
+        ZipEntry(
+          name: 'AppxMetadata/AppxBundleManifest.xml',
+          bytes: Uint8List.fromList(
+            utf8.encode(
+              "<?xml version='1.0'?> "
+              '<!-- <Identity Version="9.9.9.0" /> --> '
+              "<Bundle><Identity Version='1.2.3.0' "
+              "ProcessorArchitecture='x64' /></Bundle>",
+            ),
+          ),
+        ),
+      ]);
+      final uploadZip = File(p.join(root.path, 'app.msixupload'))
+        ..writeAsBytesSync(
+          ZipWriter.writeBytes([
+            ZipEntry(name: 'app.msixbundle', bytes: bundleBytes),
+          ]),
+        );
+      var deleted = false;
+      Future<ShipHttpResponse> transport(ShipHttpRequest req) async {
+        if (req.uri.host == 'login.microsoftonline.com') {
+          return _jsonResponse(200, {'access_token': 'tok'});
+        }
+        if (req.method == 'GET' && req.uri.path.endsWith('/status')) {
+          return _jsonResponse(200, {'status': 'CertificationFailed'});
+        }
+        if (req.method == 'GET') {
+          return _jsonResponse(200, {'id': '9APP'});
+        }
+        if (req.method == 'POST' && req.uri.path.endsWith('/commit')) {
+          return ShipHttpResponse(statusCode: 503);
+        }
+        if (req.method == 'POST') {
+          return _jsonResponse(201, {
+            'id': 'SUB1',
+            'status': 'PendingCommit',
+            'fileUploadUrl': 'https://blob.example.com/pkg?sig=s',
+          });
+        }
+        if (req.method == 'PUT' && req.uri.host == 'blob.example.com') {
+          return ShipHttpResponse(statusCode: 201);
+        }
+        if (req.method == 'PUT') {
+          return _jsonResponse(200, {'id': 'SUB1', 'status': 'PendingCommit'});
+        }
+        if (req.method == 'DELETE') {
+          deleted = true;
+          return ShipHttpResponse(statusCode: 200);
+        }
+        return _jsonResponse(200, {});
+      }
+
+      final result = await upload(uploadZip, transport);
+      expect(
+        result,
+        isA<ShipException>().having(
+          (e) => e.exitCode,
+          'exitCode',
+          ExitCode.continuationFailed,
+        ),
+      );
+      expect(deleted, isFalse);
+    });
   });
 
   // Last in the file, so it sees every test above; a run narrowed with

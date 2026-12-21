@@ -595,7 +595,14 @@ final class AppleProvisioningClient {
   /// Revokes and deletes the signing certificate identified by [id].
   Future<void> revokeCertificate(VerbContext context, String id) async {
     final safeId = validateResourceId(id, 'certificate id');
-    await client.delete(context, 'certificates/$safeId');
+    try {
+      await client.delete(context, 'certificates/$safeId');
+    } on ShipHttpException catch (error) {
+      if (error.statusCode == 404) {
+        return;
+      }
+      rethrow;
+    }
   }
 
   /// Lists registered Bundle IDs, optionally filtered by [identifier].
@@ -784,7 +791,14 @@ final class AppleProvisioningClient {
   /// Deletes the provisioning profile identified by [id].
   Future<void> deleteProfile(VerbContext context, String id) async {
     final safeId = validateResourceId(id, 'profile id');
-    await client.delete(context, 'profiles/$safeId');
+    try {
+      await client.delete(context, 'profiles/$safeId');
+    } on ShipHttpException catch (error) {
+      if (error.statusCode == 404) {
+        return;
+      }
+      rethrow;
+    }
   }
 
   Future<List<T>> _listResources<T>(
@@ -1123,7 +1137,7 @@ Future<void> _prepareSecretOutputFile(
   }
   file.createSync(exclusive: true);
   if (host.isPosix) {
-    final code = await context.run(['chmod', '0600', file.path]);
+    final code = await context.run(['chmod', '0600', '--', file.path]);
     if (context.isInterrupted) {
       _deleteBestEffort(file);
       throw const ShipException('interrupted while securing temporary file');

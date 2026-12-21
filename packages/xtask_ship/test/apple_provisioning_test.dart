@@ -824,10 +824,11 @@ void main() {
         expect(
           runCalls.any(
             (a) =>
-                a.length == 3 &&
+                a.length == 4 &&
                 a[0] == 'chmod' &&
                 a[1] == '0600' &&
-                a[2] == keyFilePath,
+                a[2] == '--' &&
+                a[3] == keyFilePath,
           ),
           isTrue,
         );
@@ -1119,5 +1120,36 @@ void main() {
         ),
       );
     });
+  });
+
+  group('audit regressions', () {
+    test(
+      'revokeCertificate and deleteProfile treat 404 as already removed',
+      () async {
+        const key = ResolvedAscApiKey(
+          keyId: 'KEY123',
+          issuerId: 'issuer-1',
+          privateKeyPem:
+              '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+        );
+        final ascClient = AscApiClient(
+          key: key,
+          signer: _FakeEs256Signer(),
+          transport: (request) async => _jsonResponse({
+            'errors': [
+              {
+                'status': '404',
+                'code': 'NOT_FOUND',
+                'title': 'Not Found',
+                'detail': 'Already removed',
+              },
+            ],
+          }, statusCode: 404),
+        );
+        final prov = AppleProvisioningClient(ascClient);
+        await prov.revokeCertificate(makeContext(), 'CERT404');
+        await prov.deleteProfile(makeContext(), 'PROF404');
+      },
+    );
   });
 }

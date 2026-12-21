@@ -75,8 +75,9 @@ defines, obfuscation and split debug info are passed through to `flutter`.
 With `useXcodebuild: true` it runs `xcodebuild archive` and `-exportArchive`
 instead, for a project whose signing `flutter build ipa` does not handle.
 `signingStyle: 'automatic'` lets Xcode manage the profiles, using the API key.
-With manual signing the archive step signs as the Xcode project is configured
-— the config only shapes the export — so the Runner target has to be set up
+With manual signing the archive step passes `DEVELOPMENT_TEAM` when
+`signing:` is configured and otherwise signs as the Xcode project is set up
+— the config mainly shapes the export — so the Runner target has to be set up
 for manual signing in Xcode first.
 
 ## macOS

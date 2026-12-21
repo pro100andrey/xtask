@@ -781,7 +781,23 @@ void main() {
         ),
         throwsA(isA<CryptoException>()),
       );
-      final oddMod = (BigInt.one << 512) + BigInt.one;
+      final oddMod = (BigInt.one << 2048) + BigInt.one;
+      expect(
+        () => RsaPrivateKey(
+          modulus: (BigInt.one << 1024) + BigInt.one,
+          publicExponent: BigInt.from(65537),
+          privateExponent: BigInt.from(5),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+      expect(
+        () => RsaPrivateKey(
+          modulus: oddMod,
+          publicExponent: oddMod + BigInt.from(2),
+          privateExponent: BigInt.from(5),
+        ),
+        throwsA(isA<CryptoException>()),
+      );
       expect(
         () => RsaPrivateKey(
           modulus: oddMod,
@@ -1372,4 +1388,28 @@ void main() {
     },
     skip: openSslAvailable ? false : 'openssl CLI not installed',
   );
+
+  test('RsaPrivateKey.fromPkcs1Der rejects corrupted non-zero CRT params', () {
+    final p = (BigInt.one << 1024) + BigInt.from(643);
+    final q = (BigInt.one << 1024) + BigInt.from(1081);
+    final n = p * q;
+    final e = BigInt.from(65537);
+    final phi = (p - BigInt.one) * (q - BigInt.one);
+    final d = e.modInverse(phi);
+    final badDer = derEncodeSequence([
+      derEncodeInteger(BigInt.zero),
+      derEncodeInteger(n),
+      derEncodeInteger(e),
+      derEncodeInteger(d),
+      derEncodeInteger(p),
+      derEncodeInteger(q),
+      derEncodeInteger(BigInt.one),
+      derEncodeInteger(BigInt.one),
+      derEncodeInteger(BigInt.from(2)),
+    ]);
+    expect(
+      () => RsaPrivateKey.fromPkcs1Der(badDer),
+      throwsA(isA<CryptoException>()),
+    );
+  });
 }

@@ -1,7 +1,7 @@
 /// Internal shared helpers for `xtask_ship`.
 ///
-/// This library is private to `package:xtask_ship` and is intentionally not
-/// exported from `lib/xtask_ship.dart`.
+/// Most symbols here are private to `package:xtask_ship`; only
+/// [InterruptTeardownRunner] is re-exported from `lib/xtask_ship.dart`.
 library;
 
 import 'dart:async';

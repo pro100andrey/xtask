@@ -122,7 +122,8 @@ it is certified, and a failure from then on answers `4`.
 
 Runs Microsoft's own `msstore publish` CLI, for a project already set up with
 `msstore reconfigure`. It takes the package or project as `inputPath`, an
-optional flight and rollout percentage, and answers `1` when `msstore` fails.
+optional `flightId` and `packageRolloutPercentage`, and answers `1` when
+`msstore` fails.
 
 ## GitHub releases
 
@@ -141,8 +142,9 @@ CLI, from any machine, and is not limited to Windows: a `.dmg`, an
 ```
 
 It writes a `SHA256SUMS.txt` of the assets and attaches it too. `gh` reads
-`#` in an asset name as the start of a label and `*`, `?` and `[` as a
-pattern, so names with those characters refuse with `2`. When the release
+`#` in an asset path as the start of a label and `*`, `?`, `[` (and `\` on
+POSIX hosts) as a pattern, so upload paths with those characters refuse with
+`2`. When the release
 exists, the assets are added to it, replacing ones of the same name
 (with `clobber: false`, `gh` fails instead); when it does not, it is created, at
 `target` if the tag does not exist yet. On CI, `gh` needs a token with write

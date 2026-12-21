@@ -913,4 +913,184 @@ void main() {
       },
     );
   });
+
+  group('audit regressions', () {
+    test('enforces maxResponseBytes before buffering whole body', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((req) async {
+        req.response.write('A' * 1024);
+        await req.response.close();
+      });
+      final client = DartIoShipHttpClient(maxResponseBytes: 128);
+      addTearDown(client.close);
+
+      await expectLater(
+        client.send(
+          ShipHttpRequest(
+            method: 'GET',
+            uri: Uri.parse('http://127.0.0.1:${server.port}/big'),
+          ),
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('maxResponseBytes'),
+          ),
+        ),
+      );
+    });
+
+    test('strips Authorization and Cookie on cross-origin redirect and '
+        'refuses 307 with non-replayable bodyStream', () async {
+      final dest = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final src = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await dest.close();
+        await src.close();
+      });
+      final destHeaders = <String, String>{};
+      dest.listen((req) async {
+        req.headers.forEach(
+          (k, v) => destHeaders[k.toLowerCase()] = v.join(','),
+        );
+        req.response.write('landed');
+        await req.response.close();
+      });
+      src.listen((req) async {
+        final code = req.uri.path == '/stream' ? 307 : 302;
+        req.response
+          ..statusCode = code
+          ..headers.set(
+            HttpHeaders.locationHeader,
+            'http://127.0.0.1:${dest.port}/target',
+          );
+        await req.response.close();
+      });
+      final client = DartIoShipHttpClient(followRedirects: true);
+      addTearDown(client.close);
+
+      final res = await client.send(
+        ShipHttpRequest(
+          method: 'GET',
+          uri: Uri.parse('http://127.0.0.1:${src.port}/hop'),
+          headers: const {
+            'Authorization': 'Bearer secret-token',
+            'Cookie': 'sid=abc',
+            'X-Custom': 'keep',
+          },
+        ),
+      );
+      expect(res.bodyText, 'landed');
+      expect(destHeaders.containsKey('authorization'), isFalse);
+      expect(destHeaders.containsKey('cookie'), isFalse);
+      expect(destHeaders['x-custom'], 'keep');
+
+      await expectLater(
+        client.send(
+          ShipHttpRequest(
+            method: 'POST',
+            uri: Uri.parse('http://127.0.0.1:${src.port}/stream'),
+            bodyStream: Stream<List<int>>.value(const [1, 2, 3]),
+            contentLength: 3,
+          ),
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('bodyStream'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'marks local FileSystemException from bodyStream as non-transient',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        server.listen((req) async {
+          await req.drain<void>();
+          await req.response.close();
+        });
+        final client = DartIoShipHttpClient();
+        addTearDown(client.close);
+
+        await expectLater(
+          client.send(
+            ShipHttpRequest(
+              method: 'PUT',
+              uri: Uri.parse('http://127.0.0.1:${server.port}/upload'),
+              bodyStream: Stream<List<int>>.error(
+                const FileSystemException('gone'),
+              ),
+              contentLength: 10,
+            ),
+          ),
+          throwsA(
+            isA<ShipHttpException>()
+                .having((e) => e.isTransient, 'isTransient', isFalse)
+                .having((e) => e.message, 'message', contains('local file')),
+          ),
+        );
+      },
+    );
+
+    test('redacts fragment, decoded userInfo password, and individual query '
+        'parameter values in socket error messages', () async {
+      final mockClient = _ErrorThrowingHttpClient(
+        const SocketException(
+          'failed with p@ssword123 sig=super_secret_sig_value '
+          'access_token=frag_token_999',
+        ),
+      );
+      final client = DartIoShipHttpClient(client: mockClient);
+      addTearDown(client.close);
+
+      await expectLater(
+        client.send(
+          ShipHttpRequest(
+            method: 'GET',
+            uri: Uri.parse(
+              'https://user:p%40ssword123@example.com/path'
+              '?sig=super_secret_sig_value#access_token=frag_token_999',
+            ),
+          ),
+        ),
+        throwsA(
+          isA<ShipHttpException>()
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('p@ssword123')),
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('super_secret_sig_value')),
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('frag_token_999')),
+              ),
+        ),
+      );
+    });
+  });
+}
+
+final class _ErrorThrowingHttpClient implements HttpClient {
+  _ErrorThrowingHttpClient(this._error);
+
+  final Object _error;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) =>
+      Future<HttpClientRequest>.error(_error);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

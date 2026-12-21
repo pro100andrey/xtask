@@ -2102,6 +2102,168 @@ void main() {
       }
     });
   });
+
+  group('audit regressions', () {
+    test('buildIosIpa rejects path-traversal and flag-like flavor, scheme, '
+        'and workspace', () async {
+      for (final bad in ['../evil', '-scheme', 'a/b']) {
+        expect(
+          await buildIosIpa(
+            makeContext(),
+            AppleApp(
+              bundleId: 'com.example.app',
+              teamId: 'TEAM123456',
+              platform: ApplePlatform.ios,
+              projectDir: tempRoot.path,
+              flavor: bad,
+            ),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+          ExitCode.invalidFile,
+        );
+      }
+      expect(
+        await buildIosIpa(
+          makeContext(),
+          AppleApp(
+            bundleId: 'com.example.app',
+            teamId: 'TEAM123456',
+            platform: ApplePlatform.ios,
+            projectDir: tempRoot.path,
+            scheme: '../escape',
+          ),
+          useXcodebuild: true,
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+      expect(
+        await buildIosIpa(
+          makeContext(),
+          AppleApp(
+            bundleId: 'com.example.app',
+            teamId: 'TEAM123456',
+            platform: ApplePlatform.ios,
+            projectDir: tempRoot.path,
+            workspace: '-workspace.xcworkspace',
+          ),
+          useXcodebuild: true,
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        ExitCode.invalidFile,
+      );
+    });
+
+    test('verifyAppleArtifact rejects multiple .app bundles in .ipa/.zip and '
+        'validates .zip structure before ditto', () async {
+      const plistXml =
+          '<?xml version="1.0" encoding="UTF-8"?> '
+          '<plist version="1.0"><dict> '
+          '<key>CFBundleIdentifier</key><string>com.example.app</string>'
+          '<key>CFBundleShortVersionString</key><string>1.0.0</string>'
+          '<key>CFBundleVersion</key><string>1</string>'
+          '</dict></plist>';
+      final plistBytes = Uint8List.fromList(utf8.encode(plistXml));
+      final multiIpa = File(p.join(tempRoot.path, 'multi.ipa'))
+        ..writeAsBytesSync(
+          ZipWriter.writeBytes([
+            ZipEntry(name: 'Payload/A.app/Info.plist', bytes: plistBytes),
+            ZipEntry(name: 'Payload/B.app/Info.plist', bytes: plistBytes),
+          ]),
+        );
+      await expectLater(
+        verifyAppleArtifact(makeContext(), multiIpa.path),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.message,
+            'message',
+            contains('multiple `.app` bundles'),
+          ),
+        ),
+      );
+
+      // Nested helper .app must be ignored in favor of outer .app.
+      final nestedZip = File(p.join(tempRoot.path, 'nested.zip'))
+        ..writeAsBytesSync(
+          ZipWriter.writeBytes([
+            ZipEntry(
+              name: 'Outer.app/Contents/Helpers/Helper.app/Contents/Info.plist',
+              bytes: Uint8List.fromList(
+                utf8.encode(
+                  plistXml.replaceAll('com.example.app', 'com.example.helper'),
+                ),
+              ),
+            ),
+            ZipEntry(
+              name: 'Outer.app/Contents/Info.plist',
+              bytes: plistBytes,
+            ),
+          ]),
+        );
+      final info = await verifyAppleArtifact(
+        makeContext(),
+        nestedZip.path,
+        expectedBundleId: 'com.example.app',
+      );
+      expect(info.bundleId, 'com.example.app');
+
+      // Corrupt .zip must fail via ZipReader even without expectedBundleId.
+      final corruptZip = File(p.join(tempRoot.path, 'corrupt.zip'))
+        ..writeAsBytesSync([0, 1, 2, 3, 4]);
+      var dittoCalled = false;
+      final ctx = makeContext(
+        onCapture: (argv, {workingDirectory, timeout, stdin}) {
+          if (argv.first == 'ditto') {
+            dittoCalled = true;
+          }
+          return Future.value((exitCode: 0, stdout: '', stderr: ''));
+        },
+      );
+      await expectLater(
+        verifyAppleArtifact(
+          ctx,
+          corruptZip.path,
+          checkCodesign: true,
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+      expect(dittoCalled, isFalse);
+    });
+
+    test(
+      'notarizeMacos returns exit 4 when interrupted right after Accepted',
+      () async {
+        final dmg = File(p.join(tempRoot.path, 'app.dmg'))
+          ..writeAsBytesSync([1, 2, 3]);
+        var interrupted = false;
+        final ctx = makeContext(
+          isInterrupted: () => interrupted,
+          onCapture: (argv, {workingDirectory, timeout, stdin}) {
+            interrupted = true;
+            return Future.value((
+              exitCode: ExitCode.success,
+              stdout: jsonEncode({'id': 'sub-1', 'status': 'Accepted'}),
+              stderr: '',
+            ));
+          },
+        );
+        final code = await notarizeMacos(
+          ctx,
+          dmg.path,
+          const NotarizationOptions(keychainProfile: 'AC_PROFILE'),
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.continuationFailed);
+      },
+    );
+  });
 }
 
 /// Stands in for `ditto -x -k <zip> <dir>`: unpacks the archive the way the

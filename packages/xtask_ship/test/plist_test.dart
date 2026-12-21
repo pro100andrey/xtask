@@ -495,4 +495,73 @@ sys.stdout.buffer.write(plistlib.dumps(payload, fmt=fmt))
       skip: hasPython3 ? false : 'python3 not installed',
     );
   });
+
+  group('audit regressions', () {
+    test('rejects bplist00 DAG amplification exceeding maxDecodedBytes', () {
+      // Build a minimal bplist00 with 1 data blob of 64 bytes referenced 8
+      // times from a root array (512 bytes of data amplification).
+      final body = BytesBuilder(copy: false)
+        // 8-byte header
+        ..add(ascii.encode('bplist00'));
+      final obj0Offset = body.length;
+      // obj 0: 64-byte data (0x4f, 0x10, 0x40, <64 bytes>)
+      body
+        ..addByte(0x4f)
+        ..addByte(0x10)
+        ..addByte(64)
+        ..add(List<int>.filled(64, 0x41));
+      final obj1Offset = body.length;
+      // obj 1: array of 8 references to obj 0 (0xa8, 8 × 1-byte refs)
+      body
+        ..addByte(0xa8)
+        ..add(List<int>.filled(8, 0));
+      final offsetTableOffset = body.length;
+      body
+        ..addByte(obj0Offset)
+        ..addByte(obj1Offset);
+      // 32-byte trailer: 6 unused, offsetIntSize=1, refSize=1, numObj=2, top=1,
+      // offsetTableOffset
+      final trailer = ByteData(32)
+        ..setUint8(6, 1)
+        ..setUint8(7, 1)
+        ..setUint64(8, 2)
+        ..setUint64(16, 1)
+        ..setUint64(24, offsetTableOffset);
+      body.add(trailer.buffer.asUint8List());
+      final bytes = body.takeBytes();
+
+      expect(
+        parsePlistBytes(bytes, maxDecodedBytes: 1024),
+        isA<List<Object?>>(),
+      );
+      expect(
+        () => parsePlistBytes(bytes, maxDecodedBytes: 256),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('decoded byte budget'),
+          ),
+        ),
+      );
+    });
+
+    test('sanitizes control chars in unsupported bplistXX version error', () {
+      final bytes = Uint8List.fromList([
+        ...ascii.encode('bplist'),
+        0x1b,
+        0x07,
+      ]);
+      expect(
+        () => parsePlistBytes(bytes),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('bplist??'),
+          ),
+        ),
+      );
+    });
+  });
 }

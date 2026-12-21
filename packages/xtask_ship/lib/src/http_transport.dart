@@ -208,6 +208,7 @@ final class DartIoShipHttpClient {
     this.idleTimeout = const Duration(minutes: 5),
     this.followRedirects = false,
     this.maxRedirects = 5,
+    this.maxResponseBytes = 64 * 1024 * 1024,
   }) : _ownsClient = client == null,
        _client = _initHttpClient(
          client: client,
@@ -215,6 +216,7 @@ final class DartIoShipHttpClient {
          defaultTimeout: defaultTimeout,
          idleTimeout: idleTimeout,
          maxRedirects: maxRedirects,
+         maxResponseBytes: maxResponseBytes,
        );
 
   static HttpClient _initHttpClient({
@@ -223,6 +225,7 @@ final class DartIoShipHttpClient {
     required Duration defaultTimeout,
     required Duration idleTimeout,
     required int maxRedirects,
+    required int maxResponseBytes,
   }) {
     if (connectionTimeout <= Duration.zero) {
       throw ArgumentError.value(
@@ -248,6 +251,13 @@ final class DartIoShipHttpClient {
         'must be non-negative',
       );
     }
+    if (maxResponseBytes <= 0) {
+      throw ArgumentError.value(
+        maxResponseBytes,
+        'maxResponseBytes',
+        'must be positive',
+      );
+    }
     return client ?? (HttpClient()..connectionTimeout = connectionTimeout);
   }
 
@@ -271,6 +281,9 @@ final class DartIoShipHttpClient {
 
   /// Maximum number of redirects to follow when [followRedirects] is `true`.
   final int maxRedirects;
+
+  /// Maximum number of response body bytes buffered in memory per request.
+  final int maxResponseBytes;
 
   /// Sends [request] and returns its [ShipHttpResponse].
   ///
@@ -360,123 +373,286 @@ final class DartIoShipHttpClient {
     }
 
     Future<void> run() async {
+      var currentMethod = request.method;
+      var currentUri = request.uri;
+      var currentTarget = target;
+      final currentHeaders = Map<String, String>.of(request.headers);
+      var currentBodyBytes = request.bodyBytes;
+      var currentBodyStream = request.bodyStream;
+      var currentContentLength = request.resolvedContentLength;
+
       try {
-        final opened = await _client.openUrl(request.method, request.uri);
-        ioRequest = opened;
-        if (aborted) {
-          _abortBestEffort(opened);
-          return;
-        }
-        opened
-          ..followRedirects = followRedirects
-          ..maxRedirects = maxRedirects;
-        for (final MapEntry(:key, :value) in request.headers.entries) {
-          opened.headers.set(key, value);
-        }
-        if (request.resolvedContentLength case final length?) {
-          opened.contentLength = length;
-        }
-        if (request.bodyBytes case final bytes?) {
-          opened.add(bytes);
-        } else if (request.bodyStream case final stream?) {
-          final done = Completer<void>();
-          uploadDone = done;
-          final pendingChunks = <List<int>>[];
-          var flushing = false;
-          var streamEnded = false;
-          var needsPause = false;
-          var needsCancel = false;
-
-          void finishIfReady() {
-            if (streamEnded &&
-                !flushing &&
-                pendingChunks.isEmpty &&
-                !done.isCompleted) {
-              done.complete();
-            }
+        for (var redirectCount = 0; ; redirectCount++) {
+          final opened = await _client.openUrl(currentMethod, currentUri);
+          ioRequest = opened;
+          if (aborted) {
+            _abortBestEffort(opened);
+            return;
           }
-
-          void cancelUploadSubBestEffort() {
-            final current = uploadSub;
-            uploadSub = null;
-            if (current != null) {
-              unawaited(current.cancel().catchError((Object _) {}));
-            } else {
-              needsCancel = true;
-            }
+          opened.followRedirects = false;
+          for (final MapEntry(:key, :value) in currentHeaders.entries) {
+            opened.headers.set(key, value);
           }
+          if (currentContentLength case final length?) {
+            opened.contentLength = length;
+          }
+          if (currentBodyBytes case final bytes?) {
+            opened.add(bytes);
+          } else if (currentBodyStream case final stream?) {
+            final done = Completer<void>();
+            uploadDone = done;
+            final pendingChunks = <List<int>>[];
+            var flushing = false;
+            var streamEnded = false;
+            var needsPause = false;
+            var needsCancel = false;
 
-          void pump() {
-            if (flushing || aborted || needsCancel || done.isCompleted) {
-              return;
-            }
-            if (pendingChunks.isEmpty) {
-              finishIfReady();
-              return;
-            }
-            flushing = true;
-            final batch = List<List<int>>.of(pendingChunks);
-            pendingChunks.clear();
-            try {
-              for (final chunk in batch) {
-                opened.add(chunk);
+            void finishIfReady() {
+              if (streamEnded &&
+                  !flushing &&
+                  pendingChunks.isEmpty &&
+                  !done.isCompleted) {
+                done.complete();
               }
-            } on Object catch (error, stackTrace) {
-              flushing = false;
-              cancelUploadSubBestEffort();
-              if (!done.isCompleted) {
-                done.completeError(error, stackTrace);
-              }
-              return;
             }
-            unawaited(
-              opened.flush().then<void>(
-                (_) {
-                  progress();
-                  flushing = false;
-                  needsPause = false;
-                  if (aborted || needsCancel || done.isCompleted) {
-                    return;
-                  }
-                  if (pendingChunks.isNotEmpty) {
-                    pump();
-                  } else {
-                    if (uploadSub case final current? when current.isPaused) {
-                      current.resume();
-                    }
-                    finishIfReady();
-                  }
-                },
-                onError: (Object error, StackTrace stackTrace) {
-                  flushing = false;
-                  needsPause = false;
-                  cancelUploadSubBestEffort();
-                  if (!done.isCompleted) {
-                    done.completeError(error, stackTrace);
-                  }
-                },
-              ),
-            );
-          }
 
-          uploadSub = stream.listen(
-            (chunk) {
-              if (aborted || needsCancel) {
+            void cancelUploadSubBestEffort() {
+              final current = uploadSub;
+              uploadSub = null;
+              if (current != null) {
+                unawaited(current.cancel().catchError((Object _) {}));
+              } else {
+                needsCancel = true;
+              }
+            }
+
+            void pump() {
+              if (flushing || aborted || needsCancel || done.isCompleted) {
                 return;
               }
-              pendingChunks.add(chunk);
-              if (uploadSub case final current?) {
-                if (!current.isPaused) {
-                  current.pause();
-                }
-              } else {
-                needsPause = true;
+              if (pendingChunks.isEmpty) {
+                finishIfReady();
+                return;
               }
-              pump();
+              flushing = true;
+              final batch = List<List<int>>.of(pendingChunks);
+              pendingChunks.clear();
+              try {
+                for (final chunk in batch) {
+                  opened.add(chunk);
+                }
+              } on Object catch (error, stackTrace) {
+                flushing = false;
+                cancelUploadSubBestEffort();
+                if (!done.isCompleted) {
+                  done.completeError(error, stackTrace);
+                }
+                return;
+              }
+              unawaited(
+                opened.flush().then<void>(
+                  (_) {
+                    progress();
+                    flushing = false;
+                    needsPause = false;
+                    if (aborted || needsCancel || done.isCompleted) {
+                      return;
+                    }
+                    if (pendingChunks.isNotEmpty) {
+                      pump();
+                    } else {
+                      if (uploadSub case final current? when current.isPaused) {
+                        current.resume();
+                      }
+                      finishIfReady();
+                    }
+                  },
+                  onError: (Object error, StackTrace stackTrace) {
+                    flushing = false;
+                    needsPause = false;
+                    cancelUploadSubBestEffort();
+                    if (!done.isCompleted) {
+                      done.completeError(error, stackTrace);
+                    }
+                  },
+                ),
+              );
+            }
+
+            uploadSub = stream.listen(
+              (chunk) {
+                if (aborted || needsCancel) {
+                  return;
+                }
+                pendingChunks.add(chunk);
+                if (uploadSub case final current?) {
+                  if (!current.isPaused) {
+                    current.pause();
+                  }
+                } else {
+                  needsPause = true;
+                }
+                pump();
+              },
+              onDone: () {
+                streamEnded = true;
+                finishIfReady();
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                if (!done.isCompleted) {
+                  done.completeError(error, stackTrace);
+                }
+              },
+              cancelOnError: true,
+            );
+            if (aborted) {
+              cancelSubscriptions();
+              _abortBestEffort(opened);
+              return;
+            }
+            if (needsCancel) {
+              cancelSubscriptions();
+            } else if (needsPause && !done.isCompleted) {
+              if (uploadSub case final current? when !current.isPaused) {
+                current.pause();
+              }
+            }
+            await done.future;
+            uploadSub = null;
+            uploadDone = null;
+            if (aborted) {
+              _abortBestEffort(opened);
+              return;
+            }
+          }
+
+          final ioResponse = await opened.close();
+          progress();
+          if (aborted) {
+            unawaited(
+              ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
+            );
+            _abortBestEffort(opened);
+            return;
+          }
+
+          final location = ioResponse.headers.value(HttpHeaders.locationHeader);
+          if (followRedirects &&
+              _isRedirectStatus(ioResponse.statusCode) &&
+              location != null) {
+            unawaited(
+              ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
+            );
+            if (redirectCount >= maxRedirects) {
+              failOnce(
+                ShipHttpException(
+                  'HTTP $currentMethod $currentTarget exceeded maxRedirects '
+                  '($maxRedirects)',
+                ),
+              );
+              return;
+            }
+            final Uri nextUri;
+            try {
+              nextUri = currentUri.resolve(location);
+            } on FormatException catch (error) {
+              failOnce(
+                ShipHttpException(
+                  'HTTP $currentMethod $currentTarget returned invalid '
+                  'redirect Location: ${error.message}',
+                ),
+              );
+              return;
+            }
+            final nextScheme = nextUri.scheme.toLowerCase();
+            final prevScheme = currentUri.scheme.toLowerCase();
+            if (nextScheme != 'http' && nextScheme != 'https') {
+              failOnce(
+                ShipHttpException(
+                  'HTTP $currentMethod $currentTarget refused redirect to '
+                  'unsupported scheme `$nextScheme`',
+                ),
+              );
+              return;
+            }
+            if (prevScheme == 'https' && nextScheme == 'http') {
+              failOnce(
+                ShipHttpException(
+                  'HTTP $currentMethod $currentTarget refused insecure '
+                  'redirect from https to http',
+                ),
+              );
+              return;
+            }
+            final crossOrigin =
+                prevScheme != nextScheme ||
+                currentUri.host.toLowerCase() != nextUri.host.toLowerCase() ||
+                currentUri.port != nextUri.port;
+            if (crossOrigin) {
+              currentHeaders.removeWhere((key, _) {
+                final lower = key.toLowerCase();
+                return lower == 'authorization' ||
+                    lower == 'proxy-authorization' ||
+                    lower == 'cookie';
+              });
+            }
+            final status = ioResponse.statusCode;
+            final switchToGet =
+                status == 303 ||
+                ((status == 301 || status == 302) &&
+                    currentMethod.toUpperCase() == 'POST');
+            if (switchToGet) {
+              currentMethod = 'GET';
+              currentBodyBytes = null;
+              currentBodyStream = null;
+              currentContentLength = null;
+              currentHeaders.removeWhere((key, _) {
+                final lower = key.toLowerCase();
+                return lower == 'content-type' ||
+                    lower == 'content-length' ||
+                    lower == 'transfer-encoding' ||
+                    lower == 'content-encoding';
+              });
+            } else if (currentBodyStream != null) {
+              failOnce(
+                ShipHttpException(
+                  'HTTP $currentMethod $currentTarget cannot follow $status '
+                  'redirect with a non-replayable bodyStream',
+                ),
+              );
+              return;
+            }
+            currentUri = nextUri;
+            currentTarget = _redactedTarget(nextUri);
+            continue;
+          }
+
+          final builder = BytesBuilder(copy: false);
+          var receivedBytes = 0;
+          final done = Completer<void>();
+          bodyDone = done;
+          responseSub = ioResponse.listen(
+            (chunk) {
+              if (aborted) {
+                return;
+              }
+              if (chunk.length > maxResponseBytes - receivedBytes) {
+                failOnce(
+                  ShipHttpException(
+                    'HTTP $currentMethod $currentTarget response exceeded '
+                    'maxResponseBytes ($maxResponseBytes)',
+                  ),
+                );
+                return;
+              }
+              receivedBytes += chunk.length;
+              progress();
+              builder.add(chunk);
             },
             onDone: () {
-              streamEnded = true;
-              finishIfReady();
+              if (!done.isCompleted) {
+                done.complete();
+              }
             },
             onError: (Object error, StackTrace stackTrace) {
               if (!done.isCompleted) {
@@ -487,106 +663,65 @@ final class DartIoShipHttpClient {
           );
           if (aborted) {
             cancelSubscriptions();
-            _abortBestEffort(opened);
             return;
-          }
-          if (needsCancel) {
-            cancelSubscriptions();
-          } else if (needsPause && !done.isCompleted) {
-            if (uploadSub case final current? when !current.isPaused) {
-              current.pause();
-            }
           }
           await done.future;
-          uploadSub = null;
-          uploadDone = null;
+          responseSub = null;
+          bodyDone = null;
           if (aborted) {
-            _abortBestEffort(opened);
             return;
           }
-        }
 
-        final ioResponse = await opened.close();
-        progress();
-        if (aborted) {
-          unawaited(
-            ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
-          );
-          _abortBestEffort(opened);
+          final responseHeaders = <String, String>{};
+          ioResponse.headers.forEach((name, values) {
+            responseHeaders[name.toLowerCase()] = values.join(', ');
+          });
+          if (!outcome.isCompleted) {
+            outcome.complete(
+              ShipHttpResponse(
+                statusCode: ioResponse.statusCode,
+                headers: responseHeaders,
+                bodyBytes: builder.takeBytes(),
+              ),
+            );
+          }
           return;
-        }
-
-        final builder = BytesBuilder(copy: false);
-        final done = Completer<void>();
-        bodyDone = done;
-        responseSub = ioResponse.listen(
-          (chunk) {
-            progress();
-            builder.add(chunk);
-          },
-          onDone: () {
-            if (!done.isCompleted) {
-              done.complete();
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            if (!done.isCompleted) {
-              done.completeError(error, stackTrace);
-            }
-          },
-          cancelOnError: true,
-        );
-        if (aborted) {
-          cancelSubscriptions();
-          return;
-        }
-        await done.future;
-        responseSub = null;
-        bodyDone = null;
-        if (aborted) {
-          return;
-        }
-
-        final responseHeaders = <String, String>{};
-        ioResponse.headers.forEach((name, values) {
-          responseHeaders[name.toLowerCase()] = values.join(', ');
-        });
-        if (!outcome.isCompleted) {
-          outcome.complete(
-            ShipHttpResponse(
-              statusCode: ioResponse.statusCode,
-              headers: responseHeaders,
-              bodyBytes: builder.takeBytes(),
-            ),
-          );
         }
       } on SocketException catch (error) {
         failOnce(
           ShipHttpException(
-            'HTTP ${request.method} $target failed: '
-            '${_sanitizeErrorMessage(error.message, request.uri)}',
+            'HTTP $currentMethod $currentTarget failed: '
+            '${_sanitizeErrorMessage(error.message, currentUri)}',
             isTransient: true,
           ),
         );
       } on HttpException catch (error) {
         failOnce(
           ShipHttpException(
-            'HTTP ${request.method} $target failed: '
-            '${_sanitizeErrorMessage(error.message, request.uri)}',
+            'HTTP $currentMethod $currentTarget failed: '
+            '${_sanitizeErrorMessage(error.message, currentUri)}',
             isTransient: true,
           ),
         );
       } on TlsException catch (error) {
         failOnce(
           ShipHttpException(
-            'TLS error for $target: '
-            '${_sanitizeErrorMessage(error.message, request.uri)}',
+            'TLS error for $currentTarget: '
+            '${_sanitizeErrorMessage(error.message, currentUri)}',
+          ),
+        );
+      } on FileSystemException catch (error) {
+        failOnce(
+          ShipHttpException(
+            'HTTP $currentMethod $currentTarget local file error '
+            '(${error.osError?.message ?? error.message})',
           ),
         );
       } on IOException catch (error) {
         failOnce(
           ShipHttpException(
-            'HTTP ${request.method} $target I/O error (${error.runtimeType})',
+            'HTTP $currentMethod $currentTarget I/O error '
+            '(${error.runtimeType})',
             isTransient: true,
           ),
         );
@@ -888,38 +1023,74 @@ Duration _clampDelay(Duration value, Duration max) {
 /// Strips query parameters and userinfo so SAS tokens and presigned upload
 /// credentials never appear in logs or exceptions.
 String _redactedTarget(Uri uri) {
-  final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  final host = uri.host.contains(':') && !uri.host.startsWith('[')
+      ? '[${uri.host}]'
+      : uri.host;
+  final authority = uri.hasPort ? '$host:${uri.port}' : host;
   final path = uri.path.isEmpty ? '/' : uri.path;
   return '${uri.scheme}://$authority$path';
 }
 
+bool _isRedirectStatus(int statusCode) =>
+    statusCode == 301 ||
+    statusCode == 302 ||
+    statusCode == 303 ||
+    statusCode == 307 ||
+    statusCode == 308;
+
 String _sanitizeErrorMessage(String message, Uri uri) {
   var sanitized = message;
+  void redactToken(String token) {
+    if (token.isNotEmpty && sanitized.contains(token)) {
+      sanitized = sanitized.replaceAll(token, '<redacted>');
+    }
+    if (token.isNotEmpty && _hasValidPercentEscapes(token)) {
+      final decoded = Uri.decodeComponent(token);
+      if (decoded.length >= ciMaskMinimumLength &&
+          sanitized.contains(decoded)) {
+        sanitized = sanitized.replaceAll(decoded, '<redacted>');
+      }
+    }
+  }
+
   final full = uri.toString();
   if (full.isNotEmpty && sanitized.contains(full)) {
     sanitized = sanitized.replaceAll(full, _redactedTarget(uri));
   }
   if (uri.userInfo.isNotEmpty) {
-    if (sanitized.contains(uri.userInfo)) {
-      sanitized = sanitized.replaceAll(uri.userInfo, '<redacted>');
-    }
-    if (_hasValidPercentEscapes(uri.userInfo)) {
-      final decoded = Uri.decodeComponent(uri.userInfo);
-      if (decoded.isNotEmpty && sanitized.contains(decoded)) {
-        sanitized = sanitized.replaceAll(decoded, '<redacted>');
-      }
-    }
+    redactToken(uri.userInfo);
     final colon = uri.userInfo.indexOf(':');
-    if (colon >= 0) {
-      final password = uri.userInfo.substring(colon + 1);
-      if (password.length >= ciMaskMinimumLength &&
-          sanitized.contains(password)) {
-        sanitized = sanitized.replaceAll(password, '<redacted>');
+    final secretPart = colon >= 0
+        ? uri.userInfo.substring(colon + 1)
+        : uri.userInfo;
+    if (secretPart.length >= ciMaskMinimumLength) {
+      redactToken(secretPart);
+    } else if (_hasValidPercentEscapes(secretPart)) {
+      final decodedSecret = Uri.decodeComponent(secretPart);
+      if (decodedSecret.length >= ciMaskMinimumLength) {
+        redactToken(decodedSecret);
       }
     }
   }
-  if (uri.hasQuery && uri.query.isNotEmpty && sanitized.contains(uri.query)) {
-    sanitized = sanitized.replaceAll(uri.query, '<redacted>');
+  if (uri.hasQuery && uri.query.isNotEmpty) {
+    if (sanitized.contains(uri.query)) {
+      sanitized = sanitized.replaceAll(uri.query, '<redacted>');
+    }
+    for (final part in uri.query.split('&')) {
+      final eq = part.indexOf('=');
+      final value = eq >= 0 ? part.substring(eq + 1) : part;
+      if (value.length >= ciMaskMinimumLength) {
+        redactToken(value);
+      } else if (_hasValidPercentEscapes(value)) {
+        final decodedVal = Uri.decodeComponent(value);
+        if (decodedVal.length >= ciMaskMinimumLength) {
+          redactToken(decodedVal);
+        }
+      }
+    }
+  }
+  if (uri.hasFragment && uri.fragment.isNotEmpty) {
+    redactToken(uri.fragment);
   }
   return sanitized;
 }

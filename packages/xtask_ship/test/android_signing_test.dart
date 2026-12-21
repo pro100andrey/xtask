@@ -1231,10 +1231,34 @@ void main() {
 
       for (final variable in ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
         ran.clear();
+        final envCtx = makeContext(
+          env: {variable: sdk.path},
+          locateWith:
+              (
+                name, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+              }) => null,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                ran.add(argv);
+                return (exitCode: ExitCode.success, stdout: '', stderr: '');
+              },
+        );
         await verifyAndroidSignature(
-          ctx,
+          envCtx,
           apk.path,
-          host: ShipHost.fake(isLinux: true, environment: {variable: sdk.path}),
+          host: ShipHost.fake(isLinux: true),
         );
         expect(ran.single, [
           p.join(sdk.path, 'build-tools', '34.0.0', 'apksigner'),
@@ -1242,6 +1266,13 @@ void main() {
           apk.path,
         ]);
       }
+
+      expect(
+        findApksignerInAndroidSdk(
+          ShipHost.fake(isLinux: true, environment: {'ANDROID_HOME': sdk.path}),
+        ),
+        p.join(sdk.path, 'build-tools', '34.0.0', 'apksigner'),
+      );
 
       await expectLater(
         verifyAndroidSignature(

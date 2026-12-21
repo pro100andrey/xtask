@@ -959,9 +959,10 @@ void main() {
       expect(
         recordedRun.any(
           (cmd) =>
-              cmd.argv.length == 3 &&
+              cmd.argv.length == 4 &&
               cmd.argv[0] == 'chmod' &&
-              cmd.argv[1] == '0700',
+              cmd.argv[1] == '0700' &&
+              cmd.argv[2] == '--',
         ),
         isTrue,
       );
@@ -1742,6 +1743,53 @@ void main() {
               ),
         ),
       );
+    });
+
+    test('rejects helper transports (ext::, fd::), SCP user:pass@host:repo, '
+        'and sets GIT_ALLOW_PROTOCOL', () async {
+      for (final badUrl in [
+        'ext::sh -c id',
+        'fd::3',
+        'ftp://example.com/repo.git',
+        'user:secret@github.com:org/repo.git',
+      ]) {
+        await expectLater(
+          () => withGitVault(
+            makeContext(),
+            GitVaultConfig(repositoryUrl: badUrl),
+            (_) async {},
+            host: ShipHost.fake(isLinux: true),
+          ),
+          throwsA(isA<ShipException>()),
+          reason: badUrl,
+        );
+      }
+
+      String? allowProtocol;
+      final ctx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              allowProtocol = env?['GIT_ALLOW_PROTOCOL'];
+              return (exitCode: 0, stdout: '', stderr: '');
+            },
+      );
+      await withGitVault(
+        ctx,
+        const GitVaultConfig(
+          repositoryUrl: 'https://github.com/org/cert-vault.git',
+        ),
+        (_) async {},
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(allowProtocol, 'https:http:ssh:git:file');
     });
   });
 }

@@ -954,4 +954,49 @@ void main() {
       );
     });
   });
+
+  group('audit regressions', () {
+    test('rejects leading-dash target before starting build', () async {
+      await expectLater(
+        buildAndroidBundle(
+          makeContext(),
+          AndroidApp(projectDir: root.path, packageName: 'com.example.app'),
+          target: '-evil',
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'packNativeDebugSymbols streams multiple ABI .so files cleanly',
+      () {
+        final nativeLibs = Directory(p.join(root.path, 'libs'));
+        final arm64 = File(p.join(nativeLibs.path, 'arm64-v8a', 'libapp.so'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.generate(2048, (i) => i & 0xff));
+        final v7a =
+            File(p.join(nativeLibs.path, 'armeabi-v7a', 'libflutter.so'))
+              ..createSync(recursive: true)
+              ..writeAsBytesSync(utf8.encode('v7a-symbols'));
+        final outZip = File(p.join(root.path, 'symbols.zip'));
+
+        packNativeDebugSymbols(nativeLibs, outZip);
+        final reader = ZipReader.fromFile(outZip);
+        expect(
+          reader.readEntry('arm64-v8a/libapp.so')!.bytes,
+          arm64.readAsBytesSync(),
+        );
+        expect(
+          reader.readEntry('armeabi-v7a/libflutter.so')!.bytes,
+          v7a.readAsBytesSync(),
+        );
+      },
+    );
+  });
 }

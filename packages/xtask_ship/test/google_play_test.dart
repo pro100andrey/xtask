@@ -16,13 +16,13 @@ import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/play/play_contract.dart';
 
-/// Builds a real 513-bit RSA PKCS#8 PEM key deterministically in pure Dart
-/// (using two verified 257-bit primes) so RS256 signing & verification run
+/// Builds a real 2049-bit RSA PKCS#8 PEM key deterministically in pure Dart
+/// (using two verified 1025-bit primes) so RS256 signing & verification run
 /// offline in milliseconds with zero external tools.
 ({String pem, BigInt modulus, BigInt publicExponent}) _makeTestRsaKey() {
-  // Two verified 257-bit primes (2^256 + 297 and 2^256 + 357).
-  final primeP = (BigInt.one << 256) + BigInt.from(297);
-  final primeQ = (BigInt.one << 256) + BigInt.from(357);
+  // Two verified 1025-bit primes (2^1024 + 643 and 2^1024 + 1081).
+  final primeP = (BigInt.one << 1024) + BigInt.from(643);
+  final primeQ = (BigInt.one << 1024) + BigInt.from(1081);
   final n = primeP * primeQ;
   final e = BigInt.from(65537);
   final phi = (primeP - BigInt.one) * (primeQ - BigInt.one);
@@ -2133,5 +2133,134 @@ void main() {
         expect(interruptedSteps, isEmpty);
       },
     );
+
+    test('reports unknown track when reconciliation edit lacks id and warns '
+        'when interrupted during commit', () async {
+      final aab = File(p.join(root.path, 'reg.aab'))
+        ..writeAsBytesSync(
+          ZipWriter.writeBytes([
+            ZipEntry(
+              name: 'base/manifest/AndroidManifest.xml',
+              bytes: Uint8List.fromList([1]),
+            ),
+          ]),
+        );
+      final auth = ServiceAccountPlayAuth(
+        InlineSecret(makeServiceAccountJson()),
+      );
+      var editCalls = 0;
+      final client = GooglePlayClient(
+        sleep: (_) async {},
+        transport: (req) async {
+          if (req.uri.host == 'oauth2.googleapis.com') {
+            return _jsonResponse(200, {
+              'access_token': 'ya29.fake',
+              'expires_in': 3600,
+              'token_type': 'Bearer',
+            });
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/edits')) {
+            editCalls++;
+            if (editCalls == 1) {
+              return _jsonResponse(200, {'id': 'edit-1'});
+            }
+            // Reconciliation edit without string id -> live == null.
+            return _jsonResponse(200, {});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/bundles')) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location':
+                    'https://androidpublisher.googleapis.com/upload/session-1',
+              },
+            );
+          }
+          if (req.method == 'PUT' && req.uri.path == '/upload/session-1') {
+            return _jsonResponse(200, {'versionCode': 42});
+          }
+          if (req.method == 'PUT' && req.uri.path.contains('/tracks/')) {
+            return _jsonResponse(200, {'track': 'internal'});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith(':commit')) {
+            return _jsonResponse(503, {'error': 'unavailable'});
+          }
+          return _jsonResponse(200, {});
+        },
+      );
+      await expectLater(
+        client.upload(
+          makeContext(),
+          target: GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: auth,
+          ),
+          bundlePath: aab.path,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('could not be read'),
+          ),
+        ),
+      );
+
+      var interrupted = false;
+      final intClient = GooglePlayClient(
+        sleep: (_) async {},
+        transport: (req) async {
+          if (req.uri.host == 'oauth2.googleapis.com') {
+            return _jsonResponse(200, {
+              'access_token': 'ya29.fake',
+              'expires_in': 3600,
+              'token_type': 'Bearer',
+            });
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/edits')) {
+            return _jsonResponse(200, {'id': 'edit-int'});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith('/bundles')) {
+            return ShipHttpResponse(
+              statusCode: 200,
+              headers: const {
+                'location':
+                    'https://androidpublisher.googleapis.com/upload/session-2',
+              },
+            );
+          }
+          if (req.method == 'PUT' && req.uri.path == '/upload/session-2') {
+            return _jsonResponse(200, {'versionCode': 43});
+          }
+          if (req.method == 'PUT' && req.uri.path.contains('/tracks/')) {
+            return _jsonResponse(200, {'track': 'internal'});
+          }
+          if (req.method == 'POST' && req.uri.path.endsWith(':commit')) {
+            interrupted = true;
+            throw const ShipHttpException('HTTP request cancelled');
+          }
+          return _jsonResponse(200, {});
+        },
+      );
+      await expectLater(
+        intClient.upload(
+          makeContext(isInterrupted: () => interrupted),
+          target: GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: auth,
+          ),
+          bundlePath: aab.path,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.message,
+            'message',
+            contains('may or may not have landed'),
+          ),
+        ),
+      );
+    });
   });
 }

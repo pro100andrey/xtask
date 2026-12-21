@@ -1013,4 +1013,49 @@ void main() {
       expect(sleeps, isEmpty);
     });
   });
+
+  group('audit regressions', () {
+    test('warns when PfxSigner(ephemeralCertStore: false) passes /p on argv '
+        'and rejects ../ escape', () async {
+      final pfx = File(p.join(root.path, 'app.pfx'))
+        ..writeAsBytesSync([1, 2, 3]);
+      final exe = File(p.join(root.path, 'app.exe'))
+        ..writeAsBytesSync([4, 5, 6]);
+      final ctx = makeContext(
+        env: const {'PFX_PASS': 'supersecret'},
+        tools: const {'signtool.exe': r'C:\WinSDK\signtool.exe'},
+        onCapture: (_) => Future.value((exitCode: 0, stdout: '', stderr: '')),
+      );
+      await withWindowsSigning(
+        ctx,
+        PfxSigner(
+          pfx: FileSecret(pfx.path, refuseGitTracked: false),
+          password: const EnvSecret('PFX_PASS'),
+          ephemeralCertStore: false,
+        ),
+        (session) => signWindowsBinary(
+          ctx,
+          exe.path,
+          session: session,
+          host: winHost,
+        ),
+        host: winHost,
+      );
+      expect(
+        logs.any((l) => l.contains('ephemeralCertStore: false')),
+        isTrue,
+      );
+
+      await expectLater(
+        verifyWindowsSignature(ctx, '../escape.exe', host: winHost),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+    });
+  });
 }

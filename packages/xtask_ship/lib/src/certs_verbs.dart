@@ -944,7 +944,7 @@ _syncMutableApple(
           '`${reusableCert.metadata.id}`',
         );
       } else {
-        final existingVaultCert = _findVaultCertificate(
+        final staleVaultCerts = _findAllVaultCertificates(
           appleMeta,
           target.certificateType,
         );
@@ -962,10 +962,11 @@ _syncMutableApple(
           onRemoteAscMutated: onRemoteAscMutated,
           onRemoteAscReverted: onRemoteAscReverted,
           persist: (entry) async {
-            if (existingVaultCert != null &&
-                existingVaultCert.path != entry.path) {
-              await _deleteStaleCertificateEntry(vault, existingVaultCert);
-              appleMeta.remove(existingVaultCert.path);
+            for (final stale in staleVaultCerts) {
+              if (stale.path != entry.path) {
+                await _deleteStaleCertificateEntry(vault, stale);
+                appleMeta.remove(stale.path);
+              }
             }
             await pushVault('certificate `${entry.metadata.id}`');
           },
@@ -1043,44 +1044,74 @@ _syncMutableApple(
       liveProfiles.add(createdProfile);
 
       final profileBytes = createdProfile.profileBytes;
-      if (profileBytes == null || profileBytes.isEmpty) {
+      try {
+        if (profileBytes == null || profileBytes.isEmpty) {
+          throw ShipException(
+            'App Store Connect returned empty profileContent for created '
+            'profile `${createdProfile.id}`',
+          );
+        }
+
+        final profilePath = CertVault.appleProfilePath(
+          target.profileType.apiValue.toLowerCase(),
+          target.bundleId,
+          extension: target.profileType.fileExtension,
+        );
+        final profileMeta = CertMetadata(
+          id: createdProfile.id,
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: target.bundleId,
+          displayName: createdProfile.name,
+          sha256Fingerprint: crypto.sha256.convert(profileBytes).toString(),
+          expiresAt: createdProfile.expirationDate,
+          teamId: target.teamId,
+          extra: {
+            'profileType': target.profileType.apiValue,
+            'profileState': createdProfile.profileState,
+            'uuid': createdProfile.uuid,
+            'certificateId': activeCert.metadata.id,
+          },
+        );
+        await vault.writeBytes(profilePath, profileBytes);
+        await vault.writeMetadata(profilePath, profileMeta);
+        if (staleProfile != null && staleProfile.path != profilePath) {
+          await vault.deleteEntry(staleProfile.path);
+          appleMeta.remove(staleProfile.path);
+        }
+        activeProfile = _VaultEntry(path: profilePath, metadata: profileMeta);
+        appleMeta[profilePath] = profileMeta;
+        mutatedVault = true;
+        await pushVault('profile `${createdProfile.id}`');
+      } on Object catch (error) {
+        final reason = error is ShipException ? error.message : '$error';
+        try {
+          await provisioning.deleteProfile(context, createdProfile.id);
+        } on Object catch (deleteError) {
+          final deleteReason = deleteError is ShipException
+              ? deleteError.message
+              : '$deleteError';
+          throw ShipException(
+            'failed to store profile `${createdProfile.id}` ($reason) and '
+            'could not delete it ($deleteReason); delete profile '
+            '`${createdProfile.id}` in App Store Connect by hand',
+            exitCode: ExitCode.continuationFailed,
+            cause: error,
+          );
+        }
+        liveProfiles.removeWhere((profile) => profile.id == createdProfile.id);
+        onRemoteAscReverted();
+        context.log('deleted profile `${createdProfile.id}` after failure');
         throw ShipException(
-          'App Store Connect returned empty profileContent for created profile '
-          '`${createdProfile.id}`',
+          '$reason; profile `${createdProfile.id}` was deleted, nothing was '
+          'left in App Store Connect',
+          exitCode:
+              error is ShipException && error.exitCode == ExitCode.missingTool
+              ? ExitCode.missingTool
+              : ExitCode.taskFailed,
+          cause: error,
         );
       }
-
-      final profilePath = CertVault.appleProfilePath(
-        target.profileType.apiValue.toLowerCase(),
-        target.bundleId,
-        extension: target.profileType.fileExtension,
-      );
-      final profileMeta = CertMetadata(
-        id: createdProfile.id,
-        platform: VaultPlatform.apple,
-        kind: VaultEntryKind.appleProfile,
-        identifier: target.bundleId,
-        displayName: createdProfile.name,
-        sha256Fingerprint: crypto.sha256.convert(profileBytes).toString(),
-        expiresAt: createdProfile.expirationDate,
-        teamId: target.teamId,
-        extra: {
-          'profileType': target.profileType.apiValue,
-          'profileState': createdProfile.profileState,
-          'uuid': createdProfile.uuid,
-          'certificateId': activeCert.metadata.id,
-        },
-      );
-      await vault.writeBytes(profilePath, profileBytes);
-      await vault.writeMetadata(profilePath, profileMeta);
-      if (staleProfile != null && staleProfile.path != profilePath) {
-        await vault.deleteEntry(staleProfile.path);
-        appleMeta.remove(staleProfile.path);
-      }
-      activeProfile = _VaultEntry(path: profilePath, metadata: profileMeta);
-      appleMeta[profilePath] = profileMeta;
-      mutatedVault = true;
-      await pushVault('profile `${createdProfile.id}`');
 
       for (final existing in matchingProfiles) {
         await provisioning.deleteProfile(context, existing.id);
@@ -1113,6 +1144,14 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
   required void Function() onRemoteAscReverted,
   required Future<void> Function(_VaultEntry entry) persist,
 }) => context.withScratchDir((scratchDir) async {
+  // Resolve export password before creating a certificate in ASC so invalid
+  // secret configuration fails locally without burning Apple cert quota.
+  final generatedP12Password = p12ExportPassword == null;
+  final p12Password = generatedP12Password
+      ? generateSecurePassword()
+      : await resolveSecretString(context, p12ExportPassword, host: host);
+  emitCiMask(context, p12Password, host: host);
+
   final csrResult = await generateRsaCsr(
     context,
     scratchDir,
@@ -1121,6 +1160,7 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     email: target.email,
     host: host,
   );
+  final secretsToRedact = <String>[p12Password, csrResult.privateKeyPem];
 
   final createdCert = await provisioning.createCertificate(
     context,
@@ -1144,12 +1184,6 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
         'certificate `${createdCert.id}`',
       );
     }
-
-    final generatedP12Password = p12ExportPassword == null;
-    final p12Password = generatedP12Password
-        ? generateSecurePassword()
-        : await resolveSecretString(context, p12ExportPassword, host: host);
-    emitCiMask(context, p12Password, host: host);
 
     final p12Bytes = await buildPkcs12(
       context,
@@ -1204,13 +1238,17 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     await persist(entry);
     return entry;
   } on Object catch (error) {
-    final reason = error is ShipException ? error.message : '$error';
+    final reason = redactSecrets(
+      error is ShipException ? error.message : '$error',
+      secretsToRedact,
+    );
     try {
       await provisioning.revokeCertificate(context, createdCert.id);
     } on Object catch (revokeError) {
-      final revokeReason = revokeError is ShipException
-          ? revokeError.message
-          : '$revokeError';
+      final revokeReason = redactSecrets(
+        revokeError is ShipException ? revokeError.message : '$revokeError',
+        secretsToRedact,
+      );
       throw ShipException(
         'failed to store certificate `${createdCert.id}` ($reason) and could '
         'not revoke it ($revokeReason); revoke certificate '
@@ -1755,22 +1793,26 @@ Future<T> _withVaultBackend<T>(
   BackendCertVaultSource(:final backend) => body(backend),
 };
 
-_VaultEntry? _findVaultCertificate(
+List<_VaultEntry> _findAllVaultCertificates(
   Map<String, CertMetadata> entries,
   AppleCertificateType type,
 ) {
   final expectedPrefix = 'apple/certs/${type.apiValue.toLowerCase()}/';
-  final candidates = <_VaultEntry>[];
-  for (final MapEntry(key: path, value: meta) in entries.entries) {
-    if (meta.kind != VaultEntryKind.appleCertificate) {
-      continue;
-    }
-    final metaType = meta.extra['certificateType'];
-    if (metaType == type.apiValue ||
-        (metaType == null && path.startsWith(expectedPrefix))) {
-      candidates.add(_VaultEntry(path: path, metadata: meta));
-    }
-  }
+  return [
+    for (final MapEntry(key: path, value: meta) in entries.entries)
+      if (meta.kind == VaultEntryKind.appleCertificate &&
+          (meta.extra['certificateType'] == type.apiValue ||
+              (meta.extra['certificateType'] == null &&
+                  path.startsWith(expectedPrefix))))
+        _VaultEntry(path: path, metadata: meta),
+  ];
+}
+
+_VaultEntry? _findVaultCertificate(
+  Map<String, CertMetadata> entries,
+  AppleCertificateType type,
+) {
+  final candidates = _findAllVaultCertificates(entries, type);
   if (candidates.isEmpty) {
     return null;
   }
@@ -1899,18 +1941,36 @@ Directory _resolveSafeExportDir(
       exitCode: ExitCode.invalidFile,
     );
   }
-  final segments = p.split(resolved);
-  if (segments.any((s) => s.toLowerCase() == '.git')) {
-    throw ShipException(
-      'refusing exportDirectory `$rawPath` inside `.git`',
-      exitCode: ExitCode.invalidFile,
-    );
+  final realResolved = resolveRealWithAncestors(resolved);
+  for (final path in [resolved, realResolved]) {
+    if (p.split(path).any((s) => s.toLowerCase() == '.git')) {
+      throw ShipException(
+        'refusing exportDirectory `$rawPath` inside `.git`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
   }
-  if (FileSystemEntity.isLinkSync(resolved)) {
-    throw ShipException(
-      'refusing exportDirectory `$rawPath` pointing to a symbolic link',
-      exitCode: ExitCode.invalidFile,
-    );
+  final matchingBase = [
+    if (inRoot) rootNorm,
+    if (inTemp) tempNorm,
+    if (runnerTempNorm != null && inRunnerTemp) runnerTempNorm,
+  ].first;
+  var cursor = resolved;
+  while (true) {
+    if (FileSystemEntity.isLinkSync(cursor)) {
+      throw ShipException(
+        'refusing exportDirectory `$rawPath` pointing to a symbolic link',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (p.equals(cursor, matchingBase)) {
+      break;
+    }
+    final parent = p.dirname(cursor);
+    if (parent == cursor) {
+      break;
+    }
+    cursor = parent;
   }
   return Directory(resolved);
 }
@@ -2061,7 +2121,7 @@ Future<void> _writeExportFile(
   }
   target.createSync(exclusive: true);
   if (secret && host.isPosix) {
-    final code = await context.run(['chmod', '0600', target.path]);
+    final code = await context.run(['chmod', '0600', '--', target.path]);
     if (code != ExitCode.success) {
       try {
         target.deleteSync();

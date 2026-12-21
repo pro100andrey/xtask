@@ -1068,4 +1068,84 @@ void main() {
       }, skip: hasPython3 ? false : 'python3 not installed');
     },
   );
+
+  group('audit regressions', () {
+    test('rejects case-insensitive duplicate entries and respects '
+        'maxCentralDirectoryBytes', () {
+      expect(
+        () => ZipWriter.writeBytes([
+          ZipEntry(name: 'App.txt', bytes: Uint8List.fromList([1])),
+          ZipEntry(name: 'app.txt', bytes: Uint8List.fromList([2])),
+        ]),
+        throwsA(isA<ZipException>()),
+      );
+
+      final bytes = ZipWriter.writeBytes([
+        ZipEntry(name: 'hello.txt', bytes: Uint8List.fromList([1, 2, 3])),
+      ]);
+      expect(
+        () => ZipReader.fromBytes(bytes, maxCentralDirectoryBytes: 4),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'message',
+            contains('Central Directory size'),
+          ),
+        ),
+      );
+    });
+
+    test('surfaces POSIX symlink entries via isSymlink', () {
+      final zipBytes = Uint8List.fromList(
+        ZipWriter.writeBytes([
+          ZipEntry(name: 'link', bytes: utf8.encode('/etc/passwd')),
+        ]),
+      );
+      // Locate Central Directory header and set POSIX S_IFLNK (0xa1ff << 16).
+      final bd = ByteData.sublistView(zipBytes);
+      for (var i = 0; i <= zipBytes.length - 46; i++) {
+        if (bd.getUint32(i, Endian.little) == 0x02014b50) {
+          bd.setUint32(i + 38, 0xa1ff << 16, Endian.little);
+          break;
+        }
+      }
+      final reader = ZipReader.fromBytes(zipBytes);
+      expect(reader.listEntries().single.isSymlink, isTrue);
+    });
+
+    test('ZipWriter.writeFile refuses symlink target and writeStreamedFiles '
+        'round-trips multiple files', () {
+      final tmp = Directory.systemTemp.createTempSync('xtask_zip_reg_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final victim = File(p.join(tmp.path, 'victim.zip'))
+        ..writeAsStringSync('keep');
+      final link = Link(p.join(tmp.path, 'link.zip'))..createSync(victim.path);
+      if (!Platform.isWindows) {
+        expect(
+          () => ZipWriter.writeFile(
+            File(link.path),
+            [
+              ZipEntry(name: 'a.txt', bytes: Uint8List.fromList([1])),
+            ],
+          ),
+          throwsA(isA<ZipException>()),
+        );
+      }
+      expect(victim.readAsStringSync(), 'keep');
+
+      final f1 = File(p.join(tmp.path, 'a.so'))
+        ..writeAsBytesSync(List<int>.generate(1024, (i) => i & 0xff));
+      final f2 = File(p.join(tmp.path, 'b.so'))
+        ..writeAsBytesSync(utf8.encode('second-symbol-file'));
+      final outZip = File(p.join(tmp.path, 'symbols.zip'));
+      ZipWriter.writeStreamedFiles(outZip, [
+        (name: 'arm64-v8a/a.so', file: f1, lastModified: null),
+        (name: 'armeabi-v7a/b.so', file: f2, lastModified: null),
+      ]);
+      final reader = ZipReader.fromFile(outZip);
+      expect(reader.readEntry('arm64-v8a/a.so')!.bytes, f1.readAsBytesSync());
+      expect(reader.readEntry('armeabi-v7a/b.so')!.bytes, f2.readAsBytesSync());
+    });
+  });
 }

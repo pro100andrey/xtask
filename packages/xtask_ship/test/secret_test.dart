@@ -804,4 +804,54 @@ void main() {
       expect(fallback, isNull);
     });
   });
+
+  group('audit regressions', () {
+    test('checks rawFilePath against git tracking, checks macOS icase, and '
+        'checks tracked files in parent/sibling git repo', () async {
+      final tracked = File(p.join(root.path, 'tracked.key'))
+        ..writeAsStringSync('secret-value');
+      final calls = <List<String>>[];
+      final ctx = makeContext(
+        env: {'KEY_FILE': tracked.path},
+        collect: (argv, {workingDirectory, timeout}) async {
+          calls.add(argv);
+          return (exitCode: 0, stdout: 'tracked.key\n', stderr: '');
+        },
+      );
+
+      await expectLater(
+        resolveSecretString(
+          ctx,
+          const EnvSecret('KEY_FILE', encoding: SecretEncoding.rawFilePath),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+        throwsA(isA<SecretException>()),
+      );
+      expect(calls.single, contains(':(icase,literal)tracked.key'));
+
+      // Parent git repo outside context.root.
+      final repoDir = Directory(p.join(outside.path, 'repo'))..createSync();
+      Directory(p.join(repoDir.path, '.git')).createSync();
+      final subSecret = File(p.join(repoDir.path, 'secrets', 'ext.key'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('ext-secret');
+      calls.clear();
+      final extCtx = makeContext(
+        collect: (argv, {workingDirectory, timeout}) async {
+          calls.add(argv);
+          return (exitCode: 0, stdout: 'ext.key\n', stderr: '');
+        },
+      );
+      await expectLater(
+        resolveSecretString(
+          extCtx,
+          FileSecret(subSecret.path),
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(isA<SecretException>()),
+      );
+      expect(calls.single, contains('-C'));
+      expect(calls.single, contains(p.dirname(subSecret.path)));
+    });
+  });
 }

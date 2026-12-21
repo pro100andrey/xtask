@@ -998,7 +998,10 @@ Future<T> withGitVault<T>(
   final effectiveHost = host ?? ShipHost.current();
 
   return context.withScratchDir((scratchDir) async {
-    final gitEnv = <String, String>{'GIT_TERMINAL_PROMPT': '0'};
+    final gitEnv = <String, String>{
+      'GIT_TERMINAL_PROMPT': '0',
+      'GIT_ALLOW_PROTOCOL': 'https:http:ssh:git:file',
+    };
     final redactions = <String>[];
 
     if (config.gitToken case final tokenSource?) {
@@ -1692,6 +1695,12 @@ void _validateGitVaultConfig(GitVaultConfig config) {
     );
   }
   final lowerUrl = url.toLowerCase();
+  if (lowerUrl.contains('::')) {
+    throw const ShipException(
+      'refusing git vault repositoryUrl with helper transport syntax (`::`)',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
   final parsed = Uri.tryParse(url);
   if (lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://')) {
     if (parsed == null || parsed.host.isEmpty) {
@@ -1706,7 +1715,21 @@ void _validateGitVaultConfig(GitVaultConfig config) {
         'via `GitVaultConfig.gitToken` instead',
       );
     }
-  } else if (parsed != null && parsed.userInfo.contains(':')) {
+  } else if (RegExp('^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(url)) {
+    final scheme = parsed?.scheme.toLowerCase() ?? '';
+    if (!const {'ssh', 'git', 'file'}.contains(scheme)) {
+      throw ShipException(
+        'refusing git vault repositoryUrl with unsupported scheme `$scheme`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    if (parsed != null && parsed.userInfo.contains(':')) {
+      throw const SecretException(
+        'refusing git vault URL with embedded credentials — pass credentials '
+        'via `GitVaultConfig.gitToken` or `sshPrivateKey` instead',
+      );
+    }
+  } else if (RegExp(r'^[^/@\s]+:[^/@\s]*@[^:/\s]+:').hasMatch(url)) {
     throw const SecretException(
       'refusing git vault URL with embedded credentials — pass credentials '
       'via `GitVaultConfig.gitToken` or `sshPrivateKey` instead',
@@ -1795,7 +1818,7 @@ Future<File> _createAskpassHelper(
   }
   file.createSync(exclusive: true);
   if (host.isPosix) {
-    final code = await context.run(['chmod', '0700', file.path]);
+    final code = await context.run(['chmod', '0700', '--', file.path]);
     if (context.isInterrupted) {
       throw const ShipException(
         'interrupted while preparing git askpass helper',

@@ -925,5 +925,40 @@ void main() {
         ExitCode.invalidFile,
       );
     });
+
+    test('returns exit 4 on interruption right after gh release create exit 0 '
+        'and refuses ../ asset traversal', () async {
+      File(p.join(root.path, 'app.exe')).writeAsBytesSync([1]);
+      var interrupted = false;
+      final ctx = makeContext(
+        tools: {'gh': '/usr/bin/gh'},
+        isInterrupted: () => interrupted,
+        onCapture: (call) async {
+          if (call.argv[2] == 'view') {
+            return (exitCode: 1, stdout: '', stderr: 'release not found');
+          }
+          if (call.argv[2] == 'create') {
+            interrupted = true;
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          }
+          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+        },
+      );
+      expect(
+        await shipDirectRelease(
+          ctx,
+          const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
+        ),
+        ExitCode.continuationFailed,
+      );
+
+      expect(
+        await shipDirectRelease(
+          makeContext(tools: {'gh': '/usr/bin/gh'}),
+          const DirectReleaseConfig(tag: 'v1.0.0', assets: ['../secret.exe']),
+        ),
+        ExitCode.invalidFile,
+      );
+    });
   });
 }

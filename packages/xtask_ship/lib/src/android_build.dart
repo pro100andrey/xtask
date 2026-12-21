@@ -521,7 +521,7 @@ File packNativeDebugSymbols(Directory nativeLibsDir, File outZip) {
     );
   }
 
-  final entries = <ZipEntry>[];
+  final entries = <({String name, File file, DateTime? lastModified})>[];
   final topLevel = Directory(canonicalRoot).listSync(followLinks: false)
     ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
 
@@ -564,13 +564,11 @@ File packNativeDebugSymbols(Directory nativeLibsDir, File outZip) {
       }
       final file = File(child.path);
       final stat = file.statSync();
-      entries.add(
-        ZipEntry(
-          name: '$abi/$base',
-          bytes: file.readAsBytesSync(),
-          lastModified: stat.modified.toUtc(),
-        ),
-      );
+      entries.add((
+        name: '$abi/$base',
+        file: file,
+        lastModified: stat.modified.toUtc(),
+      ));
     }
   }
 
@@ -584,7 +582,7 @@ File packNativeDebugSymbols(Directory nativeLibsDir, File outZip) {
   }
 
   try {
-    ZipWriter.writeFile(outZip, entries);
+    ZipWriter.writeStreamedFiles(outZip, entries);
   } on ZipException catch (error) {
     throw ShipException(
       'failed to write native debug symbols ZIP `${outZip.path}`: '
@@ -818,6 +816,7 @@ void _validateFlutterBuildFlags({
   }
   if (target != null &&
       (target.trim().isEmpty ||
+          target.trim().startsWith('-') ||
           target.contains('\n') ||
           target.contains('\r') ||
           target.contains('\x00'))) {

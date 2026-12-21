@@ -2284,5 +2284,264 @@ void main() {
         expect(logs.join('\n'), contains('ITSAppUsesNonExemptEncryption'));
       });
     });
+
+    group('audit regressions', () {
+      const version = AppVersion(versionName: '1.2.3', buildNumber: 42);
+      test('uploadToAppStore returns exit 4 on interruption right after '
+          'altool exit 0 and rejects leading-dash bundleId', () async {
+        final pkg = File(p.join(tempRoot.path, 'race.pkg'))
+          ..writeAsBytesSync([1, 2, 3]);
+        const macApp = AppleApp(
+          bundleId: 'com.example.app',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.macos,
+          appleId: '123456789',
+          ascApiKey: apiKeySpec,
+        );
+        var interrupted = false;
+        final ctx = VerbContext(
+          args: const [],
+          env: const {},
+          root: tempRoot.path,
+          workingDirectory: tempRoot.path,
+          log: (_) {},
+          isInterrupted: () => interrupted,
+          startWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv.first == 'xcrun') {
+                  interrupted = true;
+                }
+                return ExitCode.success;
+              },
+        );
+        final code = await uploadToAppStore(
+          ctx,
+          macApp,
+          artifactPath: pkg.path,
+          version: version,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.continuationFailed);
+
+        const badApp = AppleApp(
+          bundleId: '--bundle-id-evil',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.macos,
+          appleId: '123456789',
+          ascApiKey: apiKeySpec,
+        );
+        expect(
+          await uploadToAppStore(
+            makeContext(),
+            badApp,
+            artifactPath: pkg.path,
+            version: version,
+            host: ShipHost.fake(isMacOS: true),
+          ),
+          ExitCode.invalidFile,
+        );
+      });
+
+      test(
+        'prepareAppStoreRelease paginates versions/submissions and creates '
+        'a new submission instead of attaching to a foreign open one',
+        () async {
+          final queries = <String>[];
+          var createdSubmission = false;
+          final client = AppStoreConnectReleaseClient(
+            AscApiClient(
+              key: const ResolvedAscApiKey(
+                keyId: 'K',
+                issuerId: 'I',
+                privateKeyPem:
+                    '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
+              ),
+              signer: _FakeJwtSigner(),
+              transport: (request) async {
+                queries.add(request.uri.toString());
+                final path = request.uri.path;
+                if (request.method == 'GET' &&
+                    path.endsWith('/appStoreVersions')) {
+                  return ShipHttpResponse(
+                    statusCode: 200,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': [
+                            {
+                              'id': 'V_OURS',
+                              'type': 'appStoreVersions',
+                              'attributes': {
+                                'versionString': '1.2.3',
+                                'appVersionState': 'PREPARE_FOR_SUBMISSION',
+                              },
+                            },
+                          ],
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'GET' &&
+                    path.endsWith('/reviewSubmissions')) {
+                  return ShipHttpResponse(
+                    statusCode: 200,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': [
+                            {
+                              'id': 'SUB_FOREIGN',
+                              'type': 'reviewSubmissions',
+                              'attributes': {'state': 'READY_FOR_REVIEW'},
+                            },
+                          ],
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'GET' &&
+                    path.endsWith('/SUB_FOREIGN/items')) {
+                  return ShipHttpResponse(
+                    statusCode: 200,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': [
+                            {
+                              'id': 'ITEM_OTHER',
+                              'type': 'reviewSubmissionItems',
+                              'attributes': {'state': 'READY_FOR_REVIEW'},
+                              'relationships': {
+                                'appStoreVersion': {
+                                  'data': {
+                                    'type': 'appStoreVersions',
+                                    'id': 'V_OTHER',
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'POST' &&
+                    path.endsWith('/reviewSubmissions')) {
+                  createdSubmission = true;
+                  return ShipHttpResponse(
+                    statusCode: 201,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': {
+                            'id': 'SUB_NEW',
+                            'type': 'reviewSubmissions',
+                            'attributes': {'state': 'READY_FOR_REVIEW'},
+                          },
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'POST' &&
+                    path.endsWith('/reviewSubmissionItems')) {
+                  return ShipHttpResponse(
+                    statusCode: 201,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': {
+                            'id': 'ITEM_NEW',
+                            'type': 'reviewSubmissionItems',
+                          },
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'PATCH' &&
+                    path.endsWith('/appStoreVersions/V_OURS')) {
+                  return ShipHttpResponse(
+                    statusCode: 200,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': {'id': 'V_OURS', 'type': 'appStoreVersions'},
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (request.method == 'PATCH' && path.endsWith('/SUB_NEW')) {
+                  return ShipHttpResponse(
+                    statusCode: 200,
+                    headers: const {'content-type': 'application/json'},
+                    bodyBytes: Uint8List.fromList(
+                      utf8.encode(
+                        jsonEncode({
+                          'data': {
+                            'id': 'SUB_NEW',
+                            'type': 'reviewSubmissions',
+                          },
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                return ShipHttpResponse(
+                  statusCode: 200,
+                  headers: const {'content-type': 'application/json'},
+                  bodyBytes: Uint8List.fromList(
+                    utf8.encode(jsonEncode({'data': null})),
+                  ),
+                );
+              },
+            ),
+          );
+          final res = await client.prepareAppStoreRelease(
+            makeContext(),
+            appId: 'APP1',
+            buildId: 'BLD1',
+            platform: ApplePlatform.ios,
+            version: '1.2.3',
+            options: const AppStoreReleaseOptions(submitForReview: true),
+            sleep: (_) async {},
+          );
+          expect(createdSubmission, isTrue);
+          expect(res.reviewSubmissionId, 'SUB_NEW');
+          expect(
+            queries.any(
+              (u) =>
+                  u.contains('/appStoreVersions?') && u.contains('limit=200'),
+            ),
+            isTrue,
+          );
+          expect(
+            queries.any(
+              (u) =>
+                  u.contains('/reviewSubmissions?') && u.contains('limit=200'),
+            ),
+            isTrue,
+          );
+        },
+      );
+    });
   });
 }

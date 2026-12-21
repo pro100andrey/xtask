@@ -393,7 +393,11 @@ Future<File> buildWindowsMsix(
   final normalizedArch = config.architecture.trim().toLowerCase();
 
   final resolvedProjectDir = _resolveDirPath(context, projectDir);
-  final resolvedOutputPath = _resolveFilePath(context.root, outputPath);
+  final resolvedOutputPath = resolveAgainstRoot(
+    context,
+    outputPath,
+    label: 'MSIX outputPath',
+  );
   if (!resolvedOutputPath.toLowerCase().endsWith('.msix')) {
     throw ShipException(
       'MSIX outputPath `$outputPath` must end with `.msix`',
@@ -430,7 +434,7 @@ Future<File> buildWindowsMsix(
     }
 
     final effectiveBundlePath = bundleDir != null
-        ? _resolveFilePath(context.root, bundleDir)
+        ? resolveAgainstRoot(context, bundleDir, label: 'MSIX bundleDir')
         : p.join(
             resolvedProjectDir,
             'build',
@@ -519,6 +523,14 @@ Future<File> buildWindowsMsix(
         : resolvedVersion.msixSideloadVersion;
     final outDir = p.dirname(resolvedOutputPath);
     final outName = p.basenameWithoutExtension(resolvedOutputPath);
+    _validateOptionValue(outName, label: 'MSIX output name');
+    _validateOptionValue(config.identityName, label: 'MSIX identityName');
+    _validateOptionValue(config.publisher, label: 'MSIX publisher');
+    _validateOptionValue(config.displayName, label: 'MSIX displayName');
+    _validateOptionValue(
+      config.publisherDisplayName,
+      label: 'MSIX publisherDisplayName',
+    );
     Directory(outDir).createSync(recursive: true);
 
     final argv = <String>[
@@ -684,12 +696,14 @@ Future<File> buildWindowsInstaller(
     );
   }
 
-  final resolvedOutputPath = _resolveFilePath(
-    context.root,
+  final resolvedOutputPath = resolveAgainstRoot(
+    context,
     installer.outputPath,
+    label: 'installer outputPath',
   );
   final resolvedBinaries = <String>[
-    for (final bin in binariesToSign) _resolveFilePath(context.root, bin),
+    for (final bin in binariesToSign)
+      resolveAgainstRoot(context, bin, label: 'binary to sign'),
   ];
   for (final bin in resolvedBinaries) {
     if (!File(bin).existsSync()) {
@@ -710,7 +724,11 @@ Future<File> buildWindowsInstaller(
       :final outputDir,
       :final isccPath,
     ):
-      final resolvedScript = _resolveFilePath(context.root, scriptPath);
+      final resolvedScript = resolveAgainstRoot(
+        context,
+        scriptPath,
+        label: 'Inno Setup scriptPath',
+      );
       if (!File(resolvedScript).existsSync()) {
         throw ShipException(
           'Inno Setup script does not exist: `$scriptPath`',
@@ -737,7 +755,11 @@ Future<File> buildWindowsInstaller(
       final outputDirectory = p.dirname(resolvedOutputPath);
       if (outputDir != null &&
           !p.equals(
-            _resolveFilePath(context.root, outputDir),
+            resolveAgainstRoot(
+              context,
+              outputDir,
+              label: 'Inno Setup outputDir',
+            ),
             outputDirectory,
           )) {
         throw ShipException(
@@ -751,7 +773,7 @@ Future<File> buildWindowsInstaller(
       buildArgv = <String>[
         executable,
         for (final MapEntry(:key, :value) in defines.entries)
-          '/D${_validateDefineKey(key)}=$value',
+          '/D${_validateDefineKey(key)}=${_validateDefineValue(key, value)}',
         '/O$outputDirectory',
         '/F${p.basenameWithoutExtension(resolvedOutputPath)}',
         resolvedScript,
@@ -780,7 +802,11 @@ Future<File> buildWindowsInstaller(
       final normalizedWixArch = architecture.trim().toLowerCase();
       final resolvedSources = <String>[];
       for (final src in sourcePaths) {
-        final resolved = _resolveFilePath(context.root, src);
+        final resolved = resolveAgainstRoot(
+          context,
+          src,
+          label: 'WiX source file',
+        );
         if (!File(resolved).existsSync()) {
           throw ShipException(
             'WiX source file does not exist: `$src`',
@@ -803,10 +829,13 @@ Future<File> buildWindowsInstaller(
         normalizedWixArch,
         for (final MapEntry(:key, :value) in defines.entries) ...[
           '-d',
-          '${_validateDefineKey(key)}=$value',
+          '${_validateDefineKey(key)}=${_validateDefineValue(key, value)}',
         ],
         for (final ext in extensions)
-          if (ext.trim().isNotEmpty) ...['-ext', ext.trim()],
+          if (ext.trim().isNotEmpty) ...[
+            '-ext',
+            _validateOptionValue(ext, label: 'WiX extension'),
+          ],
         '-o',
         resolvedOutputPath,
         ...resolvedSources,
@@ -939,7 +968,11 @@ Future<WindowsArtifactInfo> verifyWindowsArtifact(
   ShipHost? host,
   Directory? kitsRoot,
 }) async {
-  final resolvedPath = _resolveFilePath(context.root, artifactPath);
+  final resolvedPath = resolveAgainstRoot(
+    context,
+    artifactPath,
+    label: 'Windows artifact',
+  );
   final file = File(resolvedPath);
   if (!file.existsSync()) {
     throw ShipException(
@@ -1622,19 +1655,6 @@ String _resolveDirPath(VerbContext context, String directory) {
   }
 }
 
-String _resolveFilePath(String root, String path) {
-  final trimmed = path.trim();
-  if (trimmed.isEmpty) {
-    throw const ShipException(
-      'file path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(root, trimmed));
-}
-
 String _resolveExplicitOrPathTool(
   VerbContext context, {
   required String? explicit,
@@ -1674,6 +1694,33 @@ String _validateDefineKey(String key) {
       trimmed.startsWith('-')) {
     throw ShipException(
       'invalid installer define key `$key`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return trimmed;
+}
+
+String _validateDefineValue(String key, String value) {
+  if (value.contains('\n') || value.contains('\r') || value.contains('\x00')) {
+    throw ShipException(
+      'invalid installer define value for key `$key`: must not contain line '
+      'breaks or NUL bytes',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return value;
+}
+
+String _validateOptionValue(String raw, {required String label}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty ||
+      trimmed.startsWith('-') ||
+      trimmed.contains('\n') ||
+      trimmed.contains('\r') ||
+      trimmed.contains('\x00')) {
+    throw ShipException(
+      'invalid $label `$raw`: must be non-empty, single-line, and not start '
+      'with `-`',
       exitCode: ExitCode.invalidFile,
     );
   }

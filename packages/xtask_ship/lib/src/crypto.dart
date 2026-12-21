@@ -443,12 +443,14 @@ final class RsaPrivateKey {
     this.exponent2,
     this.coefficient,
   }) {
-    if (modulus <= BigInt.zero || modulus.isEven || modulus.bitLength < 512) {
+    if (modulus <= BigInt.zero || modulus.isEven || modulus.bitLength < 2048) {
       throw const CryptoException(
-        'RSA modulus must be an odd positive integer of at least 512 bits',
+        'RSA modulus must be an odd positive integer of at least 2048 bits',
       );
     }
-    if (publicExponent < BigInt.from(3) || publicExponent.isEven) {
+    if (publicExponent < BigInt.from(3) ||
+        publicExponent.isEven ||
+        publicExponent >= modulus) {
       throw const CryptoException('Invalid RSA public exponent');
     }
     if (privateExponent <= BigInt.zero || privateExponent >= modulus) {
@@ -519,6 +521,12 @@ final class RsaPrivateKey {
     final dQ = derElementToBigInt(fields[7]);
     final qInv = derElementToBigInt(fields[8]);
 
+    final anyCrtNonZero =
+        p != BigInt.zero ||
+        q != BigInt.zero ||
+        dP != BigInt.zero ||
+        dQ != BigInt.zero ||
+        qInv != BigInt.zero;
     final hasValidCrt =
         p > BigInt.one &&
         q > BigInt.one &&
@@ -527,6 +535,9 @@ final class RsaPrivateKey {
         dQ > BigInt.zero &&
         qInv > BigInt.zero &&
         (qInv * q) % p == BigInt.one;
+    if (anyCrtNonZero && !hasValidCrt) {
+      throw const CryptoException('Invalid RSA CRT parameters in PKCS#1 key');
+    }
 
     return RsaPrivateKey(
       modulus: n,
@@ -672,8 +683,10 @@ bool rs256Verify({
 }) {
   if (modulus <= BigInt.zero ||
       modulus.isEven ||
+      modulus.bitLength < 2048 ||
       publicExponent < _bigIntThree ||
-      publicExponent.isEven) {
+      publicExponent.isEven ||
+      publicExponent >= modulus) {
     return false;
   }
   final k = (modulus.bitLength + 7) ~/ 8;

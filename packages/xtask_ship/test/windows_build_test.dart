@@ -1336,4 +1336,61 @@ void main() {
       expect(await verb(ctx), ExitCode.missingTool);
     });
   });
+
+  group('audit regressions', () {
+    test('rejects relative traversal, leading-dash WiX -ext, and newline '
+        'in Inno/WiX defines', () async {
+      await expectLater(
+        verifyWindowsArtifact(makeContext(), '../escape.msix', host: winHost),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      final iss = File(p.join(root.path, 'setup.iss'))..writeAsStringSync('');
+      await expectLater(
+        buildWindowsInstaller(
+          makeContext(tools: {'ISCC.exe': r'C:\Inno\ISCC.exe'}),
+          installer: InnoSetupConfig(
+            scriptPath: iss.path,
+            outputPath: p.join(root.path, 'out.exe'),
+            defines: const {'FOO': 'bar\nbaz'},
+          ),
+          host: winHost,
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+
+      final wxs = File(p.join(root.path, 'product.wxs'))
+        ..writeAsStringSync('<Wix />');
+      await expectLater(
+        buildWindowsInstaller(
+          makeContext(tools: {'wix': r'C:\WiX\wix.exe'}),
+          installer: WixInstallerConfig(
+            sourcePaths: [wxs.path],
+            outputPath: p.join(root.path, 'out.msi'),
+            extensions: const ['-evil'],
+          ),
+          host: winHost,
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.exitCode,
+            'exitCode',
+            ExitCode.invalidFile,
+          ),
+        ),
+      );
+    });
+  });
 }

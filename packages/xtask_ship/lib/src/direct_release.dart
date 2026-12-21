@@ -213,9 +213,17 @@ Future<int> shipDirectRelease(
       context.log('direct release asset path must be a non-empty valid path');
       return ExitCode.invalidFile;
     }
-    final resolved = p.isAbsolute(trimmed)
-        ? p.normalize(trimmed)
-        : p.normalize(p.join(context.root, trimmed));
+    final String resolved;
+    try {
+      resolved = resolveAgainstRoot(
+        context,
+        trimmed,
+        label: 'direct release asset',
+      );
+    } on ShipException catch (error) {
+      context.log(error.message);
+      return error.exitCode;
+    }
     final file = File(resolved);
     if (!file.existsSync() || !FileSystemEntity.isFileSync(resolved)) {
       context.log('direct release asset does not exist: `$rawAsset`');
@@ -391,10 +399,24 @@ Future<int> shipDirectRelease(
         workingDirectory: context.root,
         stdin: notesBody,
       );
-      if (context.isInterrupted) {
-        return ExitCode.taskFailed;
-      }
-      if (created.exitCode != ExitCode.success) {
+      if (created.exitCode == ExitCode.success) {
+        createdRelease = true;
+        if (context.isInterrupted) {
+          context.log(
+            'interrupted right after creating GitHub release `$tag`; assets '
+            'were not uploaded — re-run to upload them',
+          );
+          return ExitCode.continuationFailed;
+        }
+        context.log('created GitHub release `$tag`');
+      } else {
+        if (context.isInterrupted) {
+          context.log(
+            'interrupted during `gh release create $tag`; the release may or '
+            'may not have been created — check GitHub before re-running',
+          );
+          return ExitCode.taskFailed;
+        }
         final detail = summarizeProcessOutput(created);
         context.log(
           '`gh release create $tag` failed (exit ${created.exitCode})'
@@ -404,8 +426,6 @@ Future<int> shipDirectRelease(
             ? ExitCode.missingTool
             : ExitCode.taskFailed;
       }
-      createdRelease = true;
-      context.log('created GitHub release `$tag`');
     }
 
     final uploadArgv = <String>[

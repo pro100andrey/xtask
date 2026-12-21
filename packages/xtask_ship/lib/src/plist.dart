@@ -26,6 +26,10 @@ const _maxNestingDepth = 128;
 /// (guards against DAG exponential-expansion bombs).
 const _maxBinaryObjectVisits = 1000000;
 
+/// Maximum cumulative decoded byte budget permitted while decoding a binary
+/// plist (guards against DAG memory-amplification bombs).
+const int _maxBinaryDecodedBytes = 64 * 1024 * 1024;
+
 /// Maximum safe Dart `DateTime` magnitude in seconds around Unix epoch.
 const _maxDateSecondsFromAppleEpoch = 8600000000000;
 
@@ -45,16 +49,24 @@ const _maxDateSecondsFromAppleEpoch = 8600000000000;
 ///
 /// Throws a [FormatException] on malformed, truncated, unsupported, or cyclic
 /// plist inputs.
-Object? parsePlistBytes(Uint8List bytes) {
+Object? parsePlistBytes(
+  Uint8List bytes, {
+  int maxDecodedBytes = _maxBinaryDecodedBytes,
+}) {
   if (bytes.isEmpty) {
     throw const FormatException('plist input is empty');
   }
   if (_startsWithBytes(bytes, _bplist00Magic)) {
-    return parseBinaryPlist(bytes);
+    return parseBinaryPlist(bytes, maxDecodedBytes: maxDecodedBytes);
   }
   if (_startsWithBytes(bytes, _bplistMagic)) {
     final version = bytes.length >= 8
-        ? ascii.decode(Uint8List.sublistView(bytes, 6, 8), allowInvalid: true)
+        ? _sanitizePrintable(
+            ascii.decode(
+              Uint8List.sublistView(bytes, 6, 8),
+              allowInvalid: true,
+            ),
+          )
         : '';
     throw FormatException('unsupported binary plist version `bplist$version`');
   }
@@ -93,11 +105,20 @@ Object? parsePlistXml(String xml) {
 /// Parses an Apple binary `bplist00` property list from [bytes].
 ///
 /// Enforces header/trailer bounds checks, offset-table bounds checks, cycle
-/// detection, nesting-depth limits, and DAG object-visit limits.
+/// detection, nesting-depth limits, DAG object-visit limits, and cumulative
+/// decoded byte limits ([maxDecodedBytes]).
 ///
 /// Throws a [FormatException] on malformed, truncated, cyclic, or unsupported
 /// binary plists.
-Object? parseBinaryPlist(Uint8List bytes) => _BinaryPlistParser(bytes).parse();
+Object? parseBinaryPlist(
+  Uint8List bytes, {
+  int maxDecodedBytes = _maxBinaryDecodedBytes,
+}) => _BinaryPlistParser(bytes, maxDecodedBytes: maxDecodedBytes).parse();
+
+String _sanitizePrintable(String input) => input.replaceAll(
+  RegExp(r'[^\x20-\x7e]'),
+  '?',
+);
 
 bool _startsWithBytes(Uint8List data, List<int> prefix) {
   if (data.length < prefix.length) {
@@ -718,9 +739,18 @@ final class _XmlPlistParser {
 // ---------------------------------------------------------------------------
 
 final class _BinaryPlistParser {
-  _BinaryPlistParser(this._bytes);
+  _BinaryPlistParser(this._bytes, {required this.maxDecodedBytes}) {
+    if (maxDecodedBytes < 0) {
+      throw ArgumentError.value(
+        maxDecodedBytes,
+        'maxDecodedBytes',
+        'must be non-negative',
+      );
+    }
+  }
 
   final Uint8List _bytes;
+  final int maxDecodedBytes;
   late final int _offsetIntSize;
   late final int _objectRefSize;
   late final int _numObjects;
@@ -729,6 +759,16 @@ final class _BinaryPlistParser {
 
   final _visiting = <int>{};
   var _visitedNodes = 0;
+  var _decodedBytes = 0;
+
+  void _chargeBytes(int count) {
+    if (count < 0 || count > maxDecodedBytes - _decodedBytes) {
+      throw const FormatException(
+        'binary plist exceeds maximum decoded byte budget',
+      );
+    }
+    _decodedBytes += count;
+  }
 
   Object? parse() {
     if (_bytes.length < 40) {
@@ -907,6 +947,7 @@ final class _BinaryPlistParser {
           if (len > _offsetTableOffset - start) {
             throw const FormatException('binary plist data exceeds bounds');
           }
+          _chargeBytes(len);
           return Uint8List.fromList(
             Uint8List.sublistView(_bytes, start, start + len),
           );
@@ -918,6 +959,7 @@ final class _BinaryPlistParser {
               'binary plist ASCII string exceeds bounds',
             );
           }
+          _chargeBytes(len);
           try {
             return ascii.decode(
               Uint8List.sublistView(_bytes, start, start + len),
@@ -935,6 +977,7 @@ final class _BinaryPlistParser {
               'binary plist UTF-16BE string exceeds bounds',
             );
           }
+          _chargeBytes(charCount * 2);
           final units = Uint16List(charCount);
           for (var i = 0; i < charCount; i++) {
             final idx = start + i * 2;
@@ -947,6 +990,7 @@ final class _BinaryPlistParser {
           if (count > (_offsetTableOffset - start) ~/ _objectRefSize) {
             throw const FormatException('binary plist array exceeds bounds');
           }
+          _chargeBytes(count * 8);
           final items = <Object?>[];
           for (var i = 0; i < count; i++) {
             final childRef = _readUintBeChecked(
@@ -963,6 +1007,7 @@ final class _BinaryPlistParser {
           if (count > (_offsetTableOffset - start) ~/ pairWidth) {
             throw const FormatException('binary plist dict exceeds bounds');
           }
+          _chargeBytes(count * 16);
           final valuesStart = start + count * _objectRefSize;
           final map = <String, Object?>{};
           for (var i = 0; i < count; i++) {

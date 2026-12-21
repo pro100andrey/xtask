@@ -550,7 +550,7 @@ final class AppStoreConnectReleaseClient {
       );
     }
 
-    final versionsResponse = await api.getJson(
+    final existingVersions = await api.getPaginated(
       context,
       '/apps/$safeAppId/appStoreVersions',
       query: {
@@ -558,9 +558,9 @@ final class AppStoreConnectReleaseClient {
         'filter[appVersionState]':
             '$_editableAppVersionStates,'
             '${_submittedAppVersionStates.join(',')}',
+        'limit': '200',
       },
     );
-    final existingVersions = _dataList(versionsResponse);
 
     for (final item in existingVersions) {
       final attrs = _optionalMap(item['attributes']);
@@ -826,21 +826,21 @@ final class AppStoreConnectReleaseClient {
     required List<Duration> readyForReviewWaits,
     Future<void> Function(Duration delay)? sleep,
   }) async {
-    final openResponse = await api.getJson(
+    final openSubmissions = await api.getPaginated(
       context,
       '/apps/$appId/reviewSubmissions',
       query: {
         'filter[platform]': platform.ascValue,
         'filter[state]': _openReviewSubmissionStates,
+        'limit': '200',
       },
     );
-    final openSubmissions = _dataList(openResponse);
 
     final String safeSubId;
     var needsItemAttachment = true;
 
+    Map<String, Object?>? chosen;
     if (openSubmissions.isNotEmpty) {
-      Map<String, Object?>? chosen;
       String? foreignInFlight;
       for (final candidate in openSubmissions) {
         final candidateId = validateResourceId(
@@ -853,20 +853,27 @@ final class AppStoreConnectReleaseClient {
           '/reviewSubmissions/$candidateId/items',
           query: const {'limit': '200', 'include': 'appStoreVersion'},
         );
-        final hasOurs = items.any((item) {
+        var hasOurs = false;
+        var hasOtherVersion = false;
+        for (final item in items) {
           // Apple keeps the version linkage of an item taken out of the
           // submission (`ReviewSubmissionItem.state` is `REMOVED`).
           final itemState = _optionalString(
             _optionalMap(item['attributes'])?['state'],
           );
           if (itemState?.toUpperCase() == 'REMOVED') {
-            return false;
+            continue;
           }
           final relationships = _optionalMap(item['relationships']);
           final versionRel = _optionalMap(relationships?['appStoreVersion']);
           final versionData = _optionalMap(versionRel?['data']);
-          return _optionalString(versionData?['id']) == versionId;
-        });
+          final itemVersionId = _optionalString(versionData?['id']);
+          if (itemVersionId == versionId) {
+            hasOurs = true;
+          } else if (itemVersionId != null) {
+            hasOtherVersion = true;
+          }
+        }
         final state = _optionalString(
           _optionalMap(candidate['attributes'])?['state'],
         )?.toUpperCase();
@@ -881,7 +888,7 @@ final class AppStoreConnectReleaseClient {
         }
         if (inFlight) {
           foreignInFlight ??= candidateId;
-        } else {
+        } else if (!hasOtherVersion) {
           chosen ??= candidate;
         }
       }
@@ -892,8 +899,10 @@ final class AppStoreConnectReleaseClient {
           '`$versionId` until it is resolved',
         );
       }
+    }
+    if (chosen != null) {
       safeSubId = validateResourceId(
-        _requireStringField(chosen!, 'id', 'reviewSubmissions resource'),
+        _requireStringField(chosen, 'id', 'reviewSubmissions resource'),
         'reviewSubmissionId',
       );
     } else {
@@ -1282,6 +1291,16 @@ Future<int> uploadToAppStore(
         altoolArgv,
         env: {'API_PRIVATE_KEYS_DIR': scratch.path},
       );
+      if (code == ExitCode.success) {
+        if (context.isInterrupted) {
+          context.log(
+            'interrupted right after `xcrun altool` upload succeeded; '
+            'post-upload steps did not run',
+          );
+          return ExitCode.continuationFailed;
+        }
+        return ExitCode.success;
+      }
       if (context.isInterrupted) {
         context.log('interrupted during xcrun altool upload');
         return ExitCode.taskFailed;
@@ -1290,11 +1309,8 @@ Future<int> uploadToAppStore(
         context.log('macOS `xcrun` CLI not found on PATH');
         return ExitCode.missingTool;
       }
-      if (code != ExitCode.success) {
-        context.log('`xcrun altool` failed (exit $code)');
-        return ExitCode.taskFailed;
-      }
-      return ExitCode.success;
+      context.log('`xcrun altool` failed (exit $code)');
+      return ExitCode.taskFailed;
     }, prefix: 'xtask_altool_');
 
     if (uploadCode != ExitCode.success || validateOnly || !needsPostUpload) {
@@ -1527,6 +1543,13 @@ List<String> _buildAltoolArgv({
   required bool useUploadApp,
 }) {
   if (!validateOnly && !useUploadApp && appleId != null && version != null) {
+    final trimmedBundleId = app.bundleId.trim();
+    if (trimmedBundleId.isEmpty || trimmedBundleId.startsWith('-')) {
+      throw ShipException(
+        'invalid Apple bundleId `${app.bundleId}`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
     return <String>[
       'xcrun',
       'altool',
@@ -1540,7 +1563,7 @@ List<String> _buildAltoolArgv({
       '--apple-id',
       appleId,
       '--bundle-id',
-      app.bundleId,
+      trimmedBundleId,
       '--bundle-short-version-string',
       version.iosShortVersion,
       '--bundle-version',
