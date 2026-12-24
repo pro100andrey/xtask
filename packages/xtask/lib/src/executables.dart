@@ -436,3 +436,35 @@ void refuseShellMetacharacters(
   }
   return null;
 }
+
+/// The file [program] starts as from [from], and whether a shell stands
+/// between it and [arguments] — refused where nothing answers to the name, or
+/// where that shell would reinterpret an argument.
+///
+/// One function for a `run:` body and for what a verb starts, so that the two
+/// cannot come to disagree about what may start. [arguments] is asked only
+/// once the program has been found: an absent tool is said before anything
+/// about what it would have been given.
+///
+/// Throws [RunFailure].
+({String executable, List<String> arguments, bool runInShell}) locate(
+  ExecutableResolver resolver, {
+  required String task,
+  required String program,
+  required String from,
+  required List<String> Function() arguments,
+}) {
+  final executable = resolver.resolve(program, from: from);
+  if (executable == null) {
+    throw RunFailure(
+      ExitCode.missingTool,
+      'task `$task`: ${resolver.missingToolMessage(program, from: from)}',
+    );
+  }
+  final given = arguments();
+  final runInShell = resolver.needsShell(executable);
+  if (runInShell) {
+    refuseShellMetacharacters(task, executable, given);
+  }
+  return (executable: executable, arguments: given, runInShell: runInShell);
+}

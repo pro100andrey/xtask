@@ -2524,6 +2524,7 @@ void main() {
           ExitCode.invalidFile,
         ],
       );
+      expect(answers[0].stderr, startsWith('task `v`: '));
       expect(answers[0].stderr, contains('missing-tool'));
       expect(answers[1].stderr, contains('could not be started'));
       expect(answers[1].stderr, isNot(contains('secret-password')));

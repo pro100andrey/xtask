@@ -371,19 +371,13 @@ final class VerbHost {
       unsetEnv: unsetEnv,
       includeParentEnvironment: includeParentEnvironment,
     );
-    final executable = resolver.resolve(argv.first, from: directory);
-    if (executable == null) {
-      throw RunFailure(
-        ExitCode.missingTool,
-        'task `${body.task.name}`: '
-        '${resolver.missingToolMessage(argv.first, from: directory)}',
-      );
-    }
-    final arguments = argv.skip(1).toList();
-    final runInShell = resolver.needsShell(executable);
-    if (runInShell) {
-      refuseShellMetacharacters(body.task.name, executable, arguments);
-    }
+    final (:executable, :arguments, :runInShell) = locate(
+      resolver,
+      task: body.task.name,
+      program: argv.first,
+      from: directory,
+      arguments: () => argv.skip(1).toList(),
+    );
     return (
       executable: executable,
       arguments: arguments,
