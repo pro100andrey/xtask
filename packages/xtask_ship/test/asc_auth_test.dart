@@ -995,5 +995,33 @@ void main() {
         ),
       );
     });
+
+    for (final (status, absent) in [(404, true), (403, false)]) {
+      test('a $status is ${absent ? 'absence' : 'a failure'} to getOptional '
+          'and deleteIfPresent', () async {
+        final requests = <String>[];
+        final client = AscApiClient(
+          key: const ResolvedAscApiKey(
+            keyId: 'KEY123',
+            issuerId: 'issuer-1',
+            privateKeyPem:
+                '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+          ),
+          signer: _FakeJwtSigner(),
+          transport: (request) async {
+            requests.add('${request.method} ${request.uri.path}');
+            return ShipHttpResponse(statusCode: status);
+          },
+        );
+        final refused = throwsA(
+          isA<ShipHttpException>().having((e) => e.statusCode, 'status', 403),
+        );
+        final get = client.getOptional(makeContext(), '/builds/b1');
+        await expectLater(get, absent ? completion(isNull) : refused);
+        final delete = client.deleteIfPresent(makeContext(), '/profiles/p1');
+        await expectLater(delete, absent ? completes : refused);
+        expect(requests, ['GET /v1/builds/b1', 'DELETE /v1/profiles/p1']);
+      });
+    }
   });
 }

@@ -595,14 +595,7 @@ final class AppleProvisioningClient {
   /// Revokes and deletes the signing certificate identified by [id].
   Future<void> revokeCertificate(VerbContext context, String id) async {
     final safeId = validateResourceId(id, 'certificate id');
-    try {
-      await client.delete(context, 'certificates/$safeId');
-    } on ShipHttpException catch (error) {
-      if (error.statusCode == 404) {
-        return;
-      }
-      rethrow;
-    }
+    await client.deleteIfPresent(context, 'certificates/$safeId');
   }
 
   /// Lists registered Bundle IDs, optionally filtered by [identifier].
@@ -791,14 +784,7 @@ final class AppleProvisioningClient {
   /// Deletes the provisioning profile identified by [id].
   Future<void> deleteProfile(VerbContext context, String id) async {
     final safeId = validateResourceId(id, 'profile id');
-    try {
-      await client.delete(context, 'profiles/$safeId');
-    } on ShipHttpException catch (error) {
-      if (error.statusCode == 404) {
-        return;
-      }
-      rethrow;
-    }
+    await client.deleteIfPresent(context, 'profiles/$safeId');
   }
 
   Future<List<T>> _listResources<T>(

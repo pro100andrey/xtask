@@ -6,7 +6,6 @@ import 'package:xtask/xtask.dart';
 import '../_internal.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
-import '../http_transport.dart';
 import '../release_notes.dart';
 import '../secret.dart';
 import 'json.dart';
@@ -81,19 +80,11 @@ mixin AscTestFlight {
     }
 
     if (options.distributeExternal) {
-      var hasBetaSubmission = false;
-      try {
-        final existing = await api.getJson(
-          context,
-          '/builds/$safeBuildId/betaAppReviewSubmission',
-        );
-        hasBetaSubmission = optionalMap(existing['data']) != null;
-      } on ShipHttpException catch (error) {
-        if (error.statusCode != 404) {
-          rethrow;
-        }
-      }
-      if (!hasBetaSubmission) {
+      final existing = await api.getOptional(
+        context,
+        '/builds/$safeBuildId/betaAppReviewSubmission',
+      );
+      if (optionalMap(existing?['data']) == null) {
         await api.postJson(context, '/betaAppReviewSubmissions', {
           'data': {
             'type': 'betaAppReviewSubmissions',

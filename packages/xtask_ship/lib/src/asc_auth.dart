@@ -276,6 +276,22 @@ final class AscApiClient {
     Map<String, String>? query,
   }) => _sendJson(context, method: 'GET', path: path, query: query);
 
+  /// [getJson] for a resource that may not be there: `null` on a 404. Any other
+  /// failure throws.
+  Future<Map<String, Object?>?> getOptional(
+    VerbContext context,
+    String path,
+  ) async {
+    try {
+      return await getJson(context, path);
+    } on ShipHttpException catch (error) {
+      if (error.statusCode == 404) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
   /// Performs an authenticated paginated `GET` request following `links.next`
   /// up to [maxPages] pages with same-origin enforcement and cycle detection,
   /// returning the concatenated `data` resource objects.
@@ -370,6 +386,17 @@ final class AscApiClient {
   /// Performs an authenticated `DELETE` request.
   Future<void> delete(VerbContext context, String path) async {
     await _send(context, method: 'DELETE', path: path);
+  }
+
+  /// [delete] for a resource that may be gone already: a 404 is a success.
+  Future<void> deleteIfPresent(VerbContext context, String path) async {
+    try {
+      await delete(context, path);
+    } on ShipHttpException catch (error) {
+      if (error.statusCode != 404) {
+        rethrow;
+      }
+    }
   }
 
   Future<Map<String, Object?>> _sendJson(

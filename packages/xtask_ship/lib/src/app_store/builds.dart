@@ -6,7 +6,6 @@ import 'package:xtask/xtask.dart';
 import '../_internal.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
-import '../http_transport.dart';
 import '../polling.dart';
 import '../secret.dart';
 import 'json.dart';
@@ -281,17 +280,12 @@ mixin AscBuilds {
       sleep: sleep,
       label: 'build $safeBuildId export compliance',
       check: (_) async {
-        final Map<String, Object?> detail;
-        try {
-          detail = await api.getJson(
-            context,
-            '/builds/$safeBuildId/buildBetaDetail',
-          );
-        } on ShipHttpException catch (error) {
-          if (error.statusCode == 404) {
-            return const PollResult<bool>.succeeded(true);
-          }
-          rethrow;
+        final detail = await api.getOptional(
+          context,
+          '/builds/$safeBuildId/buildBetaDetail',
+        );
+        if (detail == null) {
+          return const PollResult<bool>.succeeded(true);
         }
         final attrs = optionalMap(optionalMap(detail['data'])?['attributes']);
         final missing = [

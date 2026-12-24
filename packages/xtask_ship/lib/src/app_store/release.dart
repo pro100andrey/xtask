@@ -233,19 +233,11 @@ mixin AscVersions {
     );
 
     if (options.phasedRelease) {
-      var hasPhasedRelease = false;
-      try {
-        final existingPhased = await api.getJson(
-          context,
-          '/appStoreVersions/$versionId/appStoreVersionPhasedRelease',
-        );
-        hasPhasedRelease = optionalMap(existingPhased['data']) != null;
-      } on ShipHttpException catch (error) {
-        if (error.statusCode != 404) {
-          rethrow;
-        }
-      }
-      if (!hasPhasedRelease) {
+      final existingPhased = await api.getOptional(
+        context,
+        '/appStoreVersions/$versionId/appStoreVersionPhasedRelease',
+      );
+      if (optionalMap(existingPhased?['data']) == null) {
         await api.postJson(context, '/appStoreVersionPhasedReleases', {
           'data': {
             'type': 'appStoreVersionPhasedReleases',
