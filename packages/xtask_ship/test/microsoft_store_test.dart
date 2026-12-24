@@ -1844,6 +1844,31 @@ void main() {
       expect((result! as ShipException).message, contains('raise the'));
     });
 
+    // Every extension the Store takes, bare and inside an `.msixupload`.
+    for (final ext in const ['.msix', '.msixbundle', '.appx', '.appxbundle']) {
+      for (final wrapped in const [false, true]) {
+        final what = wrapped ? '`$ext` in an `.msixupload`' : 'a bare `$ext`';
+        test('takes $what and reads its version', () async {
+          var file = File(p.join(root.path, 'app$ext'));
+          final bytes = writeVersionedMsix('1.2.3.0').readAsBytesSync();
+          file.writeAsBytesSync(bytes);
+          if (wrapped) {
+            file = File(p.join(root.path, 'app.msixupload'));
+            ZipWriter.writeFile(file, [
+              ZipEntry(name: 'app$ext', bytes: bytes),
+            ]);
+          }
+          final store = fakeStore(
+            packages: [_storePackage(fileName: 'a.msix', version: '1.2.3.0')],
+          );
+
+          final result = await upload(file, store.transport);
+
+          expect((result! as ShipException).message, contains('raise the'));
+        });
+      }
+    }
+
     test('accepts a version below the cloned package: the Store takes '
         'packages in any order (package-version-numbering)', () async {
       final store = fakeStore(

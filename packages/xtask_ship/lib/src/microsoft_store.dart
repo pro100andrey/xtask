@@ -26,13 +26,21 @@ final _controlOrWhitespace = RegExp(r'[\s\x00-\x1F\x7F]');
 
 const _maxAzureBlockCount = 50000;
 
-const _supportedPackageExtensions = <String>{
+/// What an `.msixupload` holds; the Store also takes any of these bare.
+const _packageExtensions = <String>{
   '.msix',
   '.msixbundle',
   '.appx',
   '.appxbundle',
+};
+
+const _supportedPackageExtensions = <String>{
+  ..._packageExtensions,
   '.msixupload',
 };
+
+bool _isPackageName(String name) =>
+    _packageExtensions.any(name.toLowerCase().endsWith);
 
 /// Parsed certification/publishing status returned by Partner Center
 /// `GET /v1.0/my/applications/{appId}/submissions/{submissionId}/status`.
@@ -1474,11 +1482,7 @@ String _extractPrimaryPackageNameFromUploadZip(
     if (header.isDirectory) {
       continue;
     }
-    final lower = header.name.toLowerCase();
-    if (lower.endsWith('.msix') ||
-        lower.endsWith('.msixbundle') ||
-        lower.endsWith('.appx') ||
-        lower.endsWith('.appxbundle')) {
+    if (_isPackageName(header.name)) {
       return header.name;
     }
   }
@@ -1707,14 +1711,9 @@ final _packageVersionPattern = RegExp(r'^\d+(?:\.\d+){1,3}$');
   try {
     var reader = ZipReader.fromFile(packageFile);
     if (ext == '.msixupload') {
-      final inner = reader.listEntries().where((header) {
-        final lower = header.name.toLowerCase();
-        return !header.isDirectory &&
-            (lower.endsWith('.msix') ||
-                lower.endsWith('.msixbundle') ||
-                lower.endsWith('.appx') ||
-                lower.endsWith('.appxbundle'));
-      });
+      final inner = reader.listEntries().where(
+        (header) => !header.isDirectory && _isPackageName(header.name),
+      );
       if (inner.isEmpty) {
         return null;
       }
