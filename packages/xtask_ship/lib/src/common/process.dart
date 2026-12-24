@@ -49,13 +49,11 @@ String ensureToolAvailable(
   VerbContext context,
   String executable, {
   String? workingDirectory,
-  Map<String, String>? env,
   String? installHint,
 }) {
   final resolved = context.which(
     executable,
     workingDirectory: workingDirectory,
-    env: env,
   );
   if (resolved == null || resolved.isEmpty) {
     final hint = installHint == null || installHint.trim().isEmpty

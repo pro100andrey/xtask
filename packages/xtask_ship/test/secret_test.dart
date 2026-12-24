@@ -791,9 +791,9 @@ void main() {
       );
     });
 
-    test('ensureToolAvailable looks the program up with the directory and '
-        'environment of the call', () {
-      final lookups = <(String, String?, Map<String, String>?)>[];
+    test('ensureToolAvailable looks the program up in the directory of the '
+        'call', () {
+      final lookups = <(String, String?)>[];
       final context = VerbContext(
         args: const [],
         env: const {},
@@ -809,7 +809,7 @@ void main() {
               unsetEnv,
               includeParentEnvironment = true,
             }) {
-              lookups.add((name, workingDirectory, env));
+              lookups.add((name, workingDirectory));
               return '/sdk/bin/$name';
             },
       );
@@ -818,13 +818,10 @@ void main() {
         context,
         'keytool',
         workingDirectory: 'android',
-        env: const {'PATH': '/sdk/bin'},
       );
 
       expect(found, '/sdk/bin/keytool');
-      expect(lookups.single.$1, 'keytool');
-      expect(lookups.single.$2, 'android');
-      expect(lookups.single.$3, {'PATH': '/sdk/bin'});
+      expect(lookups.single, ('keytool', 'android'));
     });
   });
 
