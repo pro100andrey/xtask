@@ -474,6 +474,19 @@ void main() {
     });
   });
 
+  // The repository's own two pages, resolved from its root: they are no part
+  // of a package, so nothing above reads them.
+  test("and so does every link of the repository's own pages", () {
+    expect(
+      _linkProblems(root, {
+        for (final name in ['README.md', 'CONTRIBUTING.md'])
+          name: _read(root, name),
+      }),
+      isEmpty,
+      reason: 'a link in the root pages leads nowhere',
+    );
+  });
+
   group('and nothing they mark as shell is unbalanced', () {
     // The command listing was fenced as ```shell and contained one apostrophe,
     // in "that gate set's task names". A shell highlighter reads that as the

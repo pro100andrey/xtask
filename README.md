@@ -17,6 +17,9 @@ This repository is a Dart workspace. Its own tasks are in
 dart run :xtask check
 ```
 
+To change something, read [`CONTRIBUTING.md`](CONTRIBUTING.md): where the code
+is, what must hold, how to check it and how a release is made.
+
 To put this checkout's engine on the PATH instead of the published one:
 
 ```shell
