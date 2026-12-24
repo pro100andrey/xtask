@@ -2308,16 +2308,16 @@ Directory _resolveSafeExportDir(
     if (inTemp) tempNorm,
     if (runnerTempNorm != null && inRunnerTemp) runnerTempNorm,
   ].first;
+  // The walk ends at the first ancestor that is the base on disk, however it is
+  // spelled: links that lead to the base are the machine's, not the export's.
+  final realBase = resolveRealWithAncestors(matchingBase);
   var cursor = resolved;
-  while (true) {
+  while (!p.equals(resolveRealWithAncestors(cursor), realBase)) {
     if (FileSystemEntity.isLinkSync(cursor)) {
       throw ShipException(
         'refusing exportDirectory `$rawPath` pointing to a symbolic link',
         exitCode: ExitCode.invalidFile,
       );
-    }
-    if (p.equals(cursor, matchingBase)) {
-      break;
     }
     final parent = p.dirname(cursor);
     if (parent == cursor) {

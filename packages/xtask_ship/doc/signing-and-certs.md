@@ -16,6 +16,10 @@ says where the secret is read from when the verb runs:
 | `FileSecret('path')` | A file. Refused with `2` when git tracks it, so a keystore committed by accident is caught before it is used rather than after it is leaked; `refuseGitTracked: false` turns the check off. |
 | `InlineSecret('value')` | The value itself, for tests and for values a project derives in code. Its `toString()` never shows the value. |
 
+With `encoding: SecretEncoding.rawFilePath` the value of an `EnvSecret` or an
+`InlineSecret` is the path of the file to read. It is checked against git as a
+`FileSecret` is, and takes the same `refuseGitTracked: false`.
+
 A secret that is missing or malformed refuses the verb with `2`, naming the
 variable or file and never the value.
 

@@ -1838,5 +1838,33 @@ void main() {
       );
       expect(allowProtocol, 'https:http:ssh:git:file');
     });
+
+    test('takes an IPv6 host literal for an address, not for helper transport '
+        'syntax', () async {
+      for (final url in [
+        'ssh://git@[fd00::1]/repo.git',
+        'https://[2001:db8::1]/v.git',
+      ]) {
+        var bodyRan = false;
+        await withGitVault(
+          makeContext(
+            collectWith:
+                (
+                  argv, {
+                  workingDirectory,
+                  env,
+                  unsetEnv,
+                  includeParentEnvironment = true,
+                  timeout,
+                  stdin,
+                }) async => (exitCode: 0, stdout: '', stderr: ''),
+          ),
+          GitVaultConfig(repositoryUrl: url),
+          (_) async => bodyRan = true,
+          host: ShipHost.fake(isLinux: true),
+        );
+        expect(bodyRan, isTrue, reason: url);
+      }
+    });
   });
 }

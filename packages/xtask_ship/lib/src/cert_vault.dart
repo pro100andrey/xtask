@@ -1717,7 +1717,9 @@ void _validateGitVaultConfig(GitVaultConfig config) {
     );
   }
   final lowerUrl = url.toLowerCase();
-  if (lowerUrl.contains('::')) {
+  // git reads `<name>::<address>` as a helper transport. A `::` further on is
+  // part of the address, as in an IPv6 host literal.
+  if (RegExp('^[a-z0-9+.-]+::').hasMatch(lowerUrl)) {
     throw const ShipException(
       'refusing git vault repositoryUrl with helper transport syntax (`::`)',
       exitCode: ExitCode.invalidFile,

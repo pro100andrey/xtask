@@ -3229,26 +3229,71 @@ udid,name,platform
   });
 
   group('audit regressions', () {
-    test(
-      'refuses exportDirectory traversing through symlink into .git',
-      () async {
-        Directory(p.join(root.path, '.git')).createSync();
-        Link(
-          p.join(root.path, 'link_to_dot_git'),
-        ).createSync(p.join(root.path, '.git'));
-        final backend = MemoryVaultBackend();
-        final code = await syncCertificates(
-          makeContext(),
-          CertSyncConfig.backend(
-            backend: backend,
-            passphrase: const InlineSecret('pw'),
-            exportDirectory: 'link_to_dot_git/sub',
-            cipher: fastCipher,
+    // An empty readonly vault: a directory that passes the checks ends in
+    // taskFailed, one that is refused in invalidFile.
+    Future<int> syncExportingTo(String exportDirectory) => syncCertificates(
+      makeContext(),
+      CertSyncConfig.backend(
+        backend: MemoryVaultBackend(readonly: true),
+        passphrase: const InlineSecret('pw'),
+        appleTargets: const [
+          AppleCertSyncTarget(
+            bundleId: 'com.example.app',
+            certificateType: AppleCertificateType.distribution,
+            profileType: AppleProfileType.iosAppStore,
+            profileName: 'AppStore com.example.app',
           ),
-          host: ShipHost.fake(isLinux: true),
-        );
-        expect(code, ExitCode.invalidFile);
+        ],
+        exportDirectory: exportDirectory,
+        cipher: fastCipher,
+      ),
+      host: ShipHost.fake(isLinux: true),
+    );
+
+    test('refuses an exportDirectory inside `.git`', () async {
+      Directory(p.join(root.path, '.git')).createSync();
+
+      expect(await syncExportingTo('.git/sub'), ExitCode.invalidFile);
+      expect(logs.join('\n'), contains('inside `.git`'));
+    });
+
+    test(
+      'refuses an exportDirectory through a symlink inside the root',
+      () async {
+        Directory(p.join(root.path, 'real')).createSync();
+        Link(p.join(root.path, 'link')).createSync(p.join(root.path, 'real'));
+
+        expect(await syncExportingTo('link/sub'), ExitCode.invalidFile);
+        expect(logs.join('\n'), contains('symbolic link'));
       },
+      testOn: '!windows',
+    );
+
+    // As `/tmp/proj` names a root that is really under `/private/tmp`.
+    test('accepts an exportDirectory that reaches the root through a symlinked '
+        'ancestor', () async {
+      final aliases = Directory.systemTemp.createTempSync('xtask_alias_');
+      addTearDown(() => aliases.deleteSync(recursive: true));
+      final alias = Link(p.join(aliases.path, 'parent'))
+        ..createSync(root.parent.path);
+
+      final code = await syncExportingTo(
+        p.join(alias.path, p.basename(root.path), 'out'),
+      );
+      expect(code, ExitCode.taskFailed, reason: logs.join('\n'));
+    }, testOn: '!windows');
+
+    test(
+      'accepts an exportDirectory that names the root by a symlink',
+      () async {
+        final aliases = Directory.systemTemp.createTempSync('xtask_alias_');
+        addTearDown(() => aliases.deleteSync(recursive: true));
+        final alias = Link(p.join(aliases.path, 'root'))..createSync(root.path);
+
+        final code = await syncExportingTo(p.join(alias.path, 'out'));
+        expect(code, ExitCode.taskFailed, reason: logs.join('\n'));
+      },
+      testOn: '!windows',
     );
 
     test('resolves p12ExportPassword before createCertificate and rolls back '

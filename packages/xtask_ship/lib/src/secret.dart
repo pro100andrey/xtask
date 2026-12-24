@@ -86,13 +86,23 @@ sealed class SecretSource {
 /// A secret read from an environment variable in [VerbContext.env].
 final class EnvSecret extends SecretSource {
   /// Reads [envVar] from [VerbContext.env] using [encoding].
-  const EnvSecret(this.envVar, {this.encoding = SecretEncoding.utf8});
+  ///
+  /// [refuseGitTracked] applies to [SecretEncoding.rawFilePath], as it does to
+  /// a [FileSecret].
+  const EnvSecret(
+    this.envVar, {
+    this.encoding = SecretEncoding.utf8,
+    this.refuseGitTracked = true,
+  });
 
   /// Name of the environment variable holding the secret.
   final String envVar;
 
   /// How the environment variable's value is decoded.
   final SecretEncoding encoding;
+
+  /// Whether to refuse a file tracked in git when the value is its path.
+  final bool refuseGitTracked;
 
   @override
   String toString() => 'EnvSecret($envVar, encoding: ${encoding.name})';
@@ -103,9 +113,9 @@ final class EnvSecret extends SecretSource {
 final class FileSecret extends SecretSource {
   /// Reads raw bytes from [path].
   ///
-  /// When [refuseGitTracked] is `true` (the default), files located inside
-  /// [VerbContext.root] are checked with `git ls-files --error-unmatch` and
-  /// refused if tracked by git.
+  /// When [refuseGitTracked] is `true` (the default), the file is checked with
+  /// `git ls-files --error-unmatch` and refused if tracked by git, whether it
+  /// is inside [VerbContext.root] or in another repository.
   const FileSecret(this.path, {this.refuseGitTracked = true});
 
   /// File path, relative to [VerbContext.root] or absolute.
@@ -122,13 +132,23 @@ final class FileSecret extends SecretSource {
 /// credentials.
 final class InlineSecret extends SecretSource {
   /// Wraps [value] using [encoding].
-  const InlineSecret(this.value, {this.encoding = SecretEncoding.utf8});
+  ///
+  /// [refuseGitTracked] applies to [SecretEncoding.rawFilePath], as it does to
+  /// a [FileSecret].
+  const InlineSecret(
+    this.value, {
+    this.encoding = SecretEncoding.utf8,
+    this.refuseGitTracked = true,
+  });
 
   /// The secret payload.
   final String value;
 
   /// How [value] is decoded into bytes.
   final SecretEncoding encoding;
+
+  /// Whether to refuse a file tracked in git when [value] is its path.
+  final bool refuseGitTracked;
 
   /// Never exposes [value].
   @override
@@ -144,25 +164,29 @@ Future<Uint8List> resolveSecretBytes(
 }) => Future.sync(() {
   final effectiveHost = host ?? ShipHost.current();
   return switch (source) {
-    EnvSecret(:final envVar, :final encoding) => _resolveEnvSecret(
-      context,
-      effectiveHost,
-      envVar,
-      encoding,
-    ),
+    EnvSecret(:final envVar, :final encoding, :final refuseGitTracked) =>
+      _resolveEnvSecret(
+        context,
+        effectiveHost,
+        envVar,
+        encoding,
+        refuseGitTracked: refuseGitTracked,
+      ),
     FileSecret(:final path, :final refuseGitTracked) => _resolveFileSecret(
       context,
       effectiveHost,
       path,
       refuseGitTracked: refuseGitTracked,
     ),
-    InlineSecret(:final value, :final encoding) => _decodeSecretValue(
-      context,
-      effectiveHost,
-      value,
-      encoding,
-      label: 'inline secret',
-    ),
+    InlineSecret(:final value, :final encoding, :final refuseGitTracked) =>
+      _decodeSecretValue(
+        context,
+        effectiveHost,
+        value,
+        encoding,
+        label: 'inline secret',
+        refuseGitTracked: refuseGitTracked,
+      ),
   };
 });
 
@@ -320,8 +344,9 @@ Future<Uint8List> _resolveEnvSecret(
   VerbContext context,
   ShipHost host,
   String envVar,
-  SecretEncoding encoding,
-) {
+  SecretEncoding encoding, {
+  required bool refuseGitTracked,
+}) {
   if (envVar.trim().isEmpty) {
     throw const SecretException(
       'secret environment variable name must not be empty',
@@ -339,6 +364,7 @@ Future<Uint8List> _resolveEnvSecret(
     value,
     encoding,
     label: 'environment variable `$envVar`',
+    refuseGitTracked: refuseGitTracked,
   );
 }
 
@@ -348,6 +374,7 @@ Future<Uint8List> _decodeSecretValue(
   String value,
   SecretEncoding encoding, {
   required String label,
+  required bool refuseGitTracked,
 }) async {
   if (value.isEmpty) {
     throw SecretException('$label is empty');
@@ -360,6 +387,7 @@ Future<Uint8List> _decodeSecretValue(
       host,
       value,
       label,
+      refuseGitTracked: refuseGitTracked,
     ),
   };
 }
@@ -382,8 +410,9 @@ Future<Uint8List> _readRawFilePath(
   VerbContext context,
   ShipHost host,
   String rawPath,
-  String label,
-) async {
+  String label, {
+  required bool refuseGitTracked,
+}) async {
   final trimmed = rawPath.trim();
   if (trimmed.isEmpty) {
     throw SecretException('$label does not contain a file path');
@@ -393,7 +422,8 @@ Future<Uint8List> _readRawFilePath(
   if (!file.existsSync()) {
     throw SecretException('secret file referenced by $label does not exist');
   }
-  if (context.collect != null || context.collectWith != null) {
+  if (refuseGitTracked &&
+      (context.collect != null || context.collectWith != null)) {
     await _refuseIfGitTracked(context, host, rawPath, resolvedPath);
   }
   try {

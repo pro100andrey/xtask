@@ -861,6 +861,24 @@ void main() {
       );
       expect(calls.single, contains(':(icase,literal)tracked.key'));
 
+      // The same tracked file is read once its source turns the check off.
+      calls.clear();
+      for (final source in <SecretSource>[
+        const EnvSecret(
+          'KEY_FILE',
+          encoding: SecretEncoding.rawFilePath,
+          refuseGitTracked: false,
+        ),
+        InlineSecret(
+          tracked.path,
+          encoding: SecretEncoding.rawFilePath,
+          refuseGitTracked: false,
+        ),
+      ]) {
+        expect(await resolveSecretString(ctx, source), 'secret-value');
+      }
+      expect(calls, isEmpty);
+
       // Parent git repo outside context.root.
       final repoDir = Directory(p.join(outside.path, 'repo'))..createSync();
       Directory(p.join(repoDir.path, '.git')).createSync();
