@@ -824,11 +824,10 @@ void main() {
         expect(
           runCalls.any(
             (a) =>
-                a.length == 4 &&
+                a.length == 3 &&
                 a[0] == 'chmod' &&
                 a[1] == '0600' &&
-                a[2] == '--' &&
-                a[3] == keyFilePath,
+                a[2] == keyFilePath,
           ),
           isTrue,
         );
@@ -1027,11 +1026,7 @@ void main() {
         // Both private key and p12 output must be chmod 0600 on POSIX.
         expect(
           runCalls.where(
-            (a) =>
-                a.length >= 3 &&
-                a[0] == 'chmod' &&
-                a[1] == '0600' &&
-                (a.length == 3 || (a.length == 4 && a[2] == '--')),
+            (a) => a.length == 3 && a[0] == 'chmod' && a[1] == '0600',
           ),
           hasLength(2),
         );

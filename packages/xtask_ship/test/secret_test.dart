@@ -433,7 +433,7 @@ void main() {
 
   group('materializeSecretFile', () {
     test(
-      'stages inside private 0700 dir, applies chmod 0600 --, renames into '
+      'stages inside private 0700 dir, applies chmod 0600, renames into '
       'place, and cleans up staging dir on POSIX',
       () async {
         final ran = <List<String>>[];
@@ -462,7 +462,6 @@ void main() {
           expect(ran.single, [
             'chmod',
             '0600',
-            '--',
             allOf(contains('.xtask_secret_'), endsWith('upload.jks')),
           ]);
           // Staging directory must have been cleaned up.
@@ -475,7 +474,7 @@ void main() {
             expect(mode, 0x180, reason: 'expected POSIX mode 0600');
           }
 
-          // Dash-prefixed file name is safely handled by `--`.
+          // A dash-prefixed name stays a path: chmod is given the absolute one.
           final dashFile = await materializeSecretFile(
             ctx,
             const InlineSecret('dash-secret'),
@@ -486,6 +485,39 @@ void main() {
           expect(dashFile.readAsStringSync(), 'dash-secret');
         });
       },
+    );
+
+    // POSIXLY_CORRECT makes GNU chmod stop reading options at the mode, as the
+    // BSD chmod of macOS always does.
+    test(
+      'the chmod argv is accepted by a chmod that stops options at the mode',
+      () async {
+        final stderr = StringBuffer();
+        final ctx = makeContext(
+          start: (argv, {workingDirectory}) async {
+            final result = await Process.run(
+              argv.first,
+              argv.sublist(1),
+              environment: const {'POSIXLY_CORRECT': '1'},
+            );
+            stderr.write(result.stderr);
+            return result.exitCode;
+          },
+        );
+
+        await ctx.withScratchDir((scratch) async {
+          final file = await materializeSecretFile(
+            ctx,
+            const InlineSecret('secret-bytes'),
+            scratch,
+            'upload.jks',
+            host: ShipHost.fake(isLinux: true),
+          );
+          expect(file.statSync().mode & 0x1FF, 0x180);
+        });
+        expect('$stderr', isEmpty);
+      },
+      testOn: '!windows',
     );
 
     test('skips chmod on Windows host', () async {

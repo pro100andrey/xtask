@@ -188,7 +188,7 @@ Future<String> resolveSecretString(
 /// Validates that [fileName] is a flat file name without path separators (`/`,
 /// `\`), `..`, line breaks, or NUL bytes. On POSIX hosts (all non-Windows
 /// hosts), stages the file inside a private `0700` temporary directory created
-/// under [scratchDir], applies `chmod 0600 --` through [VerbContext.run],
+/// under [scratchDir], applies `chmod 0600` through [VerbContext.run],
 /// writes the secret bytes with `flush: true`, and atomically renames the
 /// locked file into place so the secret is never exposed with broader
 /// permissions.
@@ -228,7 +228,7 @@ Future<File> materializeSecretFile(
       stagingDir = scratchDir.createTempSync('.xtask_secret_');
       final stagedFile = File(p.join(stagingDir.path, fileName))
         ..createSync(exclusive: true);
-      final code = await context.run(['chmod', '0600', '--', stagedFile.path]);
+      final code = await setFileMode(context, '0600', stagedFile);
       if (context.isInterrupted) {
         throw SecretException(
           'interrupted while securing secret file `$fileName`',

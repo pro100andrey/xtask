@@ -199,7 +199,6 @@ void main() {
         expect(ran.single, [
           'chmod',
           '0600',
-          '--',
           allOf(contains('.xtask_secret_'), endsWith('AuthKey_AB12CD34EF.p8')),
         ]);
         if (!Platform.isWindows) {

@@ -1840,7 +1840,7 @@ Future<File> _createAskpassHelper(
   }
   file.createSync(exclusive: true);
   if (host.isPosix) {
-    final code = await context.run(['chmod', '0700', '--', file.path]);
+    final code = await setFileMode(context, '0700', file);
     if (context.isInterrupted) {
       throw const ShipException(
         'interrupted while preparing git askpass helper',

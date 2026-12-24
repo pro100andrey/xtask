@@ -1137,7 +1137,7 @@ Future<void> _prepareSecretOutputFile(
   }
   file.createSync(exclusive: true);
   if (host.isPosix) {
-    final code = await context.run(['chmod', '0600', '--', file.path]);
+    final code = await setFileMode(context, '0600', file);
     if (context.isInterrupted) {
       _deleteBestEffort(file);
       throw const ShipException('interrupted while securing temporary file');

@@ -415,22 +415,20 @@ void main() {
       expect(
         chmodCalls.any(
           (a) =>
-              a.length == 4 &&
+              a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2] == '--' &&
-              a[3].endsWith('CERT1.p12'),
+              a[2].endsWith('CERT1.p12'),
         ),
         isTrue,
       );
       expect(
         chmodCalls.any(
           (a) =>
-              a.length == 4 &&
+              a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2] == '--' &&
-              a[3].endsWith('CERT1.p12.pass'),
+              a[2].endsWith('CERT1.p12.pass'),
         ),
         isTrue,
       );
@@ -2255,11 +2253,10 @@ void main() {
       expect(
         chmodCalls.any(
           (a) =>
-              a.length == 4 &&
+              a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2] == '--' &&
-              a[3].endsWith('REBUILT_CERT.p12.pass'),
+              a[2].endsWith('REBUILT_CERT.p12.pass'),
         ),
         isTrue,
       );

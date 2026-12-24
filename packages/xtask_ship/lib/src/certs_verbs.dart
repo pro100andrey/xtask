@@ -2474,7 +2474,7 @@ Future<void> _writeExportFile(
   }
   target.createSync(exclusive: true);
   if (secret && host.isPosix) {
-    final code = await context.run(['chmod', '0600', '--', target.path]);
+    final code = await setFileMode(context, '0600', target);
     if (code != ExitCode.success) {
       try {
         target.deleteSync();

@@ -273,6 +273,14 @@ String resolveAgainstRoot(
   }
 }
 
+/// Runs `chmod <mode>` on [file] and returns its exit code.
+///
+/// No `--` follows the mode: the BSD `chmod` of macOS stops reading options at
+/// its first operand, so it would take `--` for a file and exit non-zero. The
+/// path is made absolute instead, which cannot be read as an option.
+Future<int> setFileMode(VerbContext context, String mode, File file) =>
+    context.run(['chmod', mode, file.absolute.path]);
+
 /// Formats a concise single-line diagnostic summary from [result]'s `stderr`
 /// (falling back to `stdout` when `stderr` is empty).
 String summarizeProcessOutput(Captured result, {int maxLength = 400}) {

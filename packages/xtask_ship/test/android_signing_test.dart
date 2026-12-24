@@ -406,12 +406,11 @@ void main() {
       // Repo working tree untouched.
       expect(root.listSync(), isEmpty);
 
-      // chmod 0600 -- called on staged keystore inside private staging dir.
+      // chmod 0600 called on staged keystore inside private staging dir.
       expect(ran, hasLength(1));
       expect(ran.single.argv, [
         'chmod',
         '0600',
-        '--',
         endsWith(p.basename(keystorePathDuringBody)),
       ]);
 
