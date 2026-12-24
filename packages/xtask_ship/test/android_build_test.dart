@@ -14,6 +14,7 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 typedef _RunCall = ({
@@ -69,25 +70,16 @@ void main() {
     StartProcess? startWith,
     CaptureProcess? collectWith,
     LocateExecutable? locateWith,
-  }) => VerbContext(
+  }) => testContext(
+    root: root.path,
     args: args,
     env: env,
-    root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        startWith ??
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    collectWith: collectWith,
-    locateWith: locateWith,
+    logs: logs,
+    which: locateWith == null ? null : (name) => locateWith(name),
+    script: answerWith(
+      startWith: startWith,
+      collectWith: collectWith,
+    ),
   );
 
   group('buildAndroidBundle & androidBuildBundle', () {
@@ -1195,89 +1187,83 @@ void main() {
       int buildExit = 0,
       Set<String> missing = const {},
       bool Function()? isInterrupted,
-    }) => VerbContext(
-      args: args,
-      env: const {},
+    }) => testContext(
       root: root.path,
-      workingDirectory: root.path,
-      log: logs.add,
+      args: args,
+      logs: logs,
       isInterrupted: isInterrupted,
-      locateWith:
-          (
-            name, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-          }) {
-            events.add('locate $name');
-            return missing.contains(name) ? null : name;
-          },
-      startWith:
-          (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) async {
-            if (argv.first == 'chmod') {
-              locked++;
-              return ExitCode.success;
-            }
-            events.add('run ${argv.first}');
-            builds.add((
-              argv: argv,
-              workingDirectory: workingDirectory,
-              env: env,
-            ));
-            final keystore = env?['ANDROID_KEYSTORE_PATH'];
-            if (keystore != null) {
-              final props = env?[androidKeyPropertiesPathEnvVar];
-              scratchFiles.addAll([keystore, ?props]);
-              expect(scratchFiles.every((f) => File(f).existsSync()), isTrue);
-            }
-            if (buildExit == 0) {
-              leaveArtifacts(argv);
-            }
-            return buildExit;
-          },
-      collectWith:
-          (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) async {
-            final step = switch (argv.first) {
-              'git' when argv.contains('ls-files') => 'read secret file',
-              'git' => 'version',
-              'keytool' => 'keytool',
-              _ => '${argv.first} ${p.basename(argv.last)}',
-            };
-            if (events.lastOrNull != step) {
-              events.add(step);
-            }
-            return (
-              exitCode: switch (argv.first) {
-                'git' when argv.contains('ls-files') => 1,
-                'git' => gitExit,
-                _ => 0,
-              },
-              stdout: switch (argv.first) {
-                'jarsigner' => 'jar verified.\n',
-                'git' when argv.contains('--is-shallow-repository') => 'false',
-                'git' => '42',
-                _ => '',
-              },
-              stderr: '',
-            );
-          },
+      which: (name) {
+        events.add('locate $name');
+        return missing.contains(name) ? null : name;
+      },
+      script: answerWith(
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              if (argv.first == 'chmod') {
+                locked++;
+                return ExitCode.success;
+              }
+              events.add('run ${argv.first}');
+              builds.add((
+                argv: argv,
+                workingDirectory: workingDirectory,
+                env: env,
+              ));
+              final keystore = env?['ANDROID_KEYSTORE_PATH'];
+              if (keystore != null) {
+                final props = env?[androidKeyPropertiesPathEnvVar];
+                scratchFiles.addAll([keystore, ?props]);
+                expect(scratchFiles.every((f) => File(f).existsSync()), isTrue);
+              }
+              if (buildExit == 0) {
+                leaveArtifacts(argv);
+              }
+              return buildExit;
+            },
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              final step = switch (argv.first) {
+                'git' when argv.contains('ls-files') => 'read secret file',
+                'git' => 'version',
+                'keytool' => 'keytool',
+                _ => '${argv.first} ${p.basename(argv.last)}',
+              };
+              if (events.lastOrNull != step) {
+                events.add(step);
+              }
+              return (
+                exitCode: switch (argv.first) {
+                  'git' when argv.contains('ls-files') => 1,
+                  'git' => gitExit,
+                  _ => 0,
+                },
+                stdout: switch (argv.first) {
+                  'jarsigner' => 'jar verified.\n',
+                  'git' when argv.contains('--is-shallow-repository') =>
+                    'false',
+                  'git' => '42',
+                  _ => '',
+                },
+                stderr: '',
+              );
+            },
+      ),
     );
 
     AndroidKeystoreConfig signing({

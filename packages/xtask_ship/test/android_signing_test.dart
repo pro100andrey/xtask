@@ -10,6 +10,8 @@ import 'package:xtask_ship/src/android_signing.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'support/verb_context.dart';
+
 typedef _Invocation = ({
   List<String> argv,
   String? workingDirectory,
@@ -37,26 +39,16 @@ void main() {
     CaptureProcess? collectWith,
     LocateExecutable? locateWith,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        startWith ??
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    collectWith: collectWith,
-    locateWith: locateWith,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
+    which: locateWith == null ? null : (name) => locateWith(name),
+    script: answerWith(
+      startWith: startWith,
+      collectWith: collectWith,
+    ),
   );
 
   group('AndroidConfig & GooglePlayTarget validation', () {
