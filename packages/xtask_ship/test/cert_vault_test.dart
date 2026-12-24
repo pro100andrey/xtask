@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -24,6 +25,13 @@ typedef _RecordedCmd = ({
   String? workingDirectory,
   Map<String, String>? env,
 });
+
+/// The fake of the machine the test runs on, for what touches its disk: paths
+/// there are its own.
+ShipHost thisHost() => ShipHost.fake(
+  isWindows: Platform.isWindows,
+  isLinux: !Platform.isWindows,
+);
 
 void main() {
   late Directory root;
@@ -1224,12 +1232,299 @@ void main() {
             gitToken: InlineSecret('vault-token-value'),
           ),
           (_) async {},
-          host: ShipHost.fake(isLinux: true),
+          host: thisHost(),
         ),
         throwsA(isA<ShipException>()),
       );
       expect(received, isEmpty);
-    }, testOn: '!windows');
+    });
+  });
+
+  group('the askpass helper', () {
+    const token = 'vault-token-value';
+
+    /// Opens the vault at [url] on this platform and hands [ask] the
+    /// environment git is given, while the helper is there.
+    Future<void> withHelper(
+      String url,
+      Future<void> Function(Map<String, String> env) ask,
+    ) => withGitVault(
+      makeContext(
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async =>
+                (await Process.run(argv.first, argv.sublist(1))).exitCode,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              await ask(env!);
+              return (exitCode: 0, stdout: '', stderr: '');
+            },
+      ),
+      GitVaultConfig(repositoryUrl: url, gitToken: const InlineSecret(token)),
+      (_) async {},
+      host: thisHost(),
+    );
+
+    const github = 'https://github.com/org/cert-vault.git';
+    const ipv6 = 'https://[2001:db8::1]:8443/v.git';
+    const user = 'x-access-token';
+
+    // The vault, what git asks, and the answer; `null` is a refusal.
+    const prompts = <(String, String, String?)>[
+      (github, "Username for 'https://github.com': ", user),
+      (github, "Password for 'https://x-access-token@github.com': ", token),
+      (github, "Username for 'https://github.com/org/cert-vault.git': ", user),
+      (
+        github,
+        "Password for 'https://x-access-token@github.com/org/v.git': ",
+        token,
+      ),
+      (github, "Password for 'https://x-access-token@github.com:443': ", token),
+      (
+        'https://github.com:443/org/v.git',
+        "Password for 'https://x-access-token@github.com': ",
+        token,
+      ),
+      (ipv6, "Password for 'https://u%40v@[2001:db8::1]:8443': ", token),
+      (ipv6, "Password for 'https://x-access-token@[2001:db8::1]': ", null),
+      (github, "Password for 'http://someone@proxy.example:8080': ", null),
+      (github, "Password for 'https://someone@proxy.example:8080': ", null),
+      (github, "Password for 'http://x-access-token@github.com': ", null),
+      (github, "Username for 'http://github.com': ", null),
+      (github, "Password for 'https://x@github.com.example': ", null),
+      (github, "Password for 'https://x@github.co': ", null),
+      (github, "Password for 'https://x@github.com:8443': ", null),
+      (github, "Password for 'https://x@evil.example/github.com': ", null),
+      (github, "Password for 'https://github.com@evil.example': ", null),
+      (github, "Password for 'cert:///home/ci/client.pem': ", null),
+      (github, "Enter passphrase for key '/home/ci/id_ed25519': ", null),
+      (github, 'Password: ', null),
+      (
+        'git@github.com:org/v.git',
+        "Password for 'https://x@github.com': ",
+        null,
+      ),
+    ];
+
+    Future<void> answersTheTable() async {
+      for (final (url, prompt, answer) in prompts) {
+        await withHelper(url, (env) async {
+          final helper = env['GIT_ASKPASS']!;
+          // Through `sh`: to execute a file just written can fail with "text
+          // file busy" while another suite forks. `git` executes it below.
+          final result = await Process.run(
+            Platform.isWindows ? helper.replaceAll('/', r'\') : '/bin/sh',
+            [if (!Platform.isWindows) helper, prompt],
+            environment: env,
+          );
+          final out = (result.stdout as String).trim();
+          if (answer == null) {
+            expect(result.exitCode, isNot(0), reason: '$url: $prompt');
+            expect(out, isEmpty, reason: '$url: $prompt');
+            expect(
+              result.stderr,
+              contains('not giving the vault token'),
+              reason: '$url: $prompt',
+            );
+          } else {
+            expect(result.exitCode, 0, reason: '$url: $prompt');
+            expect(out, answer, reason: '$url: $prompt');
+          }
+        });
+      }
+    }
+
+    test(
+      'the shell script answers only for the server of the vault',
+      answersTheTable,
+      testOn: '!windows',
+    );
+
+    test(
+      'the batch file answers only for the server of the vault',
+      answersTheTable,
+      testOn: 'windows',
+    );
+
+    // The prompts above are git's as written down; this is git itself asking.
+    test('git gets the token for the vault and for no other server', () async {
+      final gitConfig = File(p.join(root.path, 'gitconfig'))
+        ..writeAsStringSync(
+          '[credential]\n\tuseHttpPath = true\n\tsanitizePrompt = false\n',
+        );
+      await withHelper(github, (env) async {
+        Future<(int, String)> fill(String host) async {
+          final git = await Process.start(
+            'git',
+            ['credential', 'fill'],
+            workingDirectory: root.path,
+            environment: {
+              ...env,
+              'GIT_CONFIG_GLOBAL': gitConfig.path,
+              'GIT_CONFIG_NOSYSTEM': '1',
+            },
+          );
+          git.stdin.write('protocol=https\nhost=$host\npath=org/v.git\n\n');
+          await git.stdin.close();
+          final out = git.stdout.transform(utf8.decoder).join();
+          unawaited(git.stderr.drain<void>());
+          return (await git.exitCode, await out);
+        }
+
+        final (code, out) = await fill('github.com');
+        expect(code, 0);
+        expect(out, contains('password=$token'));
+
+        final (otherCode, otherOut) = await fill('github.com.example');
+        expect(otherCode, isNot(0));
+        expect(otherOut, isNot(contains(token)));
+      });
+    });
+
+    test('a proxy that asks for a password does not get the token', () async {
+      final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(proxy.close);
+      final received = <String>[];
+      proxy.listen((client) {
+        client.listen((data) {
+          received.add(latin1.decode(data));
+          client.write(
+            'HTTP/1.1 407 Proxy Authentication Required\r\n'
+            'Proxy-Authenticate: Basic realm="p"\r\n'
+            'Content-Length: 0\r\n\r\n',
+          );
+        }, onError: (Object _) {});
+      });
+      final gitConfig = File(p.join(root.path, 'gitconfig'))
+        ..writeAsStringSync('');
+
+      final ctx = makeContext(
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async =>
+                (await Process.run(argv.first, argv.sublist(1))).exitCode,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              final result = await Process.run(
+                argv.first,
+                argv.sublist(1),
+                workingDirectory: workingDirectory,
+                environment: {
+                  ...?env,
+                  'GIT_CONFIG_GLOBAL': gitConfig.path,
+                  'GIT_CONFIG_NOSYSTEM': '1',
+                  'https_proxy': 'http://someone@127.0.0.1:${proxy.port}',
+                  'no_proxy': '',
+                  'NO_PROXY': '',
+                },
+              );
+              return (
+                exitCode: result.exitCode,
+                stdout: result.stdout as String,
+                stderr: result.stderr as String,
+              );
+            },
+      );
+
+      var failure = '';
+      try {
+        await withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://vault.invalid/vault.git',
+            gitToken: InlineSecret(token),
+          ),
+          (_) async {},
+          host: thisHost(),
+        );
+      } on ShipException catch (error) {
+        failure = error.message;
+      }
+      final sent = base64.encode(utf8.encode('someone:$token'));
+      expect(received.join(), isNot(contains(sent)));
+      expect(failure, contains('not giving the vault token'));
+    });
+  });
+
+  group('the address git is given', () {
+    Future<String> cloned(String url) async {
+      late String address;
+      await withGitVault(
+        makeContext(
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                address = argv[argv.indexOf('--') + 1];
+                return (exitCode: 0, stdout: '', stderr: '');
+              },
+        ),
+        GitVaultConfig(repositoryUrl: url),
+        (_) async {},
+        host: thisHost(),
+      );
+      return address;
+    }
+
+    test('a relative path is read from the repository root', () async {
+      for (final (written, path) in [
+        ('vaults/bare.git', p.join(root.path, 'vaults', 'bare.git')),
+        ('../vault.git', p.join(p.dirname(root.path), 'vault.git')),
+        // A name Windows cannot have.
+        if (!Platform.isWindows) ('./a:b', p.join(root.path, 'a:b')),
+      ]) {
+        expect(await cloned(written), path, reason: written);
+      }
+    });
+
+    test('any other address is the one that was checked', () async {
+      for (final address in [
+        'https://github.com/org/v.git',
+        'ssh://git@github.com/org/v.git',
+        'git@github.com:org/v.git',
+        'host:v.git',
+        Uri.directory(root.path).toString(),
+        p.join(root.path, 'bare.git'),
+      ]) {
+        expect(await cloned('  $address '), address, reason: address);
+      }
+    });
   });
 
   group('sshKnownHostsPath', () {
@@ -1261,7 +1556,7 @@ void main() {
           sshKnownHostsPath: knownHosts,
         ),
         (_) async {},
-        host: host ?? ShipHost.fake(isLinux: true),
+        host: host ?? thisHost(),
       );
       return commands;
     }
@@ -1286,7 +1581,17 @@ void main() {
           '${slashed(p.join(root.path, 'ci', 'known_hosts'))}"',
         ),
       );
-    }, testOn: '!windows');
+    });
+
+    test('an empty value is refused, not taken for none', () async {
+      for (final empty in ['', '  ']) {
+        await expectLater(
+          sshCommands(empty),
+          refused('sshKnownHostsPath'),
+          reason: '`$empty`',
+        );
+      }
+    });
 
     test('a missing file is named before git starts', () async {
       for (final path in ['ci/known_hosts', p.join(root.path, 'absent')]) {
@@ -1599,9 +1904,12 @@ void main() {
       expect(clone.env?['GIT_TERMINAL_PROMPT'], '0');
       expect(clone.env?['XTASK_GIT_TOKEN'], 'ghp_super_secret_token_987');
       expect(clone.env?['XTASK_GIT_USERNAME'], 'x-access-token');
-      expect(clone.env?['GIT_CONFIG_COUNT'], '1');
+      expect(clone.env?['GIT_CONFIG_COUNT'], '2');
       expect(clone.env?['GIT_CONFIG_KEY_0'], 'credential.helper');
       expect(clone.env?['GIT_CONFIG_VALUE_0'], '');
+      // The helper reads the address out of the prompt, so git must encode it.
+      expect(clone.env?['GIT_CONFIG_KEY_1'], 'credential.sanitizePrompt');
+      expect(clone.env?['GIT_CONFIG_VALUE_1'], 'true');
       expect(capturedAskpass, isNotNull);
 
       // Scratch directory (both cloned repo & askpass script) must be cleaned.
@@ -1737,7 +2045,7 @@ void main() {
           sshKnownHostsPath: spaced.path,
         ),
         (_) async {},
-        host: ShipHost.fake(isLinux: true),
+        host: thisHost(),
       );
       final knownHostsOnlyCmd =
           recordedCapture.single.env?['GIT_SSH_COMMAND'] ?? '';
@@ -1889,12 +2197,10 @@ void main() {
             'if defined XTASK_PROMPT set "XTASK_PROMPT=!XTASK_PROMPT:"=!"',
           ),
         );
+        // The server of the prompt is compared before any answer.
         expect(
           askpassScript,
-          contains(
-            'if defined XTASK_PROMPT if /I not '
-            '"!XTASK_PROMPT:username=!"=="!XTASK_PROMPT!" goto :user',
-          ),
+          contains('if not "!XTASK_HOST!"=="!XTASK_GIT_HOST!" goto :refuse'),
         );
         expect(askpassScript, contains('echo(!XTASK_GIT_TOKEN!'));
         expect(askpassScript, contains('echo(!XTASK_GIT_USERNAME!'));

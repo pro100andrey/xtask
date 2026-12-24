@@ -18,6 +18,8 @@ import 'backend.dart';
 import 'paths.dart';
 
 final _safeBranchChars = RegExp(r'^[A-Za-z0-9._/@+-]+$');
+final _httpsAuthority = RegExp('^https://([^/?#]*)');
+final _windowsDrive = RegExp('^[A-Za-z]:');
 
 /// Configuration for opening a git-backed encrypted certificate vault via
 /// [withGitVault].
@@ -40,7 +42,7 @@ final class GitVaultConfig {
   });
 
   /// Remote git repository URL (HTTPS without embedded credentials, SSH, or a
-  /// local bare repository path).
+  /// local bare repository path, a relative one read from the repository root).
   final String repositoryUrl;
 
   /// Branch name to clone and push to.
@@ -50,8 +52,9 @@ final class GitVaultConfig {
   final bool readonly;
 
   /// Optional HTTPS access token supplied via `GIT_ASKPASS` and environment
-  /// variables (never embedded in the repository URL or argv). With it, an
-  /// `http://` [repositoryUrl] is refused and `git` may not use `http` at all.
+  /// variables (never embedded in the repository URL or argv). It is given only
+  /// to the `https://` server [repositoryUrl] names; with it, an `http://`
+  /// address is refused and `git` may not use `http` at all.
   final SecretSource? gitToken;
 
   /// Username returned by `GIT_ASKPASS` when [gitToken] is set.
@@ -63,7 +66,8 @@ final class GitVaultConfig {
 
   /// Optional SSH `known_hosts` file passed to `GIT_SSH_COMMAND`. A relative
   /// path is read from the repository root and `~/` from the home directory of
-  /// the task; the file must exist.
+  /// the task; the file must exist. `null` leaves the choice to the machine's
+  /// `ssh`; an empty value is refused.
   final String? sshKnownHostsPath;
 
   /// Git `user.name` used when committing vault updates.
@@ -493,6 +497,11 @@ Future<T> withGitVault<T>(
   }
   final effectiveHost = host ?? ShipHost.current();
   final knownHosts = _resolveKnownHosts(context, config, effectiveHost);
+  final url = _gitAddress(
+    context,
+    config.repositoryUrl.trim(),
+    effectiveHost,
+  );
 
   return context.withScratchDir((scratchDir) async {
     final gitEnv = <String, String>{
@@ -526,11 +535,16 @@ Future<T> withGitVault<T>(
       gitEnv['GIT_ASKPASS'] = askpassPath;
       gitEnv['XTASK_GIT_USERNAME'] = config.gitUsername.trim();
       gitEnv['XTASK_GIT_TOKEN'] = token;
+      gitEnv['XTASK_GIT_HOST'] = _tokenHost(url);
       // Disable global/system credential helpers (e.g. osxkeychain / GCM) so
       // GIT_ASKPASS is always used and ephemeral CI tokens are never persisted.
-      gitEnv['GIT_CONFIG_COUNT'] = '1';
+      gitEnv['GIT_CONFIG_COUNT'] = '2';
       gitEnv['GIT_CONFIG_KEY_0'] = 'credential.helper';
       gitEnv['GIT_CONFIG_VALUE_0'] = '';
+      // The helper reads the server out of the prompt: unencoded, a user name
+      // in an address could pass for it.
+      gitEnv['GIT_CONFIG_KEY_1'] = 'credential.sanitizePrompt';
+      gitEnv['GIT_CONFIG_VALUE_1'] = 'true';
     }
 
     if (config.sshPrivateKey != null || knownHosts != null) {
@@ -591,7 +605,7 @@ Future<T> withGitVault<T>(
         '--branch',
         config.branch,
         '--',
-        config.repositoryUrl,
+        url,
         repoDir.path,
       ],
       workingDirectory: scratchDir.path,
@@ -600,7 +614,7 @@ Future<T> withGitVault<T>(
     if (cloneResult.exitCode != ExitCode.success) {
       ShipException cloneFailure() => git.failure(
         'failed to clone certificate vault '
-        '`${_redactRepoUrl(config.repositoryUrl)}`',
+        '`${_redactRepoUrl(url)}`',
         cloneResult,
         about: 'branch `${config.branch}`, ',
       );
@@ -615,7 +629,7 @@ Future<T> withGitVault<T>(
             'ls-remote',
             '--heads',
             '--',
-            config.repositoryUrl,
+            url,
             config.branch,
           ],
           workingDirectory: scratchDir.path,
@@ -647,7 +661,7 @@ Future<T> withGitVault<T>(
           }
 
           final remoteResult = await git.capture(
-            ['remote', 'add', 'origin', '--', config.repositoryUrl],
+            ['remote', 'add', 'origin', '--', url],
             workingDirectory: repoDir.path,
             interrupted:
                 'interrupted while configuring certificate vault remote',
@@ -655,7 +669,7 @@ Future<T> withGitVault<T>(
           if (remoteResult.exitCode != ExitCode.success) {
             throw git.failure(
               'failed to configure certificate vault remote '
-              '`${_redactRepoUrl(config.repositoryUrl)}`',
+              '`${_redactRepoUrl(url)}`',
               remoteResult,
             );
           }
@@ -686,8 +700,16 @@ String? _resolveKnownHosts(
   ShipHost host,
 ) {
   final written = config.sshKnownHostsPath?.trim();
-  if (written == null || written.isEmpty) {
+  if (written == null) {
     return null;
+  }
+  // A variable set to nothing must not turn the checking of the server off.
+  if (written.isEmpty) {
+    throw const ShipException(
+      'sshKnownHostsPath is empty: name the known_hosts file, or leave the '
+      "setting out to use the machine's",
+      exitCode: ExitCode.invalidFile,
+    );
   }
   var path = written;
   // `ssh` would expand `~` itself, from the user database, which may name
@@ -723,6 +745,31 @@ String? _resolveKnownHosts(
       exitCode: ExitCode.invalidFile,
     );
   }
+}
+
+/// [url] as `git` is given it: a relative local path is made absolute, since
+/// `git` runs outside the repository.
+String _gitAddress(VerbContext context, String url, ShipHost host) {
+  // As git tells them apart: a `:` before the first `/` is ssh's `host:path`.
+  final colon = url.indexOf(':');
+  final slash = url.indexOf('/');
+  final remote =
+      url.contains('://') ||
+      colon >= 0 &&
+          (slash < 0 || colon < slash) &&
+          !(host.isWindows && _windowsDrive.hasMatch(url));
+  return remote || p.isAbsolute(url)
+      ? url
+      : p.normalize(p.join(p.absolute(context.root), url));
+}
+
+/// The server the token is for, as a prompt of `git` names it; empty, which
+/// matches none, when [url] is not an `https://` address.
+String _tokenHost(String url) {
+  final authority = _httpsAuthority.firstMatch(url)?.group(1) ?? '';
+  return authority.endsWith(':443')
+      ? authority.substring(0, authority.length - ':443'.length)
+      : authority;
 }
 
 void _validateGitVaultConfig(GitVaultConfig config) {
@@ -845,31 +892,77 @@ void _validateGitVaultConfig(GitVaultConfig config) {
   }
 }
 
+// The helper answers `Username for 'https://[user@]host[:port][/path]': ` and
+// the `Password` one for the server of the vault only. `git` asks it for
+// whatever else wants a secret too, a proxy or a client certificate, and takes
+// these prompts from no translation (git `credential.c`, `credential_ask_one`).
+// It fails rather than answer nothing: an empty answer would be sent.
+const _askpassRefusal =
+    'xtask: not giving the vault token: it goes only to the https server of '
+    'repositoryUrl. A proxy needs its password in its own address; a git '
+    'insteadOf or a redirect to another server needs that server in '
+    'repositoryUrl. git asked';
+
+const _askpassShell =
+    '#!/bin/sh\n'
+    "address=\${1#*\\'}\n"
+    "address=\${address%\\'*}\n"
+    'host=\n'
+    'case "\$address" in\n'
+    '  https://*)\n'
+    '    host=\${address#https://}\n'
+    '    host=\${host%%/*}\n'
+    '    host=\${host##*@}\n'
+    '    host=\${host%:443} ;;\n'
+    'esac\n'
+    'if [ -n "\$host" ] && [ "\$host" = "\$XTASK_GIT_HOST" ]; then\n'
+    '  case "\$1" in\n'
+    '    "Username for \'"*) printf "%s\\n" "\$XTASK_GIT_USERNAME"; exit 0 ;;\n'
+    '    "Password for \'"*) printf "%s\\n" "\$XTASK_GIT_TOKEN"; exit 0 ;;\n'
+    '  esac\n'
+    'fi\n'
+    'printf "%s: %s\\n" "$_askpassRefusal" "\$1" >&2\n'
+    'exit 1\n';
+
+const _askpassBatch =
+    '@echo off\r\n'
+    'setlocal DisableDelayedExpansion\r\n'
+    'set "XTASK_PROMPT="\r\n'
+    'set "XTASK_PROMPT=%~1"\r\n'
+    'setlocal EnableDelayedExpansion\r\n'
+    'set "XTASK_ADDRESS="\r\n'
+    'set "XTASK_HOST="\r\n'
+    'if defined XTASK_PROMPT set "XTASK_PROMPT=!XTASK_PROMPT:"=!"\r\n'
+    'if defined XTASK_PROMPT for /f "tokens=2 delims=\'" %%a in '
+    '("!XTASK_PROMPT!") do set "XTASK_ADDRESS=%%a"\r\n'
+    'if not defined XTASK_ADDRESS goto :refuse\r\n'
+    'if not "!XTASK_ADDRESS:~0,8!"=="https://" goto :refuse\r\n'
+    'for /f "tokens=1 delims=/" %%a in ("!XTASK_ADDRESS:~8!") '
+    'do set "XTASK_HOST=%%a"\r\n'
+    'if not defined XTASK_HOST goto :refuse\r\n'
+    'for /f "tokens=1,2 delims=@" %%a in ("!XTASK_HOST!") '
+    'do if not "%%b"=="" set "XTASK_HOST=%%b"\r\n'
+    'if "!XTASK_HOST:~-4!"==":443" set "XTASK_HOST=!XTASK_HOST:~0,-4!"\r\n'
+    'if not "!XTASK_HOST!"=="!XTASK_GIT_HOST!" goto :refuse\r\n'
+    'if "!XTASK_PROMPT:~0,14!"=="Username for \'" goto :user\r\n'
+    'if "!XTASK_PROMPT:~0,14!"=="Password for \'" goto :token\r\n'
+    ':refuse\r\n'
+    'echo $_askpassRefusal: !XTASK_PROMPT! 1>&2\r\n'
+    'exit 1\r\n'
+    ':user\r\n'
+    'echo(!XTASK_GIT_USERNAME!\r\n'
+    'exit /b 0\r\n'
+    ':token\r\n'
+    'echo(!XTASK_GIT_TOKEN!\r\n'
+    'exit /b 0\r\n';
+
 Future<File> _createAskpassHelper(
   VerbContext context,
   Directory scratchDir, {
   required ShipHost host,
 }) async {
   final fileName = host.isWindows ? 'git_askpass.cmd' : 'git_askpass.sh';
-  final script = host.isWindows
-      ? '@echo off\r\n'
-            'setlocal DisableDelayedExpansion\r\n'
-            'set "XTASK_PROMPT="\r\n'
-            'set "XTASK_PROMPT=%~1"\r\n'
-            'setlocal EnableDelayedExpansion\r\n'
-            'if defined XTASK_PROMPT set "XTASK_PROMPT=!XTASK_PROMPT:"=!"\r\n'
-            'if defined XTASK_PROMPT if /I not '
-            '"!XTASK_PROMPT:username=!"=="!XTASK_PROMPT!" goto :user\r\n'
-            'echo(!XTASK_GIT_TOKEN!\r\n'
-            'exit /b 0\r\n'
-            ':user\r\n'
-            'echo(!XTASK_GIT_USERNAME!\r\n'
-            'exit /b 0\r\n'
-      : '#!/bin/sh\n'
-            'case "\$1" in\n'
-            '  *Username*|*username*) printf "%s\\n" "\$XTASK_GIT_USERNAME" ;;\n'
-            '  *) printf "%s\\n" "\$XTASK_GIT_TOKEN" ;;\n'
-            'esac\n';
+  final script = host.isWindows ? _askpassBatch : _askpassShell;
   final file = File(p.join(scratchDir.path, fileName));
   if (file.existsSync()) {
     file.deleteSync();

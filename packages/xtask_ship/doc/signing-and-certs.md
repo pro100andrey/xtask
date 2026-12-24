@@ -29,8 +29,6 @@ A `GitVaultConfig` reaches a private repository with a token over HTTPS, or
 with a key over SSH:
 
 ```dart
-import 'dart:io';
-
 import 'package:xtask_ship/xtask_ship.dart';
 
 /// Over HTTPS, with an access token.
@@ -40,14 +38,14 @@ const httpsVault = GitVaultConfig(
 );
 
 /// Over SSH, with a private key and the host keys of the server.
-final sshVault = GitVaultConfig(
+const sshVault = GitVaultConfig(
   repositoryUrl: 'git@github.com:example/signing-vault.git',
-  sshPrivateKey: const EnvSecret(
+  sshPrivateKey: EnvSecret(
     'VAULT_SSH_KEY_BASE64',
     encoding: SecretEncoding.base64,
   ),
-  // Set by the CI before the task.
-  sshKnownHostsPath: Platform.environment['VAULT_KNOWN_HOSTS'],
+  // A file of the repository: the server's host keys are no secret.
+  sshKnownHostsPath: 'ci/known_hosts',
 );
 ```
 
@@ -61,11 +59,11 @@ for the job that fills the vault, and store it as `VAULT_GIT_TOKEN`. The
 address or on a command line, and the machine's credential helpers are turned
 off for the run. With a token an `http://` address is refused with `2`, and
 `git` may not use `http` at all, so neither a redirect of the server nor a
-`url.<base>.insteadOf` of the machine sends the token unencrypted. A proxy is
-the machine's own: one given over `http://` with a user name and no password
-makes `git` ask for the proxy's password, and the helper answers with the
-token. A server that wants a user name other than `x-access-token` gets it
-from `gitUsername`.
+`url.<base>.insteadOf` of the machine sends the token unencrypted. The token
+is given to the server `repositoryUrl` names and to no other: a proxy that asks
+for a password, or an `insteadOf` or redirect to another server, fails the run
+with a message. A server that wants a user name other than `x-access-token`
+gets it from `gitUsername`.
 
 **SSH.** Make a key without a passphrase (`ssh-keygen -t ed25519 -N '' -f
 vault_key`), add the public half to the vault repository as a
@@ -76,18 +74,18 @@ directory for the run.
 
 `sshKnownHostsPath` names a `known_hosts` file with the server's host keys;
 with it `ssh` connects only to a server whose key is known. A relative path is
-read from the repository root, `~/` from the home directory the task has, and a
-file that is not there is refused with `2`. Without it `ssh` uses the
-`known_hosts` files and settings of the machine: it cannot ask, so a server
-they do not list fails the clone, and a machine set to accept any key accepts
-an impostor's. For GitHub, write the line from
+read from the repository root, `~/` from the home directory the task has, and an
+empty value or a file that is not there is refused with `2`. Without the setting
+`ssh` uses the `known_hosts` files and settings of the machine: it cannot ask,
+so a server they do not list fails the clone, and a machine set to accept any
+key accepts an impostor's. For GitHub, put the line from
 [its published host keys](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
-into the file before the task, and put the file's path in `VAULT_KNOWN_HOSTS`:
+into `ci/known_hosts` and commit it:
 
 ```shell
+mkdir -p ci
 echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
-  > "$RUNNER_TEMP/known_hosts"
-export VAULT_KNOWN_HOSTS="$RUNNER_TEMP/known_hosts"
+  > ci/known_hosts
 ```
 
 A deploy key opens one repository and does not expire: remove it when it is no
@@ -521,7 +519,7 @@ add `VAULT_GIT_TOKEN` or `VAULT_SSH_KEY_BASE64` to `secret-env:`.
 
 | Setting | What it does | Default |
 | --- | --- | --- |
-| `repositoryUrl` | The vault repository: HTTPS without credentials, SSH, or a local path. | required |
+| `repositoryUrl` | The vault repository: HTTPS without credentials, SSH, or a local path, a relative one read from the repository root. | required |
 | `branch` | The branch the vault is on. | `main` |
 | `gitToken` | The HTTPS access token. | none |
 | `gitUsername` | The user name sent with the token. | `x-access-token` |
