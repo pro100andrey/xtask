@@ -4,6 +4,7 @@ library;
 
 import 'package:xtask/xtask.dart';
 
+import 'platform.dart';
 import 'release_notes.dart';
 import 'secret.dart';
 
@@ -14,6 +15,14 @@ final _playTrackNamePattern = RegExp(
   r'^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$',
 );
 final _envVarNamePattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
+/// Environment variable set alongside `ORG_GRADLE_PROJECT_keyPropertiesPath`
+/// when a scratch `key.properties` file is generated for signing/building.
+const androidKeyPropertiesPathEnvVar = 'ANDROID_KEY_PROPERTIES_PATH';
+
+/// Gradle project-property environment variable automatically read by Gradle
+/// as `-PkeyPropertiesPath=<path>`.
+const gradleKeyPropertiesProjectEnvVar = 'ORG_GRADLE_PROJECT_keyPropertiesPath';
 
 /// Validates an Android application ID / package name (for example
 /// `com.example.app`).
@@ -171,6 +180,66 @@ final class AndroidKeystoreConfig {
 
   /// Flat file name used when materializing [keystore] inside scratch.
   final String keystoreFileName;
+
+  /// Refuses variable names and a [keystoreFileName] no signing session can
+  /// use, before any secret is read. [host] decides whether the names are
+  /// compared without regard to case, and defaults to the current one.
+  ///
+  /// Throws a [SecretException].
+  void validate({ShipHost? host}) {
+    final isWindows = (host ?? ShipHost.current()).isWindows;
+    validateAndroidEnvVarName(
+      storePathEnv,
+      field: 'storePathEnv',
+    );
+    validateAndroidEnvVarName(
+      storePasswordEnv,
+      field: 'storePasswordEnv',
+    );
+    validateAndroidEnvVarName(
+      keyAliasEnv,
+      field: 'keyAliasEnv',
+    );
+    validateAndroidEnvVarName(
+      keyPasswordEnv,
+      field: 'keyPasswordEnv',
+    );
+
+    String normalizeEnvKey(String name) =>
+        isWindows ? name.toLowerCase() : name;
+
+    final envNames = <String>{
+      normalizeEnvKey(storePathEnv),
+      normalizeEnvKey(storePasswordEnv),
+      normalizeEnvKey(keyAliasEnv),
+      normalizeEnvKey(keyPasswordEnv),
+    };
+    if (envNames.length != 4) {
+      throw const SecretException(
+        'Android signing environment variable names (`storePathEnv`, '
+        '`storePasswordEnv`, `keyAliasEnv`, `keyPasswordEnv`) must be distinct',
+      );
+    }
+    if (writeScratchKeyProperties) {
+      if (keystoreFileName.trim().toLowerCase() == 'key.properties') {
+        throw const SecretException(
+          'Android `keystoreFileName` must not be `key.properties` when '
+          '`writeScratchKeyProperties` is `true`',
+        );
+      }
+      for (final reserved in const [
+        androidKeyPropertiesPathEnvVar,
+        gradleKeyPropertiesProjectEnvVar,
+      ]) {
+        if (envNames.contains(normalizeEnvKey(reserved))) {
+          throw SecretException(
+            'Android signing environment variable names must not collide with '
+            '`$reserved` when `writeScratchKeyProperties` is `true`',
+          );
+        }
+      }
+    }
+  }
 
   @override
   String toString() =>

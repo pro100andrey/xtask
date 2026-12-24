@@ -17,17 +17,12 @@ import 'android_config.dart';
 import 'platform.dart';
 import 'secret.dart';
 
+export 'android_config.dart'
+    show androidKeyPropertiesPathEnvVar, gradleKeyPropertiesProjectEnvVar;
+
 /// Environment variable name used to pass the keystore password to
 /// `keytool -storepass:env`.
 const keytoolStorePasswordEnvVar = 'XTASK_KEYTOOL_STOREPASS';
-
-/// Environment variable set alongside `ORG_GRADLE_PROJECT_keyPropertiesPath`
-/// when a scratch `key.properties` file is generated for signing/building.
-const androidKeyPropertiesPathEnvVar = 'ANDROID_KEY_PROPERTIES_PATH';
-
-/// Gradle project-property environment variable automatically read by Gradle
-/// as `-PkeyPropertiesPath=<path>`.
-const gradleKeyPropertiesProjectEnvVar = 'ORG_GRADLE_PROJECT_keyPropertiesPath';
 
 /// Active Android release signing session created by [withAndroidSigning].
 ///
@@ -157,99 +152,14 @@ Future<T> withAndroidSigning<T>(
   }
 
   final effectiveHost = host ?? ShipHost.current();
-  final storePathEnv = validateAndroidEnvVarName(
-    config.storePathEnv,
-    field: 'storePathEnv',
-  );
-  final storePasswordEnv = validateAndroidEnvVarName(
-    config.storePasswordEnv,
-    field: 'storePasswordEnv',
-  );
-  final keyAliasEnv = validateAndroidEnvVarName(
-    config.keyAliasEnv,
-    field: 'keyAliasEnv',
-  );
-  final keyPasswordEnv = validateAndroidEnvVarName(
-    config.keyPasswordEnv,
-    field: 'keyPasswordEnv',
-  );
-
-  String normalizeEnvKey(String name) =>
-      effectiveHost.isWindows ? name.toLowerCase() : name;
-
-  final envNames = <String>{
-    normalizeEnvKey(storePathEnv),
-    normalizeEnvKey(storePasswordEnv),
-    normalizeEnvKey(keyAliasEnv),
-    normalizeEnvKey(keyPasswordEnv),
-  };
-  if (envNames.length != 4) {
-    throw const SecretException(
-      'Android signing environment variable names (`storePathEnv`, '
-      '`storePasswordEnv`, `keyAliasEnv`, `keyPasswordEnv`) must be distinct',
-    );
-  }
-  if (config.writeScratchKeyProperties) {
-    if (config.keystoreFileName.trim().toLowerCase() == 'key.properties') {
-      throw const SecretException(
-        'Android `keystoreFileName` must not be `key.properties` when '
-        '`writeScratchKeyProperties` is `true`',
-      );
-    }
-    for (final reserved in const [
-      androidKeyPropertiesPathEnvVar,
-      gradleKeyPropertiesProjectEnvVar,
-    ]) {
-      if (envNames.contains(normalizeEnvKey(reserved))) {
-        throw SecretException(
-          'Android signing environment variable names must not collide with '
-          '`$reserved` when `writeScratchKeyProperties` is `true`',
-        );
-      }
-    }
-  }
+  config.validate(host: effectiveHost);
 
   return context.withScratchDir((scratchDir) async {
-    final storePassword = await resolveSecretString(
+    final (:storePassword, :keyAlias, :keyPassword) = await _resolveCredentials(
       context,
-      config.storePassword,
-      host: effectiveHost,
+      config,
+      effectiveHost,
     );
-    if (storePassword.isEmpty || storePassword.contains('\x00')) {
-      throw const SecretException(
-        'Android keystore `storePassword` must be non-empty and contain no '
-        'NUL bytes',
-      );
-    }
-
-    final rawAlias = await resolveSecretString(
-      context,
-      config.keyAlias,
-      host: effectiveHost,
-    );
-    final keyAlias = rawAlias.trim();
-    if (keyAlias.isEmpty ||
-        keyAlias.startsWith('-') ||
-        keyAlias.contains('\n') ||
-        keyAlias.contains('\r') ||
-        keyAlias.contains('\x00')) {
-      throw const SecretException(
-        'Android keystore `keyAlias` must be a non-empty single-line value '
-        'not starting with `-`',
-      );
-    }
-
-    final keyPassword = await resolveSecretString(
-      context,
-      config.keyPassword,
-      host: effectiveHost,
-    );
-    if (keyPassword.isEmpty || keyPassword.contains('\x00')) {
-      throw const SecretException(
-        'Android keystore `keyPassword` must be non-empty and contain no NUL '
-        'bytes',
-      );
-    }
 
     emitCiMask(context, storePassword, host: effectiveHost);
     emitCiMask(context, keyPassword, host: effectiveHost);
@@ -295,10 +205,10 @@ Future<T> withAndroidSigning<T>(
     }
 
     final signingEnv = <String, String>{
-      storePathEnv: keystoreFile.path,
-      storePasswordEnv: storePassword,
-      keyAliasEnv: keyAlias,
-      keyPasswordEnv: keyPassword,
+      config.storePathEnv: keystoreFile.path,
+      config.storePasswordEnv: storePassword,
+      config.keyAliasEnv: keyAlias,
+      config.keyPasswordEnv: keyPassword,
       if (keyPropertiesFile != null) ...{
         androidKeyPropertiesPathEnvVar: keyPropertiesFile.path,
         gradleKeyPropertiesProjectEnvVar: keyPropertiesFile.path,
@@ -314,6 +224,61 @@ Future<T> withAndroidSigning<T>(
     return body(session);
   }, prefix: 'xtask_android_sign_');
 });
+
+/// The passwords and the alias, each checked before the next is read.
+Future<({String storePassword, String keyAlias, String keyPassword})>
+_resolveCredentials(
+  VerbContext context,
+  AndroidKeystoreConfig config,
+  ShipHost host,
+) async {
+  final storePassword = await resolveSecretString(
+    context,
+    config.storePassword,
+    host: host,
+  );
+  if (storePassword.isEmpty || storePassword.contains('\x00')) {
+    throw const SecretException(
+      'Android keystore `storePassword` must be non-empty and contain no '
+      'NUL bytes',
+    );
+  }
+
+  final rawAlias = await resolveSecretString(
+    context,
+    config.keyAlias,
+    host: host,
+  );
+  final keyAlias = rawAlias.trim();
+  if (keyAlias.isEmpty ||
+      keyAlias.startsWith('-') ||
+      keyAlias.contains('\n') ||
+      keyAlias.contains('\r') ||
+      keyAlias.contains('\x00')) {
+    throw const SecretException(
+      'Android keystore `keyAlias` must be a non-empty single-line value '
+      'not starting with `-`',
+    );
+  }
+
+  final keyPassword = await resolveSecretString(
+    context,
+    config.keyPassword,
+    host: host,
+  );
+  if (keyPassword.isEmpty || keyPassword.contains('\x00')) {
+    throw const SecretException(
+      'Android keystore `keyPassword` must be non-empty and contain no NUL '
+      'bytes',
+    );
+  }
+
+  return (
+    storePassword: storePassword,
+    keyAlias: keyAlias,
+    keyPassword: keyPassword,
+  );
+}
 
 Future<void> _verifyKeystoreWithKeytool(
   VerbContext context, {
