@@ -728,8 +728,7 @@ void main() {
     });
 
     test('resolveAgainstRoot, resolveRealWithAncestors, '
-        'summarizeProcessOutput, ensureToolAvailable, and '
-        'runTeardownCommand', () async {
+        'summarizeProcessOutput, and ensureToolAvailable', () {
       final sub = Directory(p.join(root.path, 'sub'))..createSync();
       expect(
         resolveAgainstRoot(makeContext(), 'sub/out.bin', label: 'output'),
@@ -796,44 +795,6 @@ void main() {
               .having((e) => e.message, 'hint', contains('install via brew')),
         ),
       );
-
-      // runTeardownCommand uses context.capture when not interrupted.
-      final capturedCalls = <List<String>>[];
-      var interrupted = false;
-      final teardownCtx = makeContext(
-        isInterrupted: () => interrupted,
-        collect: (argv, {workingDirectory, timeout}) async {
-          capturedCalls.add(argv);
-          return (exitCode: 0, stdout: 'ok', stderr: '');
-        },
-      );
-      await runTeardownCommand(teardownCtx, ['cleanup', 'arg1']);
-      expect(capturedCalls, [
-        ['cleanup', 'arg1'],
-      ]);
-
-      // When interrupted, delegates to interruptTeardown hook.
-      interrupted = true;
-      final hookCalls = <List<String>>[];
-      await runTeardownCommand(
-        teardownCtx,
-        ['cleanup', 'arg2'],
-        interruptTeardown: (argv, {env, workingDirectory}) async {
-          hookCalls.add(argv);
-        },
-      );
-      expect(hookCalls, [
-        ['cleanup', 'arg2'],
-      ]);
-      expect(capturedCalls, hasLength(1));
-
-      // Interrupted without a hook, it starts the command itself; a binary
-      // that does not exist answers null rather than throwing.
-      final fallback = await runTeardownCommand(
-        teardownCtx,
-        ['nonexistent-binary-for-test'],
-      );
-      expect(fallback, isNull);
     });
   });
 

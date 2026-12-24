@@ -68,6 +68,7 @@ void main() {
     Map<String, String> env = const {},
     Map<String, String?> tools = const {},
     Future<Captured> Function(_CapturedCall call)? onCapture,
+    void Function(_CapturedCall call)? onCleanup,
     bool Function()? isInterrupted,
   }) => VerbContext(
     args: const [],
@@ -114,6 +115,25 @@ void main() {
           }
           return (exitCode: ExitCode.success, stdout: '', stderr: '');
         },
+    cleanupWith: onCleanup == null
+        ? null
+        : (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) async {
+            onCleanup((
+              argv: List<String>.from(argv),
+              workingDirectory: workingDirectory,
+              env: env == null ? null : Map<String, String>.from(env),
+              stdin: stdin,
+            ));
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
     isInterrupted: isInterrupted,
   );
 
@@ -525,18 +545,18 @@ void main() {
     );
 
     test(
-      'cleans up imported cert via interruptTeardown when interrupted right '
+      'cleans up imported cert via `cleanup` when interrupted right '
       'after PowerShell import or during body',
       () async {
         var interrupted = false;
-        final teardownCalls =
-            <({List<String> argv, Map<String, String>? env})>[];
+        final teardownCalls = <_CapturedCall>[];
         final ctx = makeContext(
           tools: {
             'signtool.exe': r'C:\Kits\signtool.exe',
             'powershell.exe': r'C:\Windows\powershell.exe',
           },
           isInterrupted: () => interrupted,
+          onCleanup: teardownCalls.add,
           onCapture: (call) async {
             if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
               // Simulate Ctrl-C arriving right after PowerShell printed
@@ -562,9 +582,6 @@ void main() {
             (_) async => fail('body must not run when interrupted'),
             host: winHost,
             kitsRoot: kitsRoot,
-            interruptTeardown: (argv, {env, workingDirectory}) async {
-              teardownCalls.add((argv: argv, env: env));
-            },
           ),
           throwsA(
             isA<ShipException>().having(
@@ -591,6 +608,7 @@ void main() {
             'powershell': r'C:\Windows\powershell.exe',
           },
           isInterrupted: () => interrupted,
+          onCleanup: teardownCalls.add,
           onCapture: (call) async {
             if (call.env?.containsKey('XTASK_WIN_PFX_PASSWORD') ?? false) {
               return (
@@ -616,9 +634,6 @@ void main() {
             },
             host: winHost,
             kitsRoot: kitsRoot,
-            interruptTeardown: (argv, {env, workingDirectory}) async {
-              teardownCalls.add((argv: argv, env: env));
-            },
           ),
           throwsA(isA<ShipException>()),
         );

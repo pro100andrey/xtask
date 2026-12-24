@@ -1,11 +1,7 @@
 /// Internal shared helpers for `xtask_ship`.
-///
-/// Most symbols here are private to `package:xtask_ship`; only
-/// [InterruptTeardownRunner] is re-exported from `lib/xtask_ship.dart`.
 library;
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -16,20 +12,6 @@ import 'secret.dart';
 final _safeResourceIdPattern = RegExp(r'^[A-Za-z0-9._-]+$');
 final _lineBreakPattern = RegExp(r'\r?\n');
 final _whitespaceRunPattern = RegExp(r'\s+');
-
-/// Runs a cleanup command after the verb was interrupted, in place of starting
-/// the real process.
-///
-/// `withAppleSigning` and `withWindowsSigning` take one so a test can record
-/// the keychain or certificate-store cleanup of an interrupted run instead of
-/// executing it on the machine running the test. Without one, the cleanup
-/// command is started for real, which is what a release needs.
-typedef InterruptTeardownRunner =
-    Future<void> Function(
-      List<String> argv, {
-      Map<String, String>? env,
-      String? workingDirectory,
-    });
 
 /// Detachable cancellation callback holder used to attach listeners to
 /// long-lived futures (such as [VerbContext.interrupted]) without retaining
@@ -336,103 +318,4 @@ String ensureToolAvailable(
     );
   }
   return resolved;
-}
-
-/// Runs a teardown command (such as deleting a temporary macOS keychain or
-/// removing an imported Windows certificate) even when [context] has already
-/// been interrupted.
-///
-/// When [VerbContext.isInterrupted] is `false`, delegates to
-/// [VerbContext.capture] (respecting `collectWith` vs `collect`). When
-/// [VerbContext.isInterrupted] is `true` — where `xtask` short-circuits
-/// `context.capture` to a no-op — invokes [interruptTeardown] if provided, and
-/// otherwise starts the command itself, bounded by [timeout] (default 5
-/// seconds), so `Ctrl-C` never leaks machine-global state such as the user's
-/// keychain search list.
-///
-/// Tests that interrupt a verb pass [interruptTeardown]; nothing else decides
-/// whether the real command runs.
-Future<Captured?> runTeardownCommand(
-  VerbContext context,
-  List<String> argv, {
-  Map<String, String>? env,
-  String? workingDirectory,
-  InterruptTeardownRunner? interruptTeardown,
-  Duration timeout = const Duration(seconds: 5),
-}) async {
-  if (argv.isEmpty) {
-    throw ArgumentError.value(argv, 'argv', 'must not be empty');
-  }
-  if (timeout <= Duration.zero) {
-    throw ArgumentError.value(timeout, 'timeout', 'must be positive');
-  }
-
-  if (!context.isInterrupted) {
-    if (context.collectWith != null) {
-      return context.capture(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        timeout: timeout,
-      );
-    }
-    if (context.collect != null) {
-      return context.capture(
-        argv,
-        workingDirectory: workingDirectory,
-        timeout: timeout,
-      );
-    }
-    final exitCode = await context.run(
-      argv,
-      workingDirectory: workingDirectory,
-    );
-    return (exitCode: exitCode, stdout: '', stderr: '');
-  }
-
-  if (interruptTeardown != null) {
-    await interruptTeardown(
-      argv,
-      env: env,
-      workingDirectory: workingDirectory,
-    );
-    return null;
-  }
-
-  final mergedEnv = <String, String>{...context.env, ...?env};
-  try {
-    final process = await Process.start(
-      argv.first,
-      argv.sublist(1),
-      workingDirectory: workingDirectory ?? context.workingDirectory,
-      environment: mergedEnv,
-    );
-    final stdoutFuture = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    final stderrFuture = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    var timedOut = false;
-    final exitCode = await process.exitCode.timeout(
-      timeout,
-      onTimeout: () {
-        timedOut = true;
-        process.kill();
-        return 124;
-      },
-    );
-    if (timedOut) {
-      unawaited(stdoutFuture.catchError((Object _) => ''));
-      unawaited(stderrFuture.catchError((Object _) => ''));
-      return (exitCode: 124, stdout: '', stderr: 'teardown command timed out');
-    }
-    return (
-      exitCode: exitCode,
-      stdout: await stdoutFuture,
-      stderr: await stderrFuture,
-    );
-  } on ProcessException {
-    return null;
-  }
 }

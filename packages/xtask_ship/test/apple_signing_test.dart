@@ -134,6 +134,7 @@ void main() {
     })?
     onCapture,
     String? Function(String name)? onLocate,
+    Future<Captured> Function(List<String> argv)? onCleanup,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
   }) => VerbContext(
@@ -142,6 +143,19 @@ void main() {
     root: tempRoot.path,
     workingDirectory: tempRoot.path,
     log: (logs ?? <String>[]).add,
+    // Without one, `cleanup` goes where `capture` goes, as on any context
+    // built by hand.
+    cleanupWith: onCleanup == null
+        ? null
+        : (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) => onCleanup(List<String>.from(argv)),
     isInterrupted: isInterrupted,
     interrupted: interrupted,
     startWith:
@@ -814,11 +828,10 @@ void main() {
     });
 
     test('always cleans up keychain, search list, and newly installed profiles '
-        'when body throws (normal capture) or on Ctrl-C interrupt '
-        '(interruptTeardown)', () async {
+        'when body throws or on Ctrl-C interrupt', () async {
       const profileUuid = '99999999-8888-7777-6666-555555555555';
 
-      // 1. Normal exception (not interrupted) -> teardown via context.capture.
+      // 1. Normal exception (not interrupted).
       final normalCmds = <_RecordedCmd>[];
       final normalCtx = makeContext(
         commands: normalCmds,
@@ -887,8 +900,8 @@ void main() {
       ]);
       expect(normalSecurity.last, ['security', 'delete-keychain', kcPath]);
 
-      // 2. Ctrl-C interrupt -> runTeardownCommand routes through
-      //    interruptTeardown instead of short-circuited context.capture.
+      // 2. Ctrl-C interrupt -> teardown goes through `cleanup`, since the
+      //    engine's `capture` starts nothing by then.
       final interruptCmds = <_RecordedCmd>[];
       final teardownArgvs = <List<String>>[];
       var interrupted = false;
@@ -898,6 +911,10 @@ void main() {
         commands: interruptCmds,
         isInterrupted: () => interrupted,
         interrupted: interruptCompleter.future,
+        onCleanup: (argv) async {
+          teardownArgvs.add(argv);
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
         onCapture: (argv, {workingDirectory, env, stdin}) async {
           if (interrupted) {
             fail('xtask short-circuits context.capture after interrupt');
@@ -936,9 +953,6 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           homeDirectory: fakeHome,
           now: () => DateTime.utc(2026, 12, 2),
-          interruptTeardown: (argv, {env, workingDirectory}) async {
-            teardownArgvs.add(List<String>.from(argv));
-          },
         ),
         throwsStateError,
       );
@@ -962,6 +976,10 @@ void main() {
       var midInterrupted = false;
       final midCtx = makeContext(
         isInterrupted: () => midInterrupted,
+        onCleanup: (argv) async {
+          midCallTeardowns.add(argv);
+          return (exitCode: 0, stdout: '', stderr: '');
+        },
         onCapture: (argv, {workingDirectory, env, stdin}) async {
           if (argv[0] == 'security' &&
               argv[1] == 'list-keychains' &&
@@ -991,9 +1009,6 @@ void main() {
           ),
           (_) async => fail('body must not run after interrupt'),
           host: ShipHost.fake(isMacOS: true),
-          interruptTeardown: (argv, {env, workingDirectory}) async {
-            midCallTeardowns.add(List<String>.from(argv));
-          },
         ),
         throwsA(isA<ShipException>()),
       );
@@ -1067,6 +1082,36 @@ void main() {
         expectCommands(warnings, keychainPath);
         expect(warnings[0], contains('denied'));
         expect(warnings.join(), isNot(contains('p12-secret-password')));
+      });
+
+      test('warns after Ctrl-C too, where the answer says so', () async {
+        final logs = <String>[];
+        var interrupted = false;
+        final ctx = makeContext(
+          logs: logs,
+          isInterrupted: () => interrupted,
+          onCleanup: (argv) async => (
+            exitCode: ExitCode.missingTool,
+            stdout: '',
+            stderr: '`security` is not on PATH',
+          ),
+          onCapture: (argv, {workingDirectory, env, stdin}) async => (
+            exitCode: 0,
+            stdout: argv[1] == 'list-keychains' && !argv.contains('-s')
+                ? '"$loginKeychain"\n'
+                : '',
+            stderr: '',
+          ),
+        );
+        late String keychainPath;
+        await withAppleSigning(ctx, config, (session) async {
+          keychainPath = session.keychainPath;
+          interrupted = true;
+        }, host: ShipHost.fake(isMacOS: true));
+
+        final warnings = logs.where((l) => l.startsWith('warning:')).toList();
+        expectCommands(warnings, keychainPath);
+        expect(warnings[0], contains('not on PATH'));
       });
 
       test('warns the same way when it throws', () async {

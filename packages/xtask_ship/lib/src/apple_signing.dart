@@ -345,7 +345,6 @@ Future<T> withAppleSigning<T>(
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
-  InterruptTeardownRunner? interruptTeardown,
 }) => Future.sync(() {
   final effectiveHost = host ?? ShipHost.current();
   if (!effectiveHost.isMacOS) {
@@ -656,19 +655,15 @@ Future<T> withAppleSigning<T>(
       return await body(session);
     } finally {
       // Unconditional teardown: every cleanup step runs independently even on
-      // exceptions or Ctrl-C / SIGTERM interruption (using runTeardownCommand
-      // so interrupted VerbContext short-circuits cannot leak the keychain).
+      // exceptions or Ctrl-C / SIGTERM interruption (through `cleanup`, which
+      // still starts a program then, so the keychain cannot be left behind).
       // A keychain left behind stays first in the developer's search list, so
       // a command that did not go through is named for them to run.
       Future<void> teardown(List<String> argv, String consequence) async {
         String failure;
         try {
-          final result = await runTeardownCommand(
-            context,
-            argv,
-            interruptTeardown: interruptTeardown,
-          );
-          if (result == null || result.exitCode == ExitCode.success) {
+          final result = await context.cleanup(argv);
+          if (result.exitCode == ExitCode.success) {
             return;
           }
           final detail = result.stderr.trim();

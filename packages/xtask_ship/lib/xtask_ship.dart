@@ -26,7 +26,6 @@
 /// ```
 library;
 
-export 'src/_internal.dart' show InterruptTeardownRunner;
 export 'src/android_artifact.dart'
     show
         androidSupportedAbis,
