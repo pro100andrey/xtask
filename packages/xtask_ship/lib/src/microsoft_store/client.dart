@@ -9,6 +9,7 @@ import 'package:xtask/xtask.dart';
 
 import '../_internal.dart';
 import '../http_transport.dart';
+import '../oauth_token.dart';
 import '../platform.dart';
 import '../secret.dart';
 import '../windows_config.dart';
@@ -180,29 +181,19 @@ final class MicrosoftStoreClient {
 
   final DateTime Function() _now;
 
-  String? _cachedToken;
-  DateTime? _cachedTokenIssuedAt;
-  DateTime? _cachedTokenExpiresAt;
+  late final _token = OAuthTokenHolder(
+    now: _now,
+    leeway: const Duration(seconds: tokenRefreshLeewaySeconds),
+  );
 
   /// Acquires an Azure AD OAuth2 access token using `client_credentials` and
   /// caches it until [tokenRefreshLeewaySeconds] before expiration.
-  Future<String> acquireAccessToken(VerbContext context) async {
-    final currentTime = _now().toUtc();
-    final cached = _cachedToken;
-    final issuedAt = _cachedTokenIssuedAt;
-    final expiresAt = _cachedTokenExpiresAt;
-    if (cached != null &&
-        issuedAt != null &&
-        expiresAt != null &&
-        !currentTime.isBefore(issuedAt) &&
-        currentTime.isBefore(
-          expiresAt.subtract(
-            const Duration(seconds: tokenRefreshLeewaySeconds),
-          ),
-        )) {
-      return cached;
-    }
+  Future<String> acquireAccessToken(VerbContext context) =>
+      _token.get((_) => _exchangeToken(context));
 
+  Future<({String token, Duration lifetime})> _exchangeToken(
+    VerbContext context,
+  ) async {
     final tenantId = validateResourceId(
       await resolveSecretString(context, auth.tenantId, host: host),
       'Microsoft Store tenant ID',
@@ -228,36 +219,17 @@ final class MicrosoftStoreClient {
     final tokenUri = tokenBaseUri.resolve(
       '${Uri.encodeComponent(tenantId)}/oauth2/token',
     );
-    final formBody = <String, String>{
-      'grant_type': 'client_credentials',
-      'client_id': clientId,
-      'client_secret': clientSecret,
-      'resource': resource,
-    };
-    final encodedForm = formBody.entries
-        .map(
-          (entry) =>
-              '${Uri.encodeQueryComponent(entry.key)}='
-              '${Uri.encodeQueryComponent(entry.value)}',
-        )
-        .join('&');
-    final bodyBytes = Uint8List.fromList(utf8.encode(encodedForm));
-
-    final response = await sendWithRetry(
+    final response = await postOAuthForm(
       context,
       transport,
-      () => ShipHttpRequest(
-        method: 'POST',
-        uri: tokenUri,
-        headers: const {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Accept': 'application/json',
-        },
-        bodyBytes: bodyBytes,
-      ),
+      tokenUri,
+      {
+        'grant_type': 'client_credentials',
+        'client_id': clientId,
+        'client_secret': clientSecret,
+        'resource': resource,
+      },
       maxAttempts: maxAttempts,
-      // Issuing a client-credentials token again has no side effect.
-      retryNonIdempotent: true,
       sleep: sleep,
       now: _now,
     );
@@ -293,12 +265,10 @@ final class MicrosoftStoreClient {
 
     emitCiMask(context, accessToken, host: host);
 
-    final expiresIn = _parsePositiveInt(payload['expires_in']) ?? 3600;
-    final nowUtc = _now().toUtc();
-    _cachedToken = accessToken;
-    _cachedTokenIssuedAt = nowUtc;
-    _cachedTokenExpiresAt = nowUtc.add(Duration(seconds: expiresIn));
-    return accessToken;
+    return (
+      token: accessToken,
+      lifetime: oauthTokenLifetime(payload['expires_in']),
+    );
   }
 
   /// Fetches application metadata from `GET applications/{applicationId}`.
@@ -408,7 +378,7 @@ final class MicrosoftStoreClient {
       maxAttempts: maxAttempts,
       sleep: sleep,
       now: _now,
-      knownSecrets: [?_cachedToken],
+      knownSecrets: [?_token.last],
     );
   }
 
@@ -573,17 +543,6 @@ Uri _normalizeBaseUri(Uri uri) {
     return uri.replace(path: '$path/');
   }
   return uri;
-}
-
-int? _parsePositiveInt(Object? raw) {
-  if (raw is int) {
-    return raw > 0 ? raw : null;
-  }
-  if (raw is String) {
-    final parsed = int.tryParse(raw.trim(), radix: 10);
-    return parsed != null && parsed > 0 ? parsed : null;
-  }
-  return null;
 }
 
 List<String> _extractDetailMessages(Object? raw) {

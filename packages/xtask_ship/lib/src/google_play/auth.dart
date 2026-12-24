@@ -2,7 +2,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
@@ -11,6 +10,7 @@ import '../_internal.dart';
 import '../android_config.dart';
 import '../crypto.dart';
 import '../http_transport.dart';
+import '../oauth_token.dart';
 import '../platform.dart';
 import '../secret.dart';
 import 'client.dart';
@@ -24,18 +24,6 @@ const googlePlayPublisherScope =
 const googleJwtBearerGrantType = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 
 final whitespacePattern = RegExp(r'\s');
-
-final class CachedAccessToken {
-  const CachedAccessToken({
-    required this.token,
-    required this.issuedAtSeconds,
-    required this.expiresAtSeconds,
-  });
-
-  final String token;
-  final int issuedAtSeconds;
-  final int expiresAtSeconds;
-}
 
 final class ParsedServiceAccount {
   const ParsedServiceAccount({
@@ -84,28 +72,18 @@ final class PlayAccess {
   /// As [GooglePlayClient.sleep].
   final Future<void> Function(Duration delay)? sleep;
 
-  final _tokenCache = <String, CachedAccessToken>{};
+  /// The token of each service account, by [ParsedServiceAccount.cacheKey].
+  final _tokens = <String, OAuthTokenHolder>{};
 
   /// The token for [auth], as [GooglePlayClient.resolveAccessToken] says.
   Future<String> resolve(
     VerbContext context,
     GooglePlayAuth auth, {
     ShipHost? host,
-  }) => Future<String>.sync(() {
-    final effectiveHost = host ?? ShipHost.current();
-    return switch (auth) {
-      OAuthTokenPlayAuth() => _resolveDirectOAuthToken(
-        context,
-        auth,
-        effectiveHost,
-      ),
-      ServiceAccountPlayAuth() => _resolveServiceAccountToken(
-        context,
-        auth,
-        effectiveHost,
-      ),
-    };
-  });
+  }) async {
+    final token = await tokenGetter(context, auth, host ?? ShipHost.current());
+    return token();
+  }
 
   /// Reads the secret of [auth] now; what answers the token of each request
   /// exchanges a service account key only when a request asks.
@@ -145,15 +123,6 @@ final class PlayAccess {
     return token;
   }
 
-  Future<String> _resolveServiceAccountToken(
-    VerbContext context,
-    ServiceAccountPlayAuth auth,
-    ShipHost host,
-  ) async {
-    final creds = await _resolveServiceAccount(context, auth, host);
-    return _exchangeOrGetCachedToken(context, creds, host);
-  }
-
   /// Reads the service account and registers its private key with the masking
   /// of the CI, which knows the secret as the JSON it is stored as and none of
   /// the lines of the key decoded from it.
@@ -179,15 +148,25 @@ final class PlayAccess {
     VerbContext context,
     ParsedServiceAccount creds,
     ShipHost host,
+  ) => _tokens
+      .putIfAbsent(
+        creds.cacheKey,
+        () => OAuthTokenHolder(
+          now: now,
+          leeway: const Duration(
+            seconds: GooglePlayClient.refreshLeewaySeconds,
+          ),
+        ),
+      )
+      .get((askedAt) => _exchange(context, creds, host, askedAt));
+
+  Future<({String token, Duration lifetime})> _exchange(
+    VerbContext context,
+    ParsedServiceAccount creds,
+    ShipHost host,
+    DateTime askedAt,
   ) async {
-    final nowSeconds = now().toUtc().millisecondsSinceEpoch ~/ 1000;
-    final cached = _tokenCache[creds.cacheKey];
-    if (cached != null &&
-        nowSeconds >= cached.issuedAtSeconds &&
-        cached.expiresAtSeconds - nowSeconds >=
-            GooglePlayClient.refreshLeewaySeconds) {
-      return cached.token;
-    }
+    final nowSeconds = askedAt.millisecondsSinceEpoch ~/ 1000;
 
     final JwtSigner signer;
     try {
@@ -222,31 +201,12 @@ final class PlayAccess {
       signer: signer,
     );
 
-    final formBody = Uint8List.fromList(
-      utf8.encode(
-        Uri(
-          queryParameters: {
-            'grant_type': googleJwtBearerGrantType,
-            'assertion': assertion,
-          },
-        ).query,
-      ),
-    );
-
-    final response = await sendWithRetry(
+    final response = await postOAuthForm(
       context,
       transport,
-      () => ShipHttpRequest(
-        method: 'POST',
-        uri: creds.tokenUri,
-        headers: const {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Accept': 'application/json',
-        },
-        bodyBytes: formBody,
-      ),
+      creds.tokenUri,
+      {'grant_type': googleJwtBearerGrantType, 'assertion': assertion},
       maxAttempts: maxAttempts,
-      retryNonIdempotent: true,
       sleep: sleep,
       now: now,
     );
@@ -273,18 +233,11 @@ final class PlayAccess {
         statusCode: response.statusCode,
       );
     }
-    final expiresInRaw = payload['expires_in'];
-    final expiresIn = expiresInRaw is int && expiresInRaw > 0
-        ? expiresInRaw
-        : GooglePlayClient.assertionLifetimeSeconds;
-
     emitCiMask(context, accessToken, host: host);
-    _tokenCache[creds.cacheKey] = CachedAccessToken(
+    return (
       token: accessToken,
-      issuedAtSeconds: nowSeconds,
-      expiresAtSeconds: nowSeconds + expiresIn,
+      lifetime: oauthTokenLifetime(payload['expires_in']),
     );
-    return accessToken;
   }
 }
 
