@@ -1,5 +1,6 @@
-// The example in `doc/signing-and-certs.md` under "Example`. `docs_test.dart` holds the page to the lines
-// below the marker.
+// The example in `doc/signing-and-certs.md` under "Example".
+// `packages/xtask/test/docs_test.dart` holds the page to the lines below the
+// marker.
 // --- example
 import 'dart:io';
 

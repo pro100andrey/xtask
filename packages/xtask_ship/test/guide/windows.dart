@@ -1,5 +1,5 @@
-// The example in `doc/windows.md`. `docs_test.dart` holds the page to the lines
-// below the marker.
+// The example in `doc/windows.md`. `packages/xtask/test/docs_test.dart` holds
+// the page to the lines below the marker.
 // --- example
 import 'dart:io';
 

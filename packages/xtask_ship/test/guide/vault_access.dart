@@ -1,4 +1,5 @@
-// The example in `doc/signing-and-certs.md` under "Access of a CI to the vault`. `docs_test.dart` holds the page to the lines
+// The example in `doc/signing-and-certs.md` under "Access of a CI to the
+// vault". `packages/xtask/test/docs_test.dart` holds the page to the lines
 // below the marker.
 // --- example
 import 'dart:io';

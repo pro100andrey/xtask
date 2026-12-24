@@ -1,6 +1,7 @@
 // The example in `doc/signing-and-certs.md` under "Sync, then build".
-// `docs_test.dart` holds the page to the lines below the markers, and runs
-// the sync against what they configure.
+// `packages/xtask/test/docs_test.dart` holds the page to the lines below the
+// marker; this package's `test/docs_test.dart` runs the sync against what they
+// configure.
 // --- example
 import 'dart:io';
 
