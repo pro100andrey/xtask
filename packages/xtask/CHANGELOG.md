@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `--check-ci` counts a step with a redirection (`xtask check >>
+  "$GITHUB_STEP_SUMMARY"`, `> log.txt`, `2>&1`, `< in.txt`) as running its gate
+  set, instead of refusing `>>` and the file name as extra task names.
+- `--check-ci` no longer reports a step as a command for `|`, `;` or `&&`
+  inside a quoted argument.
+
 ## 0.6.0
 
 ### Added

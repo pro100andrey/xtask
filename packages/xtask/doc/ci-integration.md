@@ -103,9 +103,15 @@ the step's own `run:` line, after the command.
 
 That is the one place the marker is read. A step is judged **as written**: the
 whole of its `run:` is one command line, and it either is one invocation of
-one gate set or it is not. Nothing here reads shell — no quotes, no `&&`, no
-`cd` — because every reading of shell a checker attempts is a way for a job
-that runs nothing to be counted as running something. So a `run: |` block of
+one gate set or it is not. A redirection changes neither which gate runs nor
+its exit status, so `xtask check >> "$GITHUB_STEP_SUMMARY"`, `> log.txt`,
+`2>&1` and `< input.txt` are the gate's step. `&&`, `||`, `;`, `|`, `&`, a
+command substitution, a process substitution and a heredoc make the line a
+command, unless the operator is quoted or escaped — and so does `&>`, which
+`sh` reads as `&` followed by `>`; write `> log.txt 2>&1`. Nothing else of a shell is
+read — no `cd`, no variables — because every further reading a checker
+attempts is a way for a job that runs nothing to be counted as running
+something. So a `run: |` block of
 more than one line is a script, and a script is reported rather than read; a
 step with `${{ … }}` in it is reported rather than guessed at; and a mention
 of xtask anywhere but in command position — `echo run xtask check`,
