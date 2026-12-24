@@ -255,9 +255,12 @@ final class TestFlightOptions {
   final bool distributeExternal;
 
   /// Whether to poll App Store Connect until the build reaches `VALID`.
+  ///
+  /// When `false`, the upload still waits for the build to be listed, then goes
+  /// on without waiting for Apple to process it.
   final bool waitForProcessing;
 
-  /// Bounded polling wait schedule when [waitForProcessing] is `true`.
+  /// Bounded polling wait schedule for the uploaded build.
   final List<Duration> waits;
 }
 
@@ -298,9 +301,12 @@ final class AppStoreReleaseOptions {
   final bool? usesNonExemptEncryption;
 
   /// Whether to poll App Store Connect until the build reaches `VALID`.
+  ///
+  /// When `false`, the upload still waits for the build to be listed, then goes
+  /// on without waiting for Apple to process it.
   final bool waitForProcessing;
 
-  /// Bounded polling wait schedule when [waitForProcessing] is `true`.
+  /// Bounded polling wait schedule for the uploaded build.
   final List<Duration> waits;
 
   /// Bounded wait schedule for the App Store version to reach

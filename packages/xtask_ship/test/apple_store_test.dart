@@ -1687,7 +1687,11 @@ void main() {
           if (req.method == 'GET' && req.uri.path == '/v1/apps') {
             return _jsonResponse({
               'data': [
-                {'type': 'apps', 'id': '987654321'},
+                {
+                  'type': 'apps',
+                  'id': '987654321',
+                  'attributes': {'bundleId': 'com.example.app'},
+                },
               ],
             });
           }
@@ -2282,6 +2286,202 @@ void main() {
         expect(code, ExitCode.continuationFailed);
         expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
         expect(logs.join('\n'), contains('ITSAppUsesNonExemptEncryption'));
+      });
+    });
+
+    group('the app is looked up by its exact bundle id', () {
+      const iosApp = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        ascApiKey: apiKeySpec,
+      );
+
+      Map<String, Object?> ascApp(String id, String bundleId) => {
+        'type': 'apps',
+        'id': id,
+        'attributes': {'bundleId': bundleId},
+      };
+
+      Future<int> upload(
+        ShipHttpTransport transport, {
+        required List<_RecordedCmd> commands,
+        required List<String> logs,
+      }) {
+        final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+        _writeValidIpa(ipa);
+        return uploadToAppStore(
+          makeContext(commands: commands, logs: logs),
+          iosApp,
+          artifactPath: ipa.path,
+          version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+          testFlight: const TestFlightOptions(waits: [Duration.zero]),
+          transport: checkedAsc(transport),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+      }
+
+      test(
+        'takes the exact match over a longer id, on a later page too',
+        () async {
+          final commands = <_RecordedCmd>[];
+          final code = await upload(
+            (req) async {
+              if (req.uri.path == '/v1/apps') {
+                if (req.uri.queryParameters['cursor'] == null) {
+                  return _jsonResponse({
+                    'data': [ascApp('111', 'com.example.app.dev')],
+                    'links': {
+                      'next':
+                          'https://api.appstoreconnect.apple.com/v1/apps?cursor=2',
+                    },
+                  });
+                }
+                return _jsonResponse({
+                  'data': [ascApp('222', 'com.example.app')],
+                });
+              }
+              return _jsonResponse({
+                'data': [
+                  {
+                    'type': 'builds',
+                    'id': 'build-42',
+                    'attributes': {'version': '42', 'processingState': 'VALID'},
+                  },
+                ],
+              });
+            },
+            commands: commands,
+            logs: [],
+          );
+          expect(code, ExitCode.success);
+          expect(
+            commands.singleWhere((c) => c.argv.first == 'xcrun').argv,
+            containsAllInOrder(['--apple-id', '222']),
+          );
+        },
+      );
+
+      test('refuses before the upload when no app matches exactly', () async {
+        final commands = <_RecordedCmd>[];
+        final logs = <String>[];
+        final code = await upload(
+          (req) async => _jsonResponse({
+            'data': [ascApp('111', 'com.example.app.dev')],
+          }),
+          commands: commands,
+          logs: logs,
+        );
+        expect(code, ExitCode.invalidFile);
+        expect(commands.where((c) => c.argv.first == 'xcrun'), isEmpty);
+        expect(
+          logs.join('\n'),
+          allOf(contains('`com.example.app`'), contains('AppleApp.appleId')),
+        );
+      });
+    });
+
+    group('without waiting for processing', () {
+      const iosApp = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        appleId: '123456789',
+        ascApiKey: apiKeySpec,
+      );
+
+      /// Lists the build, still processing, from the read number [visibleAt].
+      ShipHttpTransport builds(List<String> calls, {required int visibleAt}) {
+        var reads = 0;
+        return checkedAsc((req) async {
+          calls.add('${req.method} ${req.uri.path}');
+          return _jsonResponse({
+            'data': [
+              if (++reads >= visibleAt)
+                {
+                  'type': 'builds',
+                  'id': 'build-42',
+                  'attributes': {
+                    'version': '42',
+                    'processingState': 'PROCESSING',
+                  },
+                },
+            ],
+          });
+        });
+      }
+
+      Future<int> upload(
+        VerbContext context,
+        ShipHttpTransport transport, {
+        Future<void> Function(Duration)? sleep,
+      }) {
+        final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+        _writeValidIpa(ipa);
+        return uploadToAppStore(
+          context,
+          iosApp,
+          artifactPath: ipa.path,
+          version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+          testFlight: const TestFlightOptions(
+            waitForProcessing: false,
+            waits: [Duration.zero, Duration.zero, Duration.zero],
+          ),
+          transport: transport,
+          jwtSigner: _FakeJwtSigner(),
+          sleep: sleep ?? (_) async {},
+          host: ShipHost.fake(isMacOS: true),
+        );
+      }
+
+      test('waits for the build to show up, not for it to be VALID', () async {
+        final calls = <String>[];
+        final code = await upload(makeContext(), builds(calls, visibleAt: 3));
+        expect(code, ExitCode.success);
+        expect(calls.where((c) => c == 'GET /v1/builds'), hasLength(3));
+      });
+
+      test('answers 4 and says the upload happened when the build never '
+          'shows up', () async {
+        final logs = <String>[];
+        final calls = <String>[];
+        final code = await upload(
+          makeContext(logs: logs),
+          builds(calls, visibleAt: 100),
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(calls.where((c) => c == 'GET /v1/builds'), hasLength(3));
+        expect(
+          logs.join('\n'),
+          allOf(
+            contains('upload succeeded'),
+            contains('timed out waiting for build 1.2.3 (42) to appear'),
+            contains('finish'),
+          ),
+        );
+      });
+
+      test('answers 4 when interrupted while waiting', () async {
+        var interrupted = false;
+        final logs = <String>[];
+        final calls = <String>[];
+        final transport = builds(calls, visibleAt: 100);
+        final code = await upload(
+          makeContext(logs: logs, isInterrupted: () => interrupted),
+          (req) async {
+            final response = await transport(req);
+            interrupted = true;
+            return response;
+          },
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(calls, hasLength(1));
+        expect(
+          logs.join('\n'),
+          allOf(contains('upload succeeded'), contains('interrupted')),
+        );
       });
     });
 

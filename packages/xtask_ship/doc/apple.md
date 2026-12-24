@@ -119,7 +119,15 @@ before it counts as a failure.
 ## App Store Connect
 
 `appStoreUpload` uploads an `.ipa` or `.pkg` with `altool`, then waits for App
-Store Connect to finish processing the build, and does what was asked with it:
+Store Connect to finish processing the build, and does what was asked with it.
+The app it uploads to is `AppleApp.appleId`; without one, when there is
+something to do after the upload, it is the app whose bundle ID is exactly
+`bundleId`, and if there is none it refuses with `2` before uploading.
+
+With `waitForProcessing: false` in the options it still waits for the build to
+be listed, which takes a while after an upload, but not for processing to
+finish. A step Apple only allows on a processed build can then be refused,
+which answers `4`.
 
 - **`testFlight:`** sets the "What to Test" notes, adds the build to the
   `betaGroups` (by name or ID; one that does not exist refuses), and with

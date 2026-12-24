@@ -145,7 +145,7 @@ final class AppStoreConnectReleaseClient {
   final AscApiClient api;
 
   /// Looks up the numeric App Store Connect app ID for [bundleId], or returns
-  /// `null` if no matching app exists.
+  /// `null` if no app has exactly that bundle ID.
   Future<String?> findAppIdByBundleId(
     VerbContext context,
     String bundleId,
@@ -157,16 +157,20 @@ final class AppStoreConnectReleaseClient {
         exitCode: ExitCode.invalidFile,
       );
     }
-    final response = await api.getJson(
+    // The filter also lets through longer ids (`com.x.app.dev` for
+    // `com.x.app`), so only an exact match may receive the upload.
+    final items = await api.getPaginated(
       context,
       '/apps',
-      query: {'filter[bundleId]': trimmed, 'limit': '1'},
+      query: {'filter[bundleId]': trimmed, 'limit': '200'},
     );
-    final items = _dataList(response);
-    if (items.isEmpty) {
-      return null;
+    for (final item in items) {
+      final attributes = _optionalMap(item['attributes']);
+      if (_optionalString(attributes?['bundleId']) == trimmed) {
+        return _optionalString(item['id']);
+      }
     }
-    return _optionalString(items.first['id']);
+    return null;
   }
 
   /// Queries App Store Connect for a build matching [appId], marketing
@@ -213,6 +217,9 @@ final class AppStoreConnectReleaseClient {
   /// Polls App Store Connect via [pollUntil] until the uploaded build reaches
   /// `VALID`, failing immediately on `INVALID`, `FAILED`, timeout, or
   /// [VerbContext.isInterrupted].
+  ///
+  /// With [untilValid] `false`, returns as soon as the build is listed, whether
+  /// or not Apple has finished processing it.
   Future<AscBuild> waitForBuildProcessing(
     VerbContext context, {
     required String appId,
@@ -221,12 +228,14 @@ final class AppStoreConnectReleaseClient {
     ApplePlatform? platform,
     List<Duration> waits = defaultAppleBuildProcessingWaits,
     Future<void> Function(Duration delay)? sleep,
+    bool untilValid = true,
   }) async {
+    final awaited = untilValid ? 'processing' : 'to appear';
     final result = await pollUntil<AscBuild>(
       context,
       waits: waits,
       sleep: sleep,
-      label: 'App Store Connect build $version ($buildNumber) processing',
+      label: 'App Store Connect build $version ($buildNumber) $awaited',
       check: (_) async {
         final build = await findBuild(
           context,
@@ -252,6 +261,10 @@ final class AppStoreConnectReleaseClient {
                 'build ${build.id} processing ended with state '
                 '${build.processingState}',
           ),
+          _ when !untilValid => PollResult<AscBuild>.succeeded(
+            build,
+            message: 'build ${build.id} is listed',
+          ),
           _ => PollResult<AscBuild>.pending(
             message: 'build ${build.id} state: ${build.processingState}',
           ),
@@ -265,13 +278,15 @@ final class AppStoreConnectReleaseClient {
     if (result.interrupted) {
       throw ShipException(
         'interrupted while waiting for build $version ($buildNumber) '
-        'processing',
+        '$awaited',
       );
     }
     if (result.timedOut) {
       throw ShipException(
-        'timed out waiting for build $version ($buildNumber) processing'
-        '${result.message == null ? '' : ' (${result.message})'}',
+        'timed out waiting for build $version ($buildNumber) $awaited'
+        '${result.message == null ? '' : ' (${result.message})'}; the upload '
+        'is done and cannot be repeated, so finish the TestFlight or release '
+        'setup in App Store Connect once the build is there',
       );
     }
     throw ShipException(
@@ -1256,8 +1271,9 @@ Future<int> uploadToAppStore(
       );
       if (lookedUp == null) {
         throw ShipException(
-          'no App Store Connect app found for bundleId `${app.bundleId}`; '
-          'set AppleApp.appleId or register the app first',
+          'no App Store Connect app has the bundle id `${app.bundleId}`; '
+          'register the app, or set AppleApp.appleId to the Apple ID of the '
+          'one to upload to. Nothing was uploaded.',
           exitCode: ExitCode.invalidFile,
         );
       }
@@ -1339,42 +1355,28 @@ Future<int> uploadToAppStore(
       final shortVersion = effectiveVersion.iosShortVersion;
       final bundleVersion = effectiveVersion.iosBundleVersion;
 
-      final shouldWait =
+      final untilValid =
           (testFlight?.waitForProcessing ?? false) ||
           (appStoreRelease?.waitForProcessing ?? false);
+      // The schedule of whoever asked to wait; with neither, TestFlight's.
       final waits = (testFlight?.waitForProcessing ?? false)
           ? testFlight!.waits
           : (appStoreRelease?.waitForProcessing ?? false)
           ? appStoreRelease!.waits
-          : defaultAppleBuildProcessingWaits;
+          : testFlight?.waits ?? appStoreRelease!.waits;
 
-      final AscBuild build;
-      if (shouldWait) {
-        build = await client.waitForBuildProcessing(
-          context,
-          appId: appId,
-          version: shortVersion,
-          buildNumber: bundleVersion,
-          platform: app.platform,
-          waits: waits,
-          sleep: sleep,
-        );
-      } else {
-        final found = await client.findBuild(
-          context,
-          appId: appId,
-          version: shortVersion,
-          buildNumber: bundleVersion,
-          platform: app.platform,
-        );
-        if (found == null) {
-          throw ShipException(
-            'uploaded build $shortVersion ($bundleVersion) was not found in '
-            'App Store Connect',
-          );
-        }
-        build = found;
-      }
+      // A build just uploaded is not listed yet, so it is always waited for;
+      // `waitForProcessing` only says whether it also has to be `VALID`.
+      final build = await client.waitForBuildProcessing(
+        context,
+        appId: appId,
+        version: shortVersion,
+        buildNumber: bundleVersion,
+        platform: app.platform,
+        waits: waits,
+        sleep: sleep,
+        untilValid: untilValid,
+      );
 
       await client.ensureExportCompliance(
         context,
