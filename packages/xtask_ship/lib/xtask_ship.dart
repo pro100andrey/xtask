@@ -175,8 +175,8 @@ export 'src/microsoft_store.dart'
         MicrosoftStoreUploadResult,
         microsoftStoreCliUpload,
         microsoftStoreUpload,
-        msstoreCliUpload,
-        uploadToMicrosoftStore;
+        uploadToMicrosoftStore,
+        uploadWithMsstoreCli;
 export 'src/platform.dart' show ShipHost;
 export 'src/release_notes.dart'
     show

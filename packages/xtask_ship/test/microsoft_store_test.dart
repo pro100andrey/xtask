@@ -5,12 +5,14 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/microsoft_store.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
@@ -59,7 +61,89 @@ Map<String, Object?> _storePackage({
   'targetDeviceFamilies': ['Windows.Desktop min version 10.0.17763.0'],
 };
 
+/// The exit code [run] answers with as a verb, its message in the log.
+Future<int> _exitCode(
+  RecordingVerbContext verb,
+  Future<void> Function(VerbContext context) run,
+) => shipVerb('upload', run)(verb.context);
+
+void _exitCodeTests() {
+  group('what msstore publish answers', () {
+    late Directory root;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('xtask_ship_msstore_codes_');
+      File(p.join(root.path, 'setup.exe')).writeAsBytesSync([1]);
+    });
+
+    tearDown(() => root.deleteSync(recursive: true));
+
+    for (final (name, input, appId, flightId, rollout) in [
+      ('an empty input', ' ', null, null, null),
+      ('a flag for input', '--x', null, null, null),
+      ('a plain http URL', 'http://example.com/a.exe', null, null, null),
+      ('a missing input', 'none.exe', null, null, null),
+      ('an empty appId', 'setup.exe', ' ', null, null),
+      ('a flag for flightId', 'setup.exe', null, '-x', null),
+      ('a rollout of 0', 'setup.exe', null, null, 0),
+    ]) {
+      test('$name: 2, nothing started', () async {
+        final verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+        );
+        final code = await _exitCode(
+          verb,
+          (c) => uploadWithMsstoreCli(
+            c,
+            inputPath: input,
+            appId: appId,
+            flightId: flightId,
+            packageRolloutPercentage: rollout,
+          ),
+        );
+        expect(code, ExitCode.invalidFile);
+        expect(verb.calls, isEmpty);
+      });
+    }
+
+    for (final (name, child, stops, noCommit, code, says) in [
+      ('msstore fails', 70, false, false, 1, ''),
+      ('msstore cannot start', 3, false, false, 1, ''),
+      ('Ctrl-C, msstore never started', 3, true, false, 1, ''),
+      ('Ctrl-C while committing', 0, true, false, 4, 'check Partner Center'),
+      ('Ctrl-C without a commit', 0, true, true, 1, ''),
+    ]) {
+      test('$name: $code', () async {
+        late final RecordingVerbContext verb;
+        verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) {
+            if (stops) {
+              verb.interrupt();
+            }
+            return answer(exitCode: child);
+          },
+        );
+        final answered = await _exitCode(
+          verb,
+          (c) => uploadWithMsstoreCli(
+            c,
+            inputPath: 'setup.exe',
+            noCommit: noCommit,
+          ),
+        );
+        expect(answered, code);
+        expect(verb.logged.join('\n'), contains(says));
+      });
+    }
+  });
+}
+
 void main() {
+  _exitCodeTests();
+
   late Directory root;
   late List<String> logs;
 
@@ -1140,7 +1224,7 @@ void main() {
     });
   });
 
-  group('msstoreCliUpload & microsoftStoreCliUpload', () {
+  group('uploadWithMsstoreCli & microsoftStoreCliUpload', () {
     for (final (noCommit, cliExit, expected) in [
       (false, ExitCode.success, ExitCode.continuationFailed),
       (false, ExitCode.taskFailed, ExitCode.continuationFailed),
@@ -1150,18 +1234,24 @@ void main() {
           'noCommit is $noCommit', () async {
         final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
         var interrupted = false;
-        final code = await msstoreCliUpload(
-          makeContext(
-            tools: {'msstore': 'msstore'},
-            isInterrupted: () => interrupted,
-            onRun: (argv, cwd) async {
-              interrupted = true;
-              return cliExit;
-            },
-          ),
-          inputPath: exe.path,
-          noCommit: noCommit,
-        );
+        final code =
+            await shipVerb(
+              'upload',
+              (c) => uploadWithMsstoreCli(
+                c,
+                inputPath: exe.path,
+                noCommit: noCommit,
+              ),
+            )(
+              makeContext(
+                tools: {'msstore': 'msstore'},
+                isInterrupted: () => interrupted,
+                onRun: (argv, cwd) async {
+                  interrupted = true;
+                  return cliExit;
+                },
+              ),
+            );
         expect(code, expected);
         if (!noCommit) {
           expect(logs.join('\n'), contains('check Partner Center'));
@@ -1172,17 +1262,23 @@ void main() {
     test('does not start msstore when already interrupted', () async {
       final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
       var ran = false;
-      final code = await msstoreCliUpload(
-        makeContext(
-          tools: {'msstore': 'msstore'},
-          isInterrupted: () => true,
-          onRun: (argv, cwd) async {
-            ran = true;
-            return ExitCode.success;
-          },
-        ),
-        inputPath: exe.path,
-      );
+      final code =
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(
+              c,
+              inputPath: exe.path,
+            ),
+          )(
+            makeContext(
+              tools: {'msstore': 'msstore'},
+              isInterrupted: () => true,
+              onRun: (argv, cwd) async {
+                ran = true;
+                return ExitCode.success;
+              },
+            ),
+          );
       expect(code, ExitCode.taskFailed);
       expect(ran, isFalse);
     });
@@ -1205,14 +1301,17 @@ void main() {
         },
       );
 
-      final code = await msstoreCliUpload(
-        ctx,
-        inputPath: exe.path,
-        appId: '9NBLGGH4R315',
-        flightId: 'flight-beta',
-        packageRolloutPercentage: 15,
-        noCommit: true,
-      );
+      final code = await shipVerb(
+        'upload',
+        (c) => uploadWithMsstoreCli(
+          c,
+          inputPath: exe.path,
+          appId: '9NBLGGH4R315',
+          flightId: 'flight-beta',
+          packageRolloutPercentage: 15,
+          noCommit: true,
+        ),
+      )(ctx);
 
       expect(code, ExitCode.success);
       expect(ran.single, [
@@ -1247,7 +1346,10 @@ void main() {
         );
 
         expect(
-          await msstoreCliUpload(ctx, inputPath: msix.path, appId: '9APP'),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: msix.path, appId: '9APP'),
+          )(ctx),
           ExitCode.success,
         );
         expect(ran.last, [
@@ -1259,7 +1361,10 @@ void main() {
         ]);
 
         expect(
-          await msstoreCliUpload(ctx, inputPath: uploadZip.path),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: uploadZip.path),
+          )(ctx),
           ExitCode.success,
         );
         expect(ran.last, [
@@ -1271,7 +1376,11 @@ void main() {
         // Developer-hosted HTTPS URL is accepted without local file lookup.
         const httpsUrl = 'https://downloads.example.com/myapp-setup.exe';
         expect(
-          await msstoreCliUpload(ctx, inputPath: httpsUrl, appId: '9WIN32'),
+          await shipVerb(
+            'upload',
+            (c) =>
+                uploadWithMsstoreCli(c, inputPath: httpsUrl, appId: '9WIN32'),
+          )(ctx),
           ExitCode.success,
         );
         expect(ran.last, [
@@ -1286,12 +1395,18 @@ void main() {
         // normalize to ExitCode.taskFailed.
         nextExitCode = 3;
         expect(
-          await msstoreCliUpload(ctx, inputPath: msix.path),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: msix.path),
+          )(ctx),
           ExitCode.taskFailed,
         );
         nextExitCode = 42;
         expect(
-          await msstoreCliUpload(ctx, inputPath: msix.path),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: msix.path),
+          )(ctx),
           ExitCode.taskFailed,
         );
       },
@@ -1304,34 +1419,49 @@ void main() {
         final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
         final ctx = makeContext(tools: {'msstore': '/usr/bin/msstore'});
         expect(
-          await msstoreCliUpload(ctx, inputPath: 'does-not-exist.exe'),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: 'does-not-exist.exe'),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await msstoreCliUpload(ctx, inputPath: '--evil-flag'),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(c, inputPath: '--evil-flag'),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await msstoreCliUpload(
-            ctx,
-            inputPath: 'http://insecure.example.com/setup.exe',
-          ),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(
+              c,
+              inputPath: 'http://insecure.example.com/setup.exe',
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await msstoreCliUpload(
-            ctx,
-            inputPath: exe.path,
-            packageRolloutPercentage: 0,
-          ),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(
+              c,
+              inputPath: exe.path,
+              packageRolloutPercentage: 0,
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await msstoreCliUpload(
-            ctx,
-            inputPath: exe.path,
-            packageRolloutPercentage: 101,
-          ),
+          await shipVerb(
+            'upload',
+            (c) => uploadWithMsstoreCli(
+              c,
+              inputPath: exe.path,
+              packageRolloutPercentage: 101,
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
       },
@@ -1367,7 +1497,7 @@ void main() {
       final ctx = makeContext(tools: {'msstore': '/usr/bin/msstore'});
 
       await expectLater(
-        msstoreCliUpload(ctx, inputPath: outside.path),
+        uploadWithMsstoreCli(ctx, inputPath: outside.path),
         refusedAsOutside('msstore inputPath'),
       );
     });

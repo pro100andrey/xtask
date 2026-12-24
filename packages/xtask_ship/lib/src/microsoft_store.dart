@@ -1189,12 +1189,12 @@ Verb microsoftStoreUpload({
 /// positional `pathOrUrl` argument; `-i/--inputDirectory` takes a directory
 /// and is not used.
 ///
-/// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`,
-/// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath],
-/// [ExitCode.taskFailed] (`1`) on any non-zero `msstore` exit status, and
-/// [ExitCode.continuationFailed] (`4`) when a publish that commits is
-/// interrupted, since it may have committed.
-Future<int> msstoreCliUpload(
+/// Throws a [ShipException] with [ExitCode.missingTool] (`3`) if `msstore` is
+/// not on `PATH`, [ExitCode.invalidFile] (`2`) for invalid arguments or a
+/// missing [inputPath], [ExitCode.taskFailed] (`1`) on any non-zero `msstore`
+/// exit status or Ctrl-C, and [ExitCode.continuationFailed] (`4`) when a
+/// publish that commits is interrupted, since it may have committed.
+Future<void> uploadWithMsstoreCli(
   VerbContext context, {
   required String inputPath,
   String? appId,
@@ -1209,11 +1209,11 @@ Future<int> msstoreCliUpload(
       trimmedInput.contains('\x00') ||
       trimmedInput.contains('\r') ||
       trimmedInput.contains('\n')) {
-    context.log(
+    throw ShipException(
       'invalid msstore inputPath `$inputPath`: must be a non-empty path or '
       'HTTPS URL not starting with `-`',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   }
 
   final parsedUri = Uri.tryParse(trimmedInput);
@@ -1230,10 +1230,10 @@ Future<int> msstoreCliUpload(
   if (isHttpsUrl) {
     inputArgs = <String>[trimmedInput];
   } else if (hasHttpScheme) {
-    context.log(
+    throw ShipException(
       'invalid msstore inputPath `$inputPath`: remote URLs must use https://',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   } else {
     final resolvedInput = resolveAgainstRoot(
       context,
@@ -1243,8 +1243,10 @@ Future<int> msstoreCliUpload(
     final isFile = FileSystemEntity.isFileSync(resolvedInput);
     final isDir = Directory(resolvedInput).existsSync();
     if (!isFile && !isDir) {
-      context.log('msstore publish input does not exist: `$inputPath`');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'msstore publish input does not exist: `$inputPath`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     // `-i` is the directory holding the package, never the package: the
     // CLI takes the package (or project) as the positional `pathOrUrl` and
@@ -1255,39 +1257,37 @@ Future<int> msstoreCliUpload(
   if (appId != null) {
     final trimmed = appId.trim();
     if (trimmed.isEmpty || trimmed.startsWith('-')) {
-      context.log('invalid Microsoft Store appId `$appId`');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'invalid Microsoft Store appId `$appId`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
   }
   if (flightId != null) {
     final trimmed = flightId.trim();
     if (trimmed.isEmpty || trimmed.startsWith('-')) {
-      context.log('invalid Microsoft Store flightId `$flightId`');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'invalid Microsoft Store flightId `$flightId`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
   }
   if (packageRolloutPercentage != null &&
       (packageRolloutPercentage < 1 || packageRolloutPercentage > 100)) {
-    context.log(
+    throw ShipException(
       'invalid packageRolloutPercentage `$packageRolloutPercentage`: '
       'must be an integer between 1 and 100',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   }
 
-  final String msstorePath;
-  try {
-    msstorePath = ensureToolAvailable(
-      context,
-      'msstore',
-      workingDirectory: context.root,
-      installHint:
-          'install Microsoft Store Developer CLI (https://aka.ms/msstore-cli)',
-    );
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
+  final msstorePath = ensureToolAvailable(
+    context,
+    'msstore',
+    workingDirectory: context.root,
+    installHint:
+        'install Microsoft Store Developer CLI (https://aka.ms/msstore-cli)',
+  );
 
   final argv = <String>[
     msstorePath,
@@ -1301,7 +1301,7 @@ Future<int> msstoreCliUpload(
   ];
 
   if (context.isInterrupted) {
-    return ExitCode.taskFailed;
+    throw const ShipException('interrupted before `msstore publish`');
   }
   final code = await context.run(argv, workingDirectory: context.root);
   if (context.isInterrupted) {
@@ -1310,18 +1310,20 @@ Future<int> msstoreCliUpload(
     if (code == ExitCode.missingTool ||
         argv.contains('--noCommit') ||
         argv.contains('-nc')) {
-      return ExitCode.taskFailed;
+      throw const ShipException('interrupted during `msstore publish`');
     }
-    context.log(
+    throw const ShipException(
       'interrupted during `msstore publish`; the submission may have been '
       'committed, check Partner Center before re-running',
+      exitCode: ExitCode.continuationFailed,
     );
-    return ExitCode.continuationFailed;
   }
-  return code == ExitCode.success ? ExitCode.success : ExitCode.taskFailed;
+  if (code != ExitCode.success) {
+    throw ShipException('`msstore publish` failed (exit $code)');
+  }
 }
 
-/// Returns an `xtask` [Verb] wrapping [msstoreCliUpload].
+/// Returns an `xtask` [Verb] wrapping [uploadWithMsstoreCli].
 Verb microsoftStoreCliUpload({
   required String inputPath,
   String? appId,
@@ -1329,16 +1331,18 @@ Verb microsoftStoreCliUpload({
   int? packageRolloutPercentage,
   bool noCommit = false,
   List<String> extraArgs = const <String>[],
-}) =>
-    (context) => msstoreCliUpload(
-      context,
-      inputPath: inputPath,
-      appId: appId,
-      flightId: flightId,
-      packageRolloutPercentage: packageRolloutPercentage,
-      noCommit: noCommit,
-      extraArgs: extraArgs,
-    );
+}) => shipVerb(
+  'microsoftStoreCliUpload',
+  (context) => uploadWithMsstoreCli(
+    context,
+    inputPath: inputPath,
+    appId: appId,
+    flightId: flightId,
+    packageRolloutPercentage: packageRolloutPercentage,
+    noCommit: noCommit,
+    extraArgs: extraArgs,
+  ),
+);
 
 Map<String, Object?> _buildUpdatedSubmissionPayload(
   Map<String, Object?> created, {

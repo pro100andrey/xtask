@@ -150,6 +150,7 @@ void main() {
         ),
         packagePath: 'app.msix',
       ),
+      'microsoftStoreCliUpload': microsoftStoreCliUpload(inputPath: 'a.msix'),
     };
 
     for (final MapEntry(key: name, value: verb) in verbs.entries) {
