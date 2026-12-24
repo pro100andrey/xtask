@@ -23,7 +23,6 @@ workspace:
   - packages/xtask_ship/example
 
 dependencies:
-  path: ^1.9.1
   xtask: ^0.6.0
   # For the publish verb `bin/xtask.dart` registers; resolved from the
   # workspace member, never from pub.
