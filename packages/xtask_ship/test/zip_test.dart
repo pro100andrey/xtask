@@ -4,7 +4,10 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/zip.dart';
+import 'package:xtask_ship/src/zip/layout.dart';
+import 'package:xtask_ship/src/zip/model.dart';
+import 'package:xtask_ship/src/zip/reader.dart';
+import 'package:xtask_ship/src/zip/writer.dart';
 
 import 'support/zip_writer.dart';
 

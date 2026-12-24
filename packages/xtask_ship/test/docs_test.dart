@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart' show changelogNames, manifestField;
-import 'package:xtask_ship/src/cert_vault.dart' show MemoryVaultBackend;
+import 'package:xtask_ship/src/vault/backend.dart' show MemoryVaultBackend;
 import 'package:xtask_ship/xtask_ship.dart';
 import 'package:yaml/yaml.dart';
 

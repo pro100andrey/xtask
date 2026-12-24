@@ -8,7 +8,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:xtask_ship/src/zip.dart';
+import 'package:xtask_ship/src/zip/layout.dart';
+import 'package:xtask_ship/src/zip/model.dart';
 
 /// One entry of a [rawZip] archive, every header field as the caller states it.
 typedef RawZipEntry = ({

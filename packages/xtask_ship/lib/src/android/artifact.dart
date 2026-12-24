@@ -7,11 +7,13 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/paths.dart';
-import 'common/process.dart';
-import 'platform.dart';
-import 'zip.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/platform.dart';
+import '../common/process.dart';
+import '../zip/model.dart';
+import '../zip/reader.dart';
+import '../zip/writer.dart';
 
 /// Standard Android NDK ABI directory names recognized by Google Play Console
 /// when uploading native debug symbols.

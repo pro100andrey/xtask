@@ -6,8 +6,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/http_transport.dart';
-import 'package:xtask_ship/src/zip.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
+import 'package:xtask_ship/src/zip/model.dart';
 
 import '../../support/zip_writer.dart';
 import 'msstore_contract.dart';

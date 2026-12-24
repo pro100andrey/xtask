@@ -8,9 +8,9 @@ import 'dart:typed_data';
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
-import '../platform.dart';
+import '../common/http_transport.dart';
+import '../common/platform.dart';
+import '../crypto/jwt.dart';
 import 'auth.dart';
 import 'config.dart';
 import 'errors.dart';

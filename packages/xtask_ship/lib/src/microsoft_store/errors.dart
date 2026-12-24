@@ -2,8 +2,8 @@
 /// success says, secrets taken out.
 library;
 
+import '../common/http_transport.dart';
 import '../common/redaction.dart';
-import '../http_transport.dart';
 
 /// The error of an answer that is not a success, with [secrets] taken out.
 ShipHttpException buildError({

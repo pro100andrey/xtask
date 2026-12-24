@@ -9,8 +9,8 @@ import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
 import '../common/process.dart';
-import '../plist.dart';
-import '../secret.dart';
+import '../common/secret.dart';
+import 'plist.dart';
 
 final safeProfileUuid = RegExp(r'^[A-Za-z0-9-]+$');
 

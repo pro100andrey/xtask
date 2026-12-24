@@ -5,13 +5,13 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_provisioning.dart';
-import '../asc_auth.dart';
-import '../asc_connection.dart';
+import '../apple/asc_auth.dart';
+import '../apple/asc_connection.dart';
+import '../apple/provisioning.dart';
 import '../common/errors.dart';
 import '../common/paths.dart';
-import '../platform.dart';
-import '../ship_verb.dart';
+import '../common/platform.dart';
+import '../common/ship_verb.dart';
 
 final _appleUdidPattern = RegExp(
   '^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|'

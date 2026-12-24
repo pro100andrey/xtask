@@ -7,8 +7,9 @@ import 'dart:typed_data';
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
-import '../crypto.dart';
-import '../secret.dart';
+import '../common/secret.dart';
+import '../crypto/common.dart';
+import '../crypto/vault_cipher.dart';
 import 'audit.dart';
 import 'backend.dart';
 import 'metadata.dart';

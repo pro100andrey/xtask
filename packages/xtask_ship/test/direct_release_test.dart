@@ -6,11 +6,11 @@ import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/direct_release.dart';
-import 'package:xtask_ship/src/direct_release_config.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/release_notes.dart';
-import 'package:xtask_ship/src/ship_verb.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/release_notes.dart';
+import 'package:xtask_ship/src/common/ship_verb.dart';
+import 'package:xtask_ship/src/direct_release/config.dart';
+import 'package:xtask_ship/src/direct_release/upload.dart';
 
 import 'support/verb_context.dart';
 

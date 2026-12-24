@@ -4,9 +4,10 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/cert_vault.dart' show MemoryVaultBackend;
-import 'package:xtask_ship/src/crypto.dart';
-import 'package:xtask_ship/src/zip.dart';
+import 'package:xtask_ship/src/crypto/rsa.dart' show RsaPrivateKey;
+import 'package:xtask_ship/src/vault/backend.dart' show MemoryVaultBackend;
+import 'package:xtask_ship/src/zip/model.dart' show ZipException;
+import 'package:xtask_ship/src/zip/reader.dart' show ZipReader;
 import 'package:xtask_ship/xtask_ship.dart';
 
 void main() {

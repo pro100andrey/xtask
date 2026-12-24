@@ -15,7 +15,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
 
 /// Violations recorded since the last [registerAscContractCheck] tear-down.
 final ascContractViolations = <String>[];

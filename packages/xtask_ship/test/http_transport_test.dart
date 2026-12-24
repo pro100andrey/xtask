@@ -10,7 +10,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
 
 import 'support/verb_context.dart';
 

@@ -10,10 +10,10 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/platform.dart';
 import '../common/private_file.dart';
 import '../common/redaction.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/secret.dart';
 
 /// Generates a 2048-bit RSA private key and PKCS#10 Certificate Signing Request
 /// (CSR) inside [scratchDir] using `openssl req -new -newkey rsa:2048 -nodes`.

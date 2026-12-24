@@ -1,8 +1,8 @@
 /// How a verb reaches App Store Connect.
 library;
 
-import 'crypto.dart';
-import 'http_transport.dart';
+import '../common/http_transport.dart';
+import '../crypto/jwt.dart';
 
 /// How requests to the App Store Connect API are sent, signed and timed.
 ///

@@ -5,8 +5,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/version.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/version.dart';
 
 import 'support/verb_context.dart';
 

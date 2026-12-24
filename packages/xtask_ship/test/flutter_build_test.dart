@@ -3,16 +3,17 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/android_build.dart';
-import 'package:xtask_ship/src/android_config.dart';
-import 'package:xtask_ship/src/apple_build.dart';
-import 'package:xtask_ship/src/apple_config.dart';
+import 'package:xtask_ship/src/android/build.dart';
+import 'package:xtask_ship/src/android/config.dart';
+import 'package:xtask_ship/src/apple/build_ios.dart';
+import 'package:xtask_ship/src/apple/build_macos.dart';
+import 'package:xtask_ship/src/apple/config.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/flutter_build.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/version.dart';
-import 'package:xtask_ship/src/windows_build.dart';
-import 'package:xtask_ship/src/windows_config.dart';
+import 'package:xtask_ship/src/common/flutter_build.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/version.dart';
+import 'package:xtask_ship/src/windows/config.dart';
+import 'package:xtask_ship/src/windows/msix.dart';
 
 import 'support/verb_context.dart';
 

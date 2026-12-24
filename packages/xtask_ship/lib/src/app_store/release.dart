@@ -3,13 +3,13 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
-import '../asc_auth.dart';
+import '../apple/asc_auth.dart';
+import '../apple/config.dart';
 import '../common/errors.dart';
+import '../common/http_transport.dart';
 import '../common/paths.dart';
-import '../http_transport.dart';
-import '../polling.dart';
-import '../release_notes.dart';
+import '../common/polling.dart';
+import '../common/release_notes.dart';
 import 'json.dart';
 import 'localizations.dart';
 

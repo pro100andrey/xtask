@@ -2,7 +2,7 @@
 /// packaging.
 library;
 
-import 'secret.dart';
+import '../common/secret.dart';
 
 /// Default DigiCert RFC 3161 timestamp server for Authenticode signing.
 const defaultWindowsTimestampUrl = 'http://timestamp.digicert.com';

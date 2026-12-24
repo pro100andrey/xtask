@@ -4,13 +4,13 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/android_artifact.dart';
-import 'package:xtask_ship/src/android_config.dart';
-import 'package:xtask_ship/src/android_signing.dart';
+import 'package:xtask_ship/src/android/artifact.dart';
+import 'package:xtask_ship/src/android/config.dart';
+import 'package:xtask_ship/src/android/signing.dart';
 import 'package:xtask_ship/src/common/errors.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/secret.dart';
 import 'package:xtask_ship/src/google_play/config.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
 
 import 'support/verb_context.dart';
 

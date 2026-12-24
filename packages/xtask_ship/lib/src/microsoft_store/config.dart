@@ -2,8 +2,8 @@
 /// the application and how it is published.
 library;
 
-import '../release_notes.dart';
-import '../secret.dart';
+import '../common/release_notes.dart';
+import '../common/secret.dart';
 
 /// Default bounded wait schedule when polling Microsoft Store certification
 /// status.

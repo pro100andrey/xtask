@@ -4,7 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/release_notes.dart';
+import 'package:xtask_ship/src/common/release_notes.dart';
 
 import 'support/verb_context.dart';
 

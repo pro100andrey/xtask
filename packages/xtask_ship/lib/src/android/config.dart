@@ -4,9 +4,9 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'platform.dart';
-import 'secret.dart';
+import '../common/errors.dart';
+import '../common/platform.dart';
+import '../common/secret.dart';
 
 final _androidPackageNamePattern = RegExp(
   r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$',

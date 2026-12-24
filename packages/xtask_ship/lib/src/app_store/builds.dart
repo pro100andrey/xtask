@@ -3,11 +3,11 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
-import '../asc_auth.dart';
+import '../apple/asc_auth.dart';
+import '../apple/config.dart';
 import '../common/errors.dart';
 import '../common/paths.dart';
-import '../polling.dart';
+import '../common/polling.dart';
 import 'json.dart';
 
 /// Summary of an App Store Connect `builds` resource.

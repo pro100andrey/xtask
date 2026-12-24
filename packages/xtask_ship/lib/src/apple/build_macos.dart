@@ -6,15 +6,15 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
 import '../common/errors.dart';
+import '../common/flutter_build.dart';
 import '../common/paths.dart';
-import '../flutter_build.dart';
-import '../platform.dart';
-import '../ship_verb.dart';
-import '../version.dart';
+import '../common/platform.dart';
+import '../common/ship_verb.dart';
+import '../common/version.dart';
 import 'codesign.dart';
 import 'common.dart';
+import 'config.dart';
 import 'signing_session.dart';
 
 /// Archive format produced by [buildMacosArchive] /

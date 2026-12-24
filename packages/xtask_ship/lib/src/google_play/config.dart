@@ -4,10 +4,10 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../android_config.dart';
+import '../android/config.dart';
 import '../common/errors.dart';
-import '../release_notes.dart';
-import '../secret.dart';
+import '../common/release_notes.dart';
+import '../common/secret.dart';
 
 final _playTrackNamePattern = RegExp(
   r'^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$',

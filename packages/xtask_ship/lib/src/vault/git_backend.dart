@@ -9,10 +9,10 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/platform.dart';
 import '../common/process.dart';
 import '../common/redaction.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/secret.dart';
 import 'backend.dart';
 import 'paths.dart';
 

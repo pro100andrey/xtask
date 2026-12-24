@@ -11,7 +11,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Discovery method ids the package calls (see `lib/src/google_play.dart`).
+/// Discovery method ids the package calls (see `lib/src/google_play/`).
 const usedMethods = <String>[
   'androidpublisher.edits.insert',
   'androidpublisher.edits.validate',

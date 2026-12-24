@@ -7,9 +7,9 @@ import 'dart:collection';
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/version.dart';
 import '../common/xml.dart';
-import '../version.dart';
-import '../windows_config.dart';
+import 'config.dart';
 
 final _fourPartVersionPattern = RegExp(
   r'^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$',

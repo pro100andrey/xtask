@@ -6,8 +6,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../platform.dart';
 import 'errors.dart';
+import 'platform.dart';
 import 'process.dart';
 
 /// Writes [bytes] to [file] as a new file that only its owner reads, replacing

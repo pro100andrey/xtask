@@ -6,18 +6,15 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'android_artifact.dart';
-import 'android_config.dart';
-import 'android_signing.dart';
-import 'common/errors.dart';
-import 'common/process.dart';
-import 'flutter_build.dart';
-import 'platform.dart';
-import 'ship_verb.dart';
-import 'version.dart';
-
-export 'android_signing.dart'
-    show androidKeyPropertiesPathEnvVar, gradleKeyPropertiesProjectEnvVar;
+import '../common/errors.dart';
+import '../common/flutter_build.dart';
+import '../common/platform.dart';
+import '../common/process.dart';
+import '../common/ship_verb.dart';
+import '../common/version.dart';
+import 'artifact.dart';
+import 'config.dart';
+import 'signing.dart';
 
 final _gradleFlavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]*$');
 

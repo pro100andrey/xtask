@@ -1,8 +1,8 @@
 /// What an answer of Google that is not a success says, secrets taken out.
 library;
 
+import '../common/http_transport.dart';
 import '../common/redaction.dart';
-import '../http_transport.dart';
 
 const _sensitiveQueryKeys = <String>{
   'upload_id',

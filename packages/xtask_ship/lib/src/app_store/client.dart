@@ -3,7 +3,7 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../asc_auth.dart';
+import '../apple/asc_auth.dart';
 import '../common/errors.dart';
 import 'builds.dart';
 import 'json.dart';

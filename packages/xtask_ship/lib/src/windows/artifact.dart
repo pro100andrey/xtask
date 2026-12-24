@@ -8,12 +8,13 @@ import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
 import '../common/paths.dart';
-import '../platform.dart';
-import '../version.dart';
-import '../windows_config.dart';
-import '../windows_signing.dart';
-import '../zip.dart';
+import '../common/platform.dart';
+import '../common/version.dart';
+import '../zip/model.dart';
+import '../zip/reader.dart';
+import 'config.dart';
 import 'msix_manifest.dart';
+import 'signing.dart';
 
 /// Metadata inspected from a built Windows release artifact by
 /// [verifyWindowsArtifact].

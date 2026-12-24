@@ -8,14 +8,16 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
 
 import '../apple/openssl.dart';
-import '../apple_provisioning.dart';
-import '../cert_vault.dart';
+import '../apple/provisioning.dart';
 import '../common/errors.dart';
+import '../common/http_transport.dart';
+import '../common/platform.dart';
 import '../common/redaction.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/secret.dart';
+import '../crypto/password.dart';
+import '../vault/git_backend.dart';
+import '../vault/metadata.dart';
+import '../vault/vault.dart';
 import 'config.dart';
 import 'entries.dart';
 

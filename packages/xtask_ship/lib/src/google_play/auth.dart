@@ -6,12 +6,13 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
 
+import '../common/http_transport.dart';
+import '../common/oauth_token.dart';
+import '../common/platform.dart';
 import '../common/redaction.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
-import '../oauth_token.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/secret.dart';
+import '../crypto/common.dart';
+import '../crypto/jwt.dart';
 import 'client.dart';
 import 'config.dart';
 import 'errors.dart';

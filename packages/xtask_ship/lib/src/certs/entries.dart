@@ -6,11 +6,13 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_provisioning.dart';
-import '../cert_vault.dart';
+import '../apple/provisioning.dart';
 import '../common/errors.dart';
-import '../crypto.dart';
-import '../vault/audit.dart' show expiryStatus;
+import '../crypto/common.dart';
+import '../crypto/der.dart';
+import '../vault/audit.dart' show CertHealthStatus, expiryStatus;
+import '../vault/metadata.dart';
+import '../vault/vault.dart';
 import 'config.dart';
 
 final class VaultEntry {

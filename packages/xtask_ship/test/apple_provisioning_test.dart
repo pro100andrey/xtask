@@ -5,12 +5,12 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/apple/asc_auth.dart';
 import 'package:xtask_ship/src/apple/openssl.dart';
-import 'package:xtask_ship/src/apple_provisioning.dart';
-import 'package:xtask_ship/src/asc_auth.dart';
+import 'package:xtask_ship/src/apple/provisioning.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/http_transport.dart';
-import 'package:xtask_ship/src/platform.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
+import 'package:xtask_ship/src/common/platform.dart';
 
 import 'contracts/asc/asc_contract.dart';
 import 'support/jwt_signer.dart';

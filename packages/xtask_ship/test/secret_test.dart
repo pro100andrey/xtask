@@ -7,11 +7,11 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/common/paths.dart';
+import 'package:xtask_ship/src/common/platform.dart';
 import 'package:xtask_ship/src/common/process.dart';
 import 'package:xtask_ship/src/common/redaction.dart';
+import 'package:xtask_ship/src/common/secret.dart';
 import 'package:xtask_ship/src/common/xml.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
 
 import 'support/verb_context.dart';
 

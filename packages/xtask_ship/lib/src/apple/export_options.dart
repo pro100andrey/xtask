@@ -3,9 +3,9 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
 import '../common/errors.dart';
 import '../common/xml.dart';
+import 'config.dart';
 
 /// Generates an Xcode 15.4+ `ExportOptions.plist` XML document with strict XML
 /// entity escaping.

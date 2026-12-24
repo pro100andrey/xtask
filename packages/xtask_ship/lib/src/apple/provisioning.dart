@@ -7,10 +7,10 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
+import '../common/errors.dart';
+import '../common/http_transport.dart';
+import '../common/paths.dart';
 import 'asc_auth.dart';
-import 'common/errors.dart';
-import 'common/paths.dart';
-import 'http_transport.dart';
 
 /// App Store Connect signing certificate types.
 enum AppleCertificateType {

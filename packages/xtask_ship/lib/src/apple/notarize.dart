@@ -6,16 +6,16 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
-import '../asc_auth.dart';
 import '../common/errors.dart';
+import '../common/platform.dart';
+import '../common/polling.dart';
 import '../common/process.dart';
 import '../common/redaction.dart';
-import '../platform.dart';
-import '../polling.dart';
-import '../secret.dart';
-import '../ship_verb.dart';
+import '../common/secret.dart';
+import '../common/ship_verb.dart';
+import 'asc_auth.dart';
 import 'common.dart';
+import 'config.dart';
 
 const _notaryCaptureTimeoutBuffer = Duration(minutes: 5);
 

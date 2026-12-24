@@ -1,7 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/platform.dart';
+import 'package:xtask_ship/src/common/platform.dart';
 
 void main() {
   group('ShipHost', () {

@@ -8,12 +8,13 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/platform.dart';
 import '../common/process.dart';
-import '../platform.dart';
-import '../plist.dart';
-import '../version.dart';
-import '../zip.dart';
+import '../common/version.dart';
+import '../zip/model.dart';
+import '../zip/reader.dart';
 import 'common.dart';
+import 'plist.dart';
 
 /// Summary produced by [verifyAppleArtifact].
 final class AppleArtifactVerification {

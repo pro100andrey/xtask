@@ -8,12 +8,13 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/redaction.dart';
-import 'crypto.dart';
-import 'http_transport.dart';
-import 'platform.dart';
-import 'secret.dart';
+import '../common/errors.dart';
+import '../common/http_transport.dart';
+import '../common/platform.dart';
+import '../common/redaction.dart';
+import '../common/secret.dart';
+import '../crypto/common.dart';
+import '../crypto/jwt.dart';
 
 final _safeKeyId = RegExp(r'^[A-Za-z0-9_-]+$');
 final _versionedApiPath = RegExp(r'^/v[0-9]+(/|$|\?)');

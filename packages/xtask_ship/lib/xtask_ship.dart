@@ -26,29 +26,35 @@
 /// ```
 library;
 
-export 'src/android_artifact.dart' show packNativeDebugSymbols;
-export 'src/android_build.dart'
+// Android.
+export 'src/android/artifact.dart' show packNativeDebugSymbols;
+export 'src/android/build.dart'
     show
         AndroidBuildResult,
         androidBuildApk,
         androidBuildBundle,
         buildAndroidApk,
         buildAndroidBundle;
-export 'src/android_config.dart' show AndroidApp, AndroidKeystoreConfig;
-export 'src/android_signing.dart'
+export 'src/android/config.dart' show AndroidApp, AndroidKeystoreConfig;
+export 'src/android/signing.dart'
     show AndroidSigningSession, withAndroidSigning;
-export 'src/apple_build.dart'
+
+// App Store Connect upload.
+export 'src/app_store/builds.dart' show AscBuild;
+export 'src/app_store/upload.dart' show appStoreUpload, uploadToAppStore;
+
+// Apple: build, signing, notarization, App Store Connect access.
+export 'src/apple/asc_auth.dart' show AscApiKey;
+export 'src/apple/asc_connection.dart' show AscConnection;
+export 'src/apple/build_ios.dart' show appleBuildIpa, buildIosIpa;
+export 'src/apple/build_macos.dart'
     show
         MacosArchiveFormat,
-        appleBuildIpa,
         appleBuildMacosArchive,
         appleBuildMacosPkg,
-        appleNotarize,
-        buildIosIpa,
         buildMacosArchive,
-        buildMacosMasPkg,
-        notarizeMacos;
-export 'src/apple_config.dart'
+        buildMacosMasPkg;
+export 'src/apple/config.dart'
     show
         AppStoreReleaseOptions,
         AppleApp,
@@ -65,55 +71,76 @@ export 'src/apple_config.dart'
         XcodebuildArchive,
         defaultAppleBuildProcessingWaits,
         defaultReadyForReviewWaits;
-export 'src/apple_provisioning.dart'
+export 'src/apple/notarize.dart' show appleNotarize, notarizeMacos;
+export 'src/apple/provisioning.dart'
     show AppleCertificateType, AppleDevicePlatform, AppleProfileType, AscDevice;
-export 'src/apple_signing.dart'
-    show AppleSigningSession, ProvisioningProfileInfo, withAppleSigning;
-export 'src/apple_store.dart' show AscBuild, appStoreUpload, uploadToAppStore;
-export 'src/asc_auth.dart' show AscApiKey;
-export 'src/asc_connection.dart' show AscConnection;
-export 'src/cert_vault.dart'
-    show
-        CertAuditFinding,
-        CertAuditReport,
-        CertHealthStatus,
-        CertMetadata,
-        CertVault,
-        GitVaultBackend,
-        GitVaultConfig,
-        VaultBackend,
-        VaultEntryKind,
-        VaultPlatform,
-        VaultPushOutcomeUnknownException,
-        withGitVault;
-export 'src/certs_verbs.dart'
+export 'src/apple/provisioning_profile.dart' show ProvisioningProfileInfo;
+export 'src/apple/signing_session.dart'
+    show AppleSigningSession, withAppleSigning;
+
+// Certificate verbs.
+export 'src/certs/check.dart' show certsCheck, checkCertificates;
+export 'src/certs/config.dart'
     show
         AppleCertSyncTarget,
-        AppleDeviceEntry,
-        AppleDevicesRegisterConfig,
         AppleExportedFiles,
         CertCheckConfig,
         CertSyncConfig,
-        CertVaultSource,
-        appleDevicesRegister,
-        certsCheck,
-        certsSync,
-        checkCertificates,
-        registerAppleDevices,
-        syncCertificates;
-export 'src/common/errors.dart' show ShipException;
-export 'src/crypto.dart'
-    show CryptoException, JwtSigner, Pbkdf2, VaultFormat, VaultKey;
-export 'src/direct_release.dart'
-    show DirectReleaseResult, directReleaseUpload, uploadDirectRelease;
-export 'src/direct_release_config.dart' show DirectReleaseConfig;
-export 'src/flutter_build.dart' show FlutterBuildOptions;
-export 'src/google_play.dart'
+        CertVaultSource;
+export 'src/certs/devices.dart'
     show
-        GooglePlayClient,
-        GooglePlayUploadResult,
-        googlePlayUpload,
-        uploadToGooglePlay;
+        AppleDeviceEntry,
+        AppleDevicesRegisterConfig,
+        appleDevicesRegister,
+        registerAppleDevices;
+export 'src/certs/sync.dart' show certsSync, syncCertificates;
+
+// What every platform uses.
+export 'src/common/errors.dart' show ShipException;
+export 'src/common/flutter_build.dart' show FlutterBuildOptions;
+export 'src/common/http_transport.dart'
+    show
+        ShipHttpException,
+        ShipHttpRequest,
+        ShipHttpResponse,
+        ShipHttpTransport;
+export 'src/common/platform.dart' show ShipHost;
+export 'src/common/release_notes.dart'
+    show
+        ChangelogReleaseNotes,
+        DirectoryReleaseNotes,
+        InlineReleaseNotes,
+        ReleaseNotesSource;
+export 'src/common/secret.dart'
+    show
+        EnvSecret,
+        FileSecret,
+        InlineSecret,
+        SecretEncoding,
+        SecretException,
+        SecretSource;
+export 'src/common/ship_verb.dart' show shipVerb;
+export 'src/common/version.dart'
+    show
+        AppVersion,
+        BuildNumberSource,
+        EnvBuildNumber,
+        FixedBuildNumber,
+        GitCommitCountBuildNumber,
+        PubspecBuildNumber;
+
+// Cryptography.
+export 'src/crypto/common.dart' show CryptoException;
+export 'src/crypto/jwt.dart' show JwtSigner;
+export 'src/crypto/vault_cipher.dart' show Pbkdf2, VaultFormat, VaultKey;
+
+// Direct release.
+export 'src/direct_release/config.dart' show DirectReleaseConfig;
+export 'src/direct_release/upload.dart'
+    show DirectReleaseResult, directReleaseUpload, uploadDirectRelease;
+
+// Google Play.
+export 'src/google_play/client.dart' show GooglePlayClient;
 export 'src/google_play/config.dart'
     show
         GooglePlayAuth,
@@ -122,58 +149,42 @@ export 'src/google_play/config.dart'
         PlayReleaseStatus,
         PlayTrack,
         ServiceAccountPlayAuth;
-export 'src/http_transport.dart'
-    show
-        ShipHttpException,
-        ShipHttpRequest,
-        ShipHttpResponse,
-        ShipHttpTransport;
-export 'src/microsoft_store.dart'
-    show
-        MicrosoftStoreClient,
-        MicrosoftStoreSubmissionStatus,
-        MicrosoftStoreUploadResult,
-        microsoftStoreCliUpload,
-        microsoftStoreUpload,
-        uploadToMicrosoftStore,
-        uploadWithMsstoreCli;
+export 'src/google_play/upload.dart'
+    show GooglePlayUploadResult, googlePlayUpload, uploadToGooglePlay;
+
+// Microsoft Store.
+export 'src/microsoft_store/client.dart'
+    show MicrosoftStoreClient, MicrosoftStoreSubmissionStatus;
 export 'src/microsoft_store/config.dart'
     show
         MicrosoftStoreAuth,
         MicrosoftStorePublishMode,
         MicrosoftStoreTarget,
         defaultMicrosoftStoreWaits;
-export 'src/platform.dart' show ShipHost;
-export 'src/release_notes.dart'
+export 'src/microsoft_store/msstore_cli.dart'
+    show microsoftStoreCliUpload, uploadWithMsstoreCli;
+export 'src/microsoft_store/upload.dart'
     show
-        ChangelogReleaseNotes,
-        DirectoryReleaseNotes,
-        InlineReleaseNotes,
-        ReleaseNotesSource;
-export 'src/secret.dart'
+        MicrosoftStoreUploadResult,
+        microsoftStoreUpload,
+        uploadToMicrosoftStore;
+
+// Certificate vault.
+export 'src/vault/audit.dart'
+    show CertAuditFinding, CertAuditReport, CertHealthStatus;
+export 'src/vault/backend.dart' show VaultBackend;
+export 'src/vault/git_backend.dart'
     show
-        EnvSecret,
-        FileSecret,
-        InlineSecret,
-        SecretEncoding,
-        SecretException,
-        SecretSource;
-export 'src/ship_verb.dart' show shipVerb;
-export 'src/version.dart'
-    show
-        AppVersion,
-        BuildNumberSource,
-        EnvBuildNumber,
-        FixedBuildNumber,
-        GitCommitCountBuildNumber,
-        PubspecBuildNumber;
-export 'src/windows_build.dart'
-    show
-        buildWindowsInstaller,
-        buildWindowsMsix,
-        windowsBuildInstaller,
-        windowsBuildMsix;
-export 'src/windows_config.dart'
+        GitVaultBackend,
+        GitVaultConfig,
+        VaultPushOutcomeUnknownException,
+        withGitVault;
+export 'src/vault/metadata.dart'
+    show CertMetadata, VaultEntryKind, VaultPlatform;
+export 'src/vault/vault.dart' show CertVault;
+
+// Windows.
+export 'src/windows/config.dart'
     show
         AzureTrustedSigner,
         CustomSignCommand,
@@ -187,5 +198,8 @@ export 'src/windows_config.dart'
         WixInstallerConfig,
         defaultAzureTrustedTimestampUrl,
         defaultWindowsTimestampUrl;
-export 'src/windows_signing.dart'
+export 'src/windows/installer.dart'
+    show buildWindowsInstaller, windowsBuildInstaller;
+export 'src/windows/msix.dart' show buildWindowsMsix, windowsBuildMsix;
+export 'src/windows/signing.dart'
     show WindowsSigningSession, signWindowsBinary, withWindowsSigning;

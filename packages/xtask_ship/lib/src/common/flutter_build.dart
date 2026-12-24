@@ -6,8 +6,8 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/paths.dart';
+import 'errors.dart';
+import 'paths.dart';
 
 final _controlPattern = RegExp(r'[\x00\r\n]');
 

@@ -8,13 +8,13 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/paths.dart';
-import 'common/process.dart';
-import 'direct_release_config.dart';
-import 'platform.dart';
-import 'release_notes.dart';
-import 'ship_verb.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/platform.dart';
+import '../common/process.dart';
+import '../common/release_notes.dart';
+import '../common/ship_verb.dart';
+import 'config.dart';
 
 final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
 final _dashVersionPattern = RegExp('-v(?=[0-9])');

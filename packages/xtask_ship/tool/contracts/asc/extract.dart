@@ -25,7 +25,7 @@ import 'dart:io';
 
 /// `METHOD /path` templates, as the specification spells them.
 const _operations = <String>[
-  // apple_store.dart
+  // app_store/
   'GET /v1/apps',
   'GET /v1/builds',
   'GET /v1/builds/{id}',
@@ -54,7 +54,7 @@ const _operations = <String>[
   'PATCH /v1/reviewSubmissions/{id}',
   'GET /v1/reviewSubmissions/{id}/items',
   'POST /v1/reviewSubmissionItems',
-  // apple_provisioning.dart, certs_verbs.dart
+  // apple/provisioning.dart, certs/
   'GET /v1/certificates',
   'POST /v1/certificates',
   'DELETE /v1/certificates/{id}',

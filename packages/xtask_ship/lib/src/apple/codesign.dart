@@ -8,10 +8,10 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/platform.dart';
 import '../common/process.dart';
-import '../platform.dart';
-import '../plist.dart';
 import 'common.dart';
+import 'plist.dart';
 import 'verify.dart';
 
 const _entitlementPreservingBundleExtensions = <String>{

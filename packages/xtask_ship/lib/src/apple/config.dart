@@ -2,9 +2,9 @@
 /// notarization, TestFlight distribution, and App Store Connect releases.
 library;
 
+import '../common/release_notes.dart';
+import '../common/secret.dart';
 import 'asc_auth.dart';
-import 'release_notes.dart';
-import 'secret.dart';
 
 /// Default polling backoff schedule while waiting for App Store Connect to
 /// finish processing an uploaded build (20 attempts, ~15 minutes total).

@@ -7,16 +7,17 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/flutter_build.dart';
 import '../common/paths.dart';
+import '../common/platform.dart';
 import '../common/process.dart';
-import '../flutter_build.dart';
-import '../platform.dart';
-import '../ship_verb.dart';
-import '../version.dart';
-import '../windows_config.dart';
-import '../windows_signing.dart';
+import '../common/ship_verb.dart';
+import '../common/version.dart';
+import 'artifact.dart';
+import 'config.dart';
 import 'msix_manifest.dart';
-import 'windows_artifact.dart';
+import 'sdk.dart';
+import 'signing.dart';
 
 // The same expression `msix:create` finds the executable with.
 final _cmakeBinaryNamePattern = RegExp(

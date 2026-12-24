@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/apple_provisioning.dart';
-import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/apple/provisioning.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
 
 import 'asc_contract.dart';
 
@@ -305,8 +305,8 @@ void main() {
       );
     });
 
-    // Attributes the package reads (lib/src/apple_store.dart,
-    // lib/src/apple_provisioning.dart): a field Apple never sends is a bug in
+    // Attributes the package reads (lib/src/app_store/,
+    // lib/src/apple/provisioning.dart): a field Apple never sends is a bug in
     // the code, whatever a fake answers.
     test('every attribute the package reads is one Apple sends', () {
       const reads = <String, List<String>>{

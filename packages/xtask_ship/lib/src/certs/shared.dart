@@ -3,8 +3,9 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../cert_vault.dart';
-import '../platform.dart';
+import '../common/platform.dart';
+import '../vault/backend.dart';
+import '../vault/git_backend.dart';
 import 'config.dart';
 
 Future<T> withVaultBackend<T>(

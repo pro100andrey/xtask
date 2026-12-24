@@ -5,11 +5,17 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/cert_vault.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/crypto.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/secret.dart';
+import 'package:xtask_ship/src/crypto/kdf.dart';
+import 'package:xtask_ship/src/crypto/vault_cipher.dart';
+import 'package:xtask_ship/src/vault/audit.dart';
+import 'package:xtask_ship/src/vault/backend.dart';
+import 'package:xtask_ship/src/vault/git_backend.dart';
+import 'package:xtask_ship/src/vault/metadata.dart';
+import 'package:xtask_ship/src/vault/paths.dart';
+import 'package:xtask_ship/src/vault/vault.dart';
 
 import 'support/verb_context.dart';
 

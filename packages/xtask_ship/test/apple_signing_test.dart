@@ -5,11 +5,14 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/apple_config.dart';
-import 'package:xtask_ship/src/apple_signing.dart';
+import 'package:xtask_ship/src/apple/config.dart';
+import 'package:xtask_ship/src/apple/export_options.dart';
+import 'package:xtask_ship/src/apple/keychain.dart';
+import 'package:xtask_ship/src/apple/provisioning_profile.dart';
+import 'package:xtask_ship/src/apple/signing_session.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/secret.dart';
 
 import 'support/verb_context.dart';
 

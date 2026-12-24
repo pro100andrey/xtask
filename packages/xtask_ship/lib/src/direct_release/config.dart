@@ -1,7 +1,7 @@
 /// Configuration of a release of files on GitHub.
 library;
 
-import 'release_notes.dart';
+import '../common/release_notes.dart';
 
 /// Configuration for cross-platform direct distribution via a GitHub Release
 /// with optional `SHA256SUMS.txt` checksum generation.

@@ -3,9 +3,9 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../asc_auth.dart';
+import '../apple/asc_auth.dart';
 import '../common/paths.dart';
-import '../release_notes.dart';
+import '../common/release_notes.dart';
 import 'json.dart';
 
 /// The notes to publish for [version]: [loaded] if the caller has read them

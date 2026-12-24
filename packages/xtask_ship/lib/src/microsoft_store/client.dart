@@ -8,11 +8,11 @@ import 'dart:typed_data';
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/http_transport.dart';
+import '../common/oauth_token.dart';
 import '../common/paths.dart';
-import '../http_transport.dart';
-import '../oauth_token.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/platform.dart';
+import '../common/secret.dart';
 import 'azure_blob.dart';
 import 'config.dart';
 import 'errors.dart';

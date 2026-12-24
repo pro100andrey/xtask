@@ -9,17 +9,14 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/paths.dart';
-import 'common/process.dart';
-import 'platform.dart';
-import 'polling.dart';
-import 'secret.dart';
-import 'windows/windows_sdk.dart';
-import 'windows_config.dart';
-
-export 'windows/windows_sdk.dart'
-    show defaultWindowsKitsRoot, locateWindowsSdkTool;
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/platform.dart';
+import '../common/polling.dart';
+import '../common/process.dart';
+import '../common/secret.dart';
+import 'config.dart';
+import 'sdk.dart';
 
 final _sha1ThumbprintPattern = RegExp(r'^[0-9A-Fa-f]{40}$');
 final _importedThumbprintPattern = RegExp(

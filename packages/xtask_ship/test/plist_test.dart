@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/plist.dart';
+import 'package:xtask_ship/src/apple/plist.dart';
 
 bool _hasPython3() {
   try {

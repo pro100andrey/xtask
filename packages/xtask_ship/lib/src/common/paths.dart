@@ -6,8 +6,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../platform.dart';
 import 'errors.dart';
+import 'platform.dart';
 
 final _safeResourceIdPattern = RegExp(r'^[A-Za-z0-9._-]+$');
 

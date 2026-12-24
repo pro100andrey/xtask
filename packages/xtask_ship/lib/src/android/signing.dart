@@ -12,14 +12,11 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import 'android_config.dart';
-import 'common/errors.dart';
-import 'common/process.dart';
-import 'platform.dart';
-import 'secret.dart';
-
-export 'android_config.dart'
-    show androidKeyPropertiesPathEnvVar, gradleKeyPropertiesProjectEnvVar;
+import '../common/errors.dart';
+import '../common/platform.dart';
+import '../common/process.dart';
+import '../common/secret.dart';
+import 'config.dart';
 
 /// Environment variable name used to pass the keystore password to
 /// `keytool -storepass:env`.

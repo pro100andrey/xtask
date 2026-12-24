@@ -12,11 +12,11 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import 'common/errors.dart';
-import 'common/paths.dart';
-import 'common/private_file.dart';
-import 'common/redaction.dart';
+import 'errors.dart';
+import 'paths.dart';
 import 'platform.dart';
+import 'private_file.dart';
+import 'redaction.dart';
 
 /// Exception thrown when a required secret is missing, malformed, tracked in
 /// git, or cannot be materialized safely.

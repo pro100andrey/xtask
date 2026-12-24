@@ -5,10 +5,11 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
-import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
-import 'package:xtask_ship/src/windows_config.dart';
-import 'package:xtask_ship/src/windows_signing.dart';
+import 'package:xtask_ship/src/common/platform.dart';
+import 'package:xtask_ship/src/common/secret.dart';
+import 'package:xtask_ship/src/windows/config.dart';
+import 'package:xtask_ship/src/windows/sdk.dart';
+import 'package:xtask_ship/src/windows/signing.dart';
 
 import 'support/verb_context.dart';
 

@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/paths.dart';
-import '../platform.dart';
+import '../common/platform.dart';
 
 /// Default Windows Kits root directory searched when a SDK tool is not on
 /// `PATH`.

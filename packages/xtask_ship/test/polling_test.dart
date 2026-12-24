@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/polling.dart';
+import 'package:xtask_ship/src/common/polling.dart';
 
 import 'support/verb_context.dart';
 

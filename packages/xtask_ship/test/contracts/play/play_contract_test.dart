@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
-import 'package:xtask_ship/src/http_transport.dart';
+import 'package:xtask_ship/src/common/http_transport.dart';
 
 import 'play_contract.dart';
 

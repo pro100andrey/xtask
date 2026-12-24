@@ -3,14 +3,16 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_provisioning.dart';
-import '../asc_auth.dart';
-import '../asc_connection.dart';
-import '../cert_vault.dart';
+import '../apple/asc_auth.dart';
+import '../apple/asc_connection.dart';
+import '../apple/provisioning.dart';
 import '../common/errors.dart';
-import '../platform.dart';
-import '../secret.dart';
-import '../ship_verb.dart';
+import '../common/platform.dart';
+import '../common/secret.dart';
+import '../common/ship_verb.dart';
+import '../vault/audit.dart';
+import '../vault/metadata.dart';
+import '../vault/vault.dart';
 import 'config.dart';
 import 'entries.dart';
 import 'shared.dart';

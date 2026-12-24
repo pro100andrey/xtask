@@ -6,10 +6,10 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../apple_config.dart';
 import '../common/errors.dart';
-import '../platform.dart';
-import '../secret.dart';
+import '../common/platform.dart';
+import '../common/secret.dart';
+import 'config.dart';
 import 'keychain.dart';
 import 'provisioning_profile.dart';
 

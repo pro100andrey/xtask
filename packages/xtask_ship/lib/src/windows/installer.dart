@@ -8,12 +8,12 @@ import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
 import '../common/paths.dart';
+import '../common/platform.dart';
 import '../common/process.dart';
-import '../platform.dart';
-import '../ship_verb.dart';
-import '../windows_config.dart';
-import '../windows_signing.dart';
-import 'windows_msix.dart';
+import '../common/ship_verb.dart';
+import 'config.dart';
+import 'msix.dart';
+import 'signing.dart';
 
 final _wixArchitecturePattern = RegExp(
   r'^(x86|x64|arm64)$',
