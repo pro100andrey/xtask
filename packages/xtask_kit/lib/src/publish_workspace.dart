@@ -316,11 +316,10 @@ bool _needed(
 
 /// `do:` verb publishing multiple workspace packages in topological order.
 ///
-/// The packages are resolved as [pubReady]'s are: [packages] if supplied, else
-/// those after `--`, else the member under `each:`, else the task's directory.
-/// One found the last two ways and saying `publish_to: none` is refused, `2`,
-/// rather than left out: with nothing else named, there would be nothing to
-/// publish, and `0` would say there had been.
+/// The packages are those [packages] names, else those after `--`, and nothing
+/// else: with neither it refuses, `2`. An upload cannot be taken back, so
+/// which packages it is for is said rather than taken from where the task
+/// runs, as [pubReady], which only looks, may do.
 Verb pubPublishWorkspace({
   Iterable<String>? packages,
   WorkspacePublishOptions options = const WorkspacePublishOptions(),
@@ -337,17 +336,16 @@ Verb pubPublishWorkspace({
     );
     return ExitCode.invalidFile;
   }
-  final named = packages != null || context.args.isNotEmpty;
+  if (packages == null && context.args.isEmpty) {
+    context.log(
+      r'name the packages to publish: `packages:` in Dart, or `args: [$all]` '
+      r'(with `all:`) or `args: [$each]` (with `each:`) in the task',
+    );
+    return ExitCode.invalidFile;
+  }
   return publishWorkspace(
     context,
-    targetPackages(context, packages),
-    options: named
-        ? options
-        : WorkspacePublishOptions(
-            policy: options.policy,
-            tag: options.tag,
-            waitForLeaves: options.waitForLeaves,
-            skipPrivate: false,
-          ),
+    packages ?? context.args,
+    options: options,
   );
 };

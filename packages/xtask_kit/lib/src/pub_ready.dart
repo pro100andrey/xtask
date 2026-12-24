@@ -9,7 +9,6 @@ import 'package:xtask/xtask.dart';
 
 import 'changelog.dart';
 import 'package_tests.dart';
-import 'paths.dart';
 import 'pubspec.dart';
 
 /// Options controlling [inspectPubPackage], [checkPubReady], and [pubReady].
@@ -386,6 +385,26 @@ Verb pubReady({
     context.log('usage: pubReady -- <package> [<package> ...]');
     return ExitCode.invalidFile;
   }
-  final targets = targetPackages(context, packages);
+  final targets = _resolveTargetDirectories(context, packages);
   return checkPubReady(context, targets, options: options);
 };
+
+List<String> _resolveTargetDirectories(
+  VerbContext context,
+  Iterable<String>? packages,
+) {
+  if (packages != null) {
+    return packages.toList();
+  }
+  if (context.args.isNotEmpty) {
+    return context.args;
+  }
+  if (context.member case final member?) {
+    return [member];
+  }
+  final rel = p.relative(context.workingDirectory, from: context.root);
+  if (rel.isEmpty || rel == '.') {
+    return const ['.'];
+  }
+  return [p.posix.joinAll(p.split(rel))];
+}

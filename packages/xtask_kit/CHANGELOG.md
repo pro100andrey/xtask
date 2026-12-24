@@ -69,10 +69,6 @@
   command line. A verb of your own that calls one of them with a context that
   has arguments of its own is refused too; `installCli`, `uninstallCli` and
   `publishToPub` take any context.
-- `pubPublishWorkspace` without `packages:` and with nothing after `--` no
-  longer refuses: as `pubReady` does, it takes the member under `each:`, else
-  the task's directory, so `ready` and `publish` name their packages the same
-  way. A package found so that says `publish_to: none` is refused (`2`).
 
 ### Deprecated
 

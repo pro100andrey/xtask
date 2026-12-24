@@ -213,12 +213,11 @@ uploaded and what was not.
 ),
 ```
 
-The packages are found as `pubReady`'s are: those `packages:` names, else those
-after `--`, else the member under `each:`, else the task's directory. With
-`packages:` configured in Dart, `--` arguments are refused with `2`, and so is a
-flag. A package found as the member or the task's directory that says
-`publish_to: none` is refused with `2` rather than skipped, since there would be
-nothing else to publish.
+The packages are those `packages:` names, else those after `--`: a task hands
+them over with `args: [$all]` or `args: [$each]`. With neither, the verb refuses
+with `2`. What only looks may default, as `pubReady` does; what uploads must be
+told. With `packages:` configured in Dart, `--` arguments are refused with `2`,
+and so is a flag.
 
 ## Tagging what went out
 

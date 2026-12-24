@@ -230,12 +230,11 @@ $depLines''');
     );
 
     test(
-      'takes the member under each:, else the task directory, where no '
-      'package is named, and refuses a private one found that way',
+      'refuses a publish that names no package, wherever it runs, before git '
+      'or the registry is asked',
       () async {
         writePkg('packages/base', name: 'base');
-        writePkg('packages/private', name: 'priv', publishTo: 'none');
-        final asked = <String>[];
+        final asked = <Object>[];
         VerbContext at(String directory, {String? member}) => VerbContext(
           args: const [],
           env: const {},
@@ -243,9 +242,14 @@ $depLines''');
           workingDirectory: p.join(root.path, directory),
           member: member,
           log: logged.add,
-          start: (_, {workingDirectory}) async => ExitCode.success,
-          collect: (_, {workingDirectory, timeout}) async =>
-              (exitCode: 0, stdout: '', stderr: ''),
+          start: (argv, {workingDirectory}) async {
+            asked.add(argv);
+            return ExitCode.success;
+          },
+          collect: (argv, {workingDirectory, timeout}) async {
+            asked.add(argv);
+            return (exitCode: 0, stdout: '', stderr: '');
+          },
         );
         final publish = pubPublishWorkspace(
           options: WorkspacePublishOptions(
@@ -258,14 +262,15 @@ $depLines''');
           ),
         );
 
-        expect(await publish(at('packages/base')), ExitCode.success);
-        expect(
-          await publish(at('.', member: 'packages/base')),
-          ExitCode.success,
-        );
-        expect(asked, ['base', 'base']);
-        expect(await publish(at('packages/private')), ExitCode.invalidFile);
-        expect(logged.last, contains('publish_to: none'));
+        for (final context in [
+          at('packages/base'),
+          at('.', member: 'packages/base'),
+          at('.'),
+        ]) {
+          expect(await publish(context), ExitCode.invalidFile);
+          expect(logged.last, contains(r'`args: [$all]`'));
+        }
+        expect(asked, isEmpty);
       },
     );
 
@@ -609,8 +614,6 @@ $depLines''');
             },
       );
 
-      // Nothing named: the task's directory, here a root that is nobody's
-      // package.
       expect(await pubPublishWorkspace()(ctx), ExitCode.invalidFile);
       expect(
         await publishWorkspace(ctx, const ['packages/private_only']),
