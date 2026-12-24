@@ -19,7 +19,9 @@ import 'context.dart';
 import 'errors.dart';
 import 'executables.dart';
 import 'exit_codes.dart';
+import 'expansion.dart';
 import 'model.dart';
+import 'names.dart';
 import 'sets.dart';
 
 /// A body with everything about it decided — `--dry-run`'s *resolved* plan.

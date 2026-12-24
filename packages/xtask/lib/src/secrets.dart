@@ -22,11 +22,10 @@ import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
 import 'boundary.dart' show envPathUnderRoot, leavesRoot;
-import 'markers.dart' show workflowEscaped;
-import 'model.dart' show eachMarker;
+import 'expansion.dart';
+import 'markers.dart';
+import 'model.dart';
 import 'readable.dart' show withoutByteOrderMark;
-import 'report/describe.dart' show quotedInside;
-import 'request.dart' show xtaskFileName;
 
 /// The shortest value that is masked.
 ///
@@ -157,8 +156,6 @@ Secrets readSecrets(
   );
 }
 
-final _marker = RegExp(r'\$(?:all|each)(?![A-Za-z0-9_])');
-
 /// The values the names in [document]'s `secret-env:` have in this run.
 ///
 /// **Every value the name has anywhere in the run**: what [environment] holds
@@ -205,7 +202,7 @@ Secrets secretsIn(
         if (key is String &&
             names.contains(folded(key)) &&
             value is String &&
-            !_marker.hasMatch(value))
+            !anyMarker.hasMatch(value))
           value,
     if (document['tasks'] case final Map<Object?, Object?> tasks)
       for (final task in tasks.values)

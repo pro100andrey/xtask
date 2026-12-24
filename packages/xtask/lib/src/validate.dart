@@ -6,11 +6,13 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'boundary.dart';
-import 'context.dart';
+import 'coherence.dart';
 import 'errors.dart';
+import 'expansion.dart';
 import 'gates.dart';
 import 'graph.dart';
 import 'model.dart';
+import 'names.dart';
 import 'sets.dart';
 import 'unchanged.dart';
 
@@ -92,7 +94,7 @@ ValidationReport validateFile(
   }
 
   for (final task in file.tasks.values) {
-    _checkDoesSomething(task, problems);
+    checkDoesSomething(task, problems);
     _checkVerb(task, knownVerbs, problems);
     _checkSetReferences(task, file, problems);
     // The run's own sentence, asked of the file: the run refuses it before the
@@ -111,35 +113,13 @@ ValidationReport validateFile(
   _checkNoNameCollision(file, problems);
   _checkExclusive(file, problems);
   for (final task in file.tasks.values) {
-    _checkAlone(task, problems);
+    checkAlone(task, problems);
   }
   if (sets != null) {
     _checkSetsExpand(file, sets, problems);
   }
 
   return ValidationReport(List.unmodifiable(problems));
-}
-
-/// A task with no body, nothing to depend on and nothing to continue into is a
-/// task that does nothing.
-///
-/// **`then:` counts.** A task whose whole content is a continuation is
-/// reached, runs nothing of its own, and then runs what follows it — which is
-/// something: `publish then verify`, `verify then notify` runs all three, and
-/// the gate doc/reference.md tells every project to adopt must accept what
-/// the run accepts.
-void _checkDoesSomething(Task task, List<XtaskFormatException> problems) {
-  if (task.body != null || task.needs.isNotEmpty || task.then.isNotEmpty) {
-    return;
-  }
-  problems.add(
-    XtaskFormatException(
-      'task `${task.name}` has no body, no `needs:` and no `then:`, so running '
-      'it does nothing. A gate set gathers tasks; a task that gathers nothing '
-      'is a name with a description attached',
-      task.span,
-    ),
-  );
 }
 
 /// An `in:` that leaves the repository.
@@ -589,15 +569,7 @@ void _checkExclusive(XtaskFile file, List<XtaskFormatException> problems) {
     for (final token in task.exclusive) {
       holders.putIfAbsent(token, () => {}).add(task.name);
     }
-    if (task.serial && task.each == null) {
-      problems.add(
-        XtaskFormatException(
-          'task `${task.name}` is `serial:` and has no `each:`, so there is '
-          'one body and nothing for it to be in order with',
-          task.span,
-        ),
-      );
-    }
+    checkSerial(task, problems);
   }
 
   for (final entry in holders.entries) {
@@ -621,65 +593,6 @@ void _checkExclusive(XtaskFile file, List<XtaskFormatException> problems) {
         'so nothing is being kept apart. Name it in the other task too, or '
         'drop it',
         only.span,
-      ),
-    );
-  }
-}
-
-/// An `alone:` beside a key it leaves with nothing to do.
-///
-/// **The same refusal `serial:` without `each:` gets: a key that does nothing,
-/// said out loud.** Nothing runs beside a task that runs alone, so a token it
-/// holds keeps it apart from nobody, its members are already one at a time,
-/// and there is nothing whose failure could stop it where it stands. Each of
-/// those reads in the file as a guarantee being made, and the next person to
-/// delete `alone:` would believe the one left behind still made it. A task
-/// with no body has nothing of its own to run alone.
-void _checkAlone(Task task, List<XtaskFormatException> problems) {
-  if (!task.runsAlone) {
-    return;
-  }
-  if (task.interactive && task.alone) {
-    problems.add(
-      XtaskFormatException(
-        'task `${task.name}` sets both `interactive:` and `alone:` — '
-        '`interactive:` already runs alone, so `alone:` is redundant. Drop '
-        '`alone:`',
-        task.span,
-      ),
-    );
-  }
-  final label = task.interactive ? 'interactive:' : 'alone:';
-  final idle = <String>[];
-  if (task.body == null && !task.interactive) {
-    idle.add(
-      'has no body, so there is nothing of its own to run with nothing beside '
-      'it. Drop `alone:`',
-    );
-  }
-  if (task.exclusive.isNotEmpty) {
-    idle.add(
-      'holds `exclusive:` tokens, which keep it apart from tasks that already '
-      'cannot run beside it. Drop the tokens',
-    );
-  }
-  if (task.serial) {
-    idle.add(
-      'is `serial:`, which orders members that already run one at a time. '
-      'Drop `serial:`',
-    );
-  }
-  if (task.interruptible) {
-    idle.add(
-      'is `interruptible:`, which lets a failure elsewhere stop it — and '
-      'nothing else is running to fail. Drop `interruptible:`',
-    );
-  }
-  for (final reason in idle) {
-    problems.add(
-      XtaskFormatException(
-        'task `${task.name}` is `$label` and $reason',
-        task.span,
       ),
     );
   }

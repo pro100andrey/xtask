@@ -10,8 +10,7 @@ library;
 
 import 'dart:io';
 
-/// The file, at the repository root .
-const xtaskFileName = 'xtask.yaml';
+import 'model.dart';
 
 /// What an invocation asked for.
 ///

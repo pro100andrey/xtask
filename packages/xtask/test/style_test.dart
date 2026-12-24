@@ -11,7 +11,6 @@ import 'package:xtask/src/markers.dart';
 import 'package:xtask/src/model.dart';
 import 'package:xtask/src/parse.dart';
 import 'package:xtask/src/report.dart';
-import 'package:xtask/src/request.dart';
 import 'package:xtask/src/style.dart';
 
 import 'helpers.dart';

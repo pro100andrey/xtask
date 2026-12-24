@@ -4,6 +4,7 @@ import 'package:yaml/yaml.dart';
 import 'boundary.dart';
 import 'coherence.dart';
 import 'errors.dart';
+import 'expansion.dart';
 import 'model.dart';
 import 'readable.dart';
 
@@ -539,8 +540,6 @@ String _nonEmpty(String value, YamlNode node, String what) {
   throw XtaskFormatException('$what is empty', node.span);
 }
 
-final _topLevelMarker = RegExp(r'\$(?:all|each)(?![A-Za-z0-9_])');
-
 /// The map under [key] — `env:` or `env-paths:`, which hold the same names and
 /// the same text, read by one function so that the two cannot disagree about
 /// either.
@@ -566,26 +565,16 @@ Map<String, String> _env(
   final seen = <String, String>{};
   for (final keyNode in _keyNodes(envMap)) {
     final name = _name(keyNode, 'an environment variable name');
-    if (name.contains('=')) {
-      // `=` is what separates a name from its value in the environment the
-      // child is handed, so a name holding one reaches it as `A=B=x`.
-      throw XtaskFormatException(
-        '`$name` in `$key:`$of has an `=` in it, and an '
-        'environment variable name cannot: it is what separates the name '
-        'from the value',
-        keyNode.span,
-      );
-    }
+    _checkEnvName(name, key, of, keyNode.span);
     if (taskName == null) {
-      if (_topLevelMarker.firstMatch(name) case final match?) {
+      if (anyMarker.firstMatch(name) case final match?) {
         throw XtaskFormatException(
           '`$name` in top-level `env:` writes `${match.group(0)}`, and '
           'a variable name there is looked for as written',
           keyNode.span,
         );
       }
-      final upper = name.toUpperCase();
-      if (seen[upper] case final first?) {
+      if (earlierSpelling(seen, name) case final first?) {
         throw XtaskFormatException(
           'top-level `env:` names one variable twice — `$first` and `$name`, '
           'which Windows reads as one. Keep one (names are compared without '
@@ -593,7 +582,6 @@ Map<String, String> _env(
           keyNode.span,
         );
       }
-      seen[upper] = name;
     }
     final valueNode = envMap.nodes[name]!;
     final value = valueNode.value;
@@ -611,7 +599,7 @@ Map<String, String> _env(
       );
     }
     if (taskName == null) {
-      if (_topLevelMarker.firstMatch(value) case final match?) {
+      if (anyMarker.firstMatch(value) case final match?) {
         throw XtaskFormatException(
           '`$name` in top-level `env:` writes `${match.group(0)}`, and '
           'there is no set or member at the top level for it to stand for',
@@ -642,6 +630,22 @@ Map<String, String> _env(
   return env;
 }
 
+/// Refuses an environment variable name with an `=` in it, wherever one is
+/// written: a key of `env:` or `env-paths:`, or an entry of a list of names.
+///
+/// `=` is what separates a name from its value in the environment the child is
+/// handed, so a name holding one reaches it as `A=B=x`.
+void _checkEnvName(String name, String key, String of, SourceSpan span) {
+  if (name.contains('=')) {
+    throw XtaskFormatException(
+      '`$name` in `$key:`$of has an `=` in it, and an '
+      'environment variable name cannot: it is what separates the name '
+      'from the value',
+      span,
+    );
+  }
+}
+
 /// A list of environment variable names, held to what an `env:` key is.
 ///
 /// **Read by the same function, because it is the same kind of name.** An
@@ -663,14 +667,7 @@ List<String> _envNames(YamlMap map, String key, String? taskName) {
   final names = <String>[];
   for (final entry in node.nodes) {
     final name = _name(entry, 'an environment variable name');
-    if (name.contains('=')) {
-      throw XtaskFormatException(
-        '`$name` in `$key:`$of has an `=` in it, and an '
-        'environment variable name cannot: it is what separates the name '
-        'from the value',
-        entry.span,
-      );
-    }
+    _checkEnvName(name, key, of, entry.span);
     names.add(name);
   }
   return List.unmodifiable(names);

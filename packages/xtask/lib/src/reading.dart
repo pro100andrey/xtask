@@ -16,8 +16,8 @@ import 'errors.dart';
 import 'gates.dart';
 import 'graph.dart';
 import 'model.dart';
+import 'names.dart';
 import 'parse.dart';
-import 'request.dart';
 
 /// The directory holding `xtask.yaml`, looked for from [from] upwards, or
 /// null when neither [from] nor any directory above it has one.
@@ -316,28 +316,3 @@ List<String> gateMembers(String gate, {String? workingDirectory}) {
 List<String> gateMembersOf(XtaskFile file, String gate) => List.unmodifiable([
   for (final task in tasksInGate(file, declaredGate(file, gate))) task.name,
 ]);
-
-/// [gate], if the file declares it.
-///
-/// A gate set that is not declared is a typo, and the answer to a typo must
-/// not be an empty list: `--gate-members ci-analize` printing nothing reads as
-/// "that job checks nothing", which is the failure this whole tool is about.
-/// Whether a DECLARED gate has members is `--validate`'s question, not
-/// this one's.
-String declaredGate(XtaskFile file, String gate) {
-  final known = file.gates.keys.toSet();
-  if (known.contains(gate)) {
-    return gate;
-  }
-  throw XtaskFormatException(
-    'there is no gate set called `$gate`'
-    '${unknownNameHint(gate, known, otherwise: theFileHas(known))}',
-  );
-}
-
-/// What follows an unknown name when nothing is near it: every name there
-/// is, where the list is short enough to be the answer.
-String theFileHas(Iterable<String> known) => known.isEmpty
-    ? ''
-    : ' — this file has '
-          '${(known.toList()..sort()).map((n) => '`$n`').join(', ')}';

@@ -2,7 +2,7 @@
 library;
 
 import '../ci.dart';
-import '../request.dart';
+import '../model.dart';
 
 /// `--check-ci`: what each job runs, and which gate sets nothing runs.
 ///

@@ -2,6 +2,7 @@
 library;
 
 import '../bodies.dart';
+import '../markers.dart';
 
 /// What a task with no body of its own says.
 ///
@@ -86,11 +87,5 @@ String commandLine(String head, List<String> arguments) =>
 String _quoted(String word) => word.isEmpty || _needsQuotes.hasMatch(word)
     ? "'${quotedInside(word)}'"
     : word;
-
-/// What [word] becomes between the quotes [commandLine] puts around it.
-///
-/// Public for the reason `workflowEscaped` is: `secrets.dart` masks a value
-/// in every form the engine prints it in, and `it's` is printed `it\'s`.
-String quotedInside(String word) => word.replaceAll("'", r"\'");
 
 final _needsQuotes = RegExp(r'''[\s'"]''');

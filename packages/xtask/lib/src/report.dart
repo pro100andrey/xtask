@@ -9,7 +9,7 @@ library;
 export 'outcome.dart';
 export 'report/ci.dart' show refusals, workflow;
 export 'report/describe.dart'
-    show commandLine, describe, keepsUnchanged, nothingToRun, quotedInside;
+    show commandLine, describe, keepsUnchanged, nothingToRun;
 export 'report/graph.dart'
     show Fan, Members, MembersNotYet, NoMembers, graph, graphMembersNamed, why;
 export 'report/listing.dart' show grouping, listing, validated;

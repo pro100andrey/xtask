@@ -23,6 +23,7 @@ import 'gates.dart';
 import 'graph.dart';
 import 'markers.dart';
 import 'model.dart';
+import 'names.dart';
 import 'primitives.dart';
 import 'reading.dart';
 import 'report.dart' as report;

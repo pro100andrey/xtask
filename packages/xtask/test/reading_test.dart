@@ -15,8 +15,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/cli.dart' show runCli;
 import 'package:xtask/src/executables.dart';
+import 'package:xtask/src/model.dart';
 import 'package:xtask/src/process.dart';
-import 'package:xtask/src/request.dart' show xtaskFileName;
 import 'package:xtask/xtask.dart';
 
 import 'helpers.dart';
