@@ -7,7 +7,9 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 // From `src/` until the library exports it — what this test needs is the
 // verb, not where the package chooses to show it.
+import 'package:xtask_kit/src/changelog.dart';
 import 'package:xtask_kit/src/publish.dart';
+import 'package:xtask_kit/src/pubspec.dart';
 
 const _package = PubPackage(
   'packages/demo',

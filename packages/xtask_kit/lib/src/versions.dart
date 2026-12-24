@@ -8,9 +8,9 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'changelog.dart';
 import 'markdown.dart';
 import 'paths.dart';
-import 'publish.dart';
 import 'pubspec.dart';
 
 /// Semantic bump granularity for [nextVersion] and [parseNextVersion].
@@ -341,10 +341,10 @@ Future<int> verifyVersions(
       continue;
     }
     try {
-      final manifest = readPubspec(pubspecFile.readAsStringSync());
-      manifests[dir] = manifest;
-      final name = manifest['name'];
-      final rawVersion = manifest['version'];
+      final manifest = PackageManifest.read(pubspecFile.readAsStringSync());
+      manifests[dir] = manifest.fields;
+      final name = manifest.name;
+      final rawVersion = manifest.version;
       if (name is! String || name.trim().isEmpty) {
         invalidManifests.add('$dir: missing `name:` in pubspec.yaml');
         continue;
@@ -528,10 +528,7 @@ Future<int> applyVersionBump(
 
   String? normalizedChangelog;
   if (updateChangelog) {
-    normalizedChangelog = normalizeRelativePosixPath(
-      changelog,
-      allowDot: false,
-    );
+    normalizedChangelog = changelogPath(changelog);
     if (normalizedChangelog == null) {
       context.log('invalid changelog path `$changelog`');
       return ExitCode.invalidFile;
@@ -560,15 +557,15 @@ Future<int> applyVersionBump(
       );
       return ExitCode.invalidFile;
     }
-    final Map<Object?, Object?> manifest;
+    final PackageManifest manifest;
     try {
-      manifest = readPubspec(text);
+      manifest = PackageManifest.read(text);
     } on FormatException catch (error) {
       context.log('$dir: invalid pubspec.yaml: ${error.message}');
       return ExitCode.invalidFile;
     }
-    final name = manifest['name'];
-    final rawVersion = manifest['version'];
+    final name = manifest.name;
+    final rawVersion = manifest.version;
     if (name is! String ||
         name.trim().isEmpty ||
         rawVersion is! String ||

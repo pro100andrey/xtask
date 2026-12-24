@@ -15,6 +15,7 @@
 library;
 
 export 'src/bash.dart' show bashScript, findBash, findGitBash, runBashScript;
+export 'src/changelog.dart' show changelogEntry, changelogNames;
 export 'src/cli.dart'
     show
         CliPlaces,
@@ -66,8 +67,6 @@ export 'src/publish.dart'
         RegistryProbe,
         RegistryUnavailable,
         askRegistry,
-        changelogNames,
-        manifestField,
         needsUnserved,
         pubGetProbe,
         pubPublish,
@@ -83,13 +82,9 @@ export 'src/publish_workspace.dart'
         pubPublishWorkspace,
         publishWorkspace,
         workspacePublishOrder;
+export 'src/pubspec.dart' show manifestField;
 export 'src/release_tag.dart'
-    show
-        changelogEntry,
-        pubTagRelease,
-        releaseTag,
-        releaseTagPattern,
-        tagRelease;
+    show pubTagRelease, releaseTag, releaseTagPattern, tagRelease;
 export 'src/replace.dart'
     show
         EarlierInstall,

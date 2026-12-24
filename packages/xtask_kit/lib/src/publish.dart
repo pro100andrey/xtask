@@ -10,10 +10,9 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'changelog.dart';
 import 'env.dart';
-import 'markdown.dart';
 import 'package_tests.dart';
-import 'paths.dart';
 import 'pubspec.dart';
 import 'release_tag.dart';
 
@@ -228,7 +227,6 @@ Set<String> servedVersions(String body) {
   }
 }
 
-final _pubPackageName = RegExp(r'^[a-z_][a-z0-9_]*$');
 final _unsafeYamlValue = RegExp(r"[\r\n']");
 
 /// A [RegistryProbe] resolving `<package>` in a throwaway scratch `PUB_CACHE`
@@ -243,7 +241,7 @@ RegistryProbe pubGetProbe(
   String sdkConstraint = '>=3.0.0 <4.0.0',
   Duration timeout = const Duration(seconds: 60),
 }) => (registry, package) {
-  if (!_pubPackageName.hasMatch(package)) {
+  if (!packageNamePattern.hasMatch(package)) {
     return Future<Set<String>>.error(
       RegistryUnavailable('invalid package name `$package`'),
     );
@@ -522,10 +520,10 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
   final bool flutter;
   try {
     text = pubspec.readAsStringSync();
-    final manifest = readPubspec(text);
-    name = _manifestString(manifest, 'name');
-    version = _manifestString(manifest, 'version');
-    publishTo = _manifestString(manifest, 'publish_to');
+    final manifest = PackageManifest.read(text);
+    name = manifest.string('name');
+    version = manifest.string('version');
+    publishTo = manifest.string('publish_to');
     flutter = usesFlutter(text);
   } on FormatException catch (error) {
     context.log('${pubspec.path}: ${error.message}');
@@ -552,15 +550,9 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     );
     return (code: ExitCode.invalidFile, uploaded: false);
   }
-  final normalizedChangelog = normalizeRelativePosixPath(
-    package.changelog,
-    allowDot: false,
-  );
+  final normalizedChangelog = changelogPath(package.changelog);
   if (package.requireChangelog && normalizedChangelog == null) {
-    context.log(
-      'invalid changelog path `${package.changelog}`: must stay inside '
-      'the package',
-    );
+    context.log(changelogPathRefusal(package.changelog));
     return (code: ExitCode.invalidFile, uploaded: false);
   }
   // Where pub uploads it, in pub's order: a registry asked other than the
@@ -1214,34 +1206,6 @@ List<String>? publishedFiles(String dryRun) {
   }
   return files.isEmpty ? null : files;
 }
-
-/// Whether [text], a changelog, names [version] in a heading — `## 1.2.0`,
-/// `## [1.2.0] - 2026-10-23`, `# v1.2.0`.
-///
-/// In a heading only, and only as a whole: a line mentioning the version in
-/// passing is not the entry for it, and `1.2.0-dev.1` is another version.
-bool changelogNames(String text, String version) => markdownHeadings(
-  text,
-).any((heading) => headingNamesVersion(heading.line, version));
-
-String? _manifestString(Map<Object?, Object?> manifest, String key) =>
-    switch (manifest[key]) {
-      null => null,
-      final String value => value,
-      _ => throw FormatException('`$key:` is not a string'),
-    };
-
-/// The value of the top-level [key] in [text], a `pubspec.yaml`, or null
-/// where it has none.
-///
-/// **Parsed as YAML, the way pub reads it**, so a value quoted, folded or
-/// written in flow style means here what it means to pub. Throws a
-/// [FormatException] where [text] is not YAML or not a map, and where the
-/// value is something other than a string — `version: 1.0` is a number, and
-/// pub refuses it; reading it back as text would let a publish start on a
-/// manifest pub will not take.
-String? manifestField(String text, String key) =>
-    _manifestString(readPubspec(text), key);
 
 Future<void> _cancellableDelay(
   Duration delay,

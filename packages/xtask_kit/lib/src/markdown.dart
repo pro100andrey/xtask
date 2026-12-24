@@ -119,19 +119,3 @@ int _leadingSpaces(String line) {
   }
   return i;
 }
-
-/// Whether ATX [headingLine] contains [version] (or `v$version`) as a whole
-/// version token after stripping CommonMark opening and optional closing `#`s.
-bool headingNamesVersion(String headingLine, String version) {
-  if (version.isEmpty) {
-    return false;
-  }
-  final content = headingLine
-      .replaceFirst(RegExp(r'^ {0,3}#{1,6}(?:[ \t]+|$)'), '')
-      .replaceFirst(RegExp(r'(?:^|[ \t]+)#+[ \t]*$'), '');
-  final escaped = RegExp.escape(version);
-  return RegExp(
-    '(?<![0-9A-Za-z_.+\\-#])v?$escaped'
-    r'(?:(?![0-9A-Za-z_.+\-#])|(?=\.(?:\s|$)))',
-  ).hasMatch(content);
-}

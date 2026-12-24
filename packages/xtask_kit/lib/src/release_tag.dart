@@ -9,9 +9,9 @@ import 'dart:convert';
 
 import 'package:xtask/xtask.dart';
 
-import 'markdown.dart';
+import 'changelog.dart';
 import 'paths.dart';
-import 'publish.dart' show manifestField;
+import 'pubspec.dart';
 
 /// The tag of a package's version where a repository publishes several
 /// packages, each on its own: `xtask_kit-v0.2.0`. The form pub.dev's
@@ -30,34 +30,6 @@ String releaseTag(String pattern, String name, String version) {
   return pattern
       .replaceAll('{{name}}', name)
       .replaceAll('{{version}}', version);
-}
-
-/// What [text], a changelog, says under its heading of [version] — the lines
-/// after it, up to the next heading of its level or above, trimmed — or null
-/// where no heading names [version] as [changelogNames] reads one.
-String? changelogEntry(String text, String version) {
-  final lines = markdownLines(text);
-  int? startLine;
-  int? startLevel;
-  int? endLine;
-  for (final (:lineIndex, :level, :line) in markdownHeadingsInLines(lines)) {
-    if (startLine == null) {
-      if (headingNamesVersion(line, version)) {
-        startLine = lineIndex;
-        startLevel = level;
-      }
-    } else if (level <= startLevel!) {
-      endLine = lineIndex;
-      break;
-    }
-  }
-  if (startLine == null) {
-    return null;
-  }
-  return lines
-      .sublist(startLine + 1, endLine ?? lines.length)
-      .join('\n')
-      .trim();
 }
 
 /// `do:` a verb tagging a version published before: its arguments are the
@@ -133,10 +105,7 @@ Future<int> tagRelease(
     return ExitCode.invalidFile;
   }
   final normalized = _normalizedDirectory(directory)!;
-  final normalizedChangelog = normalizeRelativePosixPath(
-    changelog,
-    allowDot: false,
-  )!;
+  final normalizedChangelog = changelogPath(changelog)!;
   Future<Captured> git(List<String> args) =>
       context.capture(['git', ...args], workingDirectory: context.root);
 
@@ -345,8 +314,8 @@ String? _settingsRefusal(
   if (_normalizedDirectory(directory) == null) {
     return 'invalid directory `$directory`: must stay inside the repository';
   }
-  if (normalizeRelativePosixPath(changelog, allowDot: false) == null) {
-    return 'invalid changelog path `$changelog`: must stay inside the package';
+  if (changelogPath(changelog) == null) {
+    return changelogPathRefusal(changelog);
   }
   return null;
 }

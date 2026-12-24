@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'changelog.dart';
 import 'paths.dart';
 import 'publish.dart';
 import 'pubspec.dart';
@@ -109,21 +110,21 @@ List<_WorkspacePackage> _orderedWorkspace(
     if (!pubspecFile.existsSync()) {
       throw FormatException('no pubspec.yaml in `$rawDir`');
     }
-    final Map<Object?, Object?> manifest;
+    final PackageManifest manifest;
     try {
-      manifest = readPubspec(pubspecFile.readAsStringSync());
+      manifest = PackageManifest.read(pubspecFile.readAsStringSync());
     } on FileSystemException catch (error) {
       throw FormatException(
         'cannot read `$rawDir/pubspec.yaml`: '
         '${error.osError?.message ?? error.message}',
       );
     }
-    final name = manifest['name'];
+    final name = manifest.name;
     if (name is! String || name.trim().isEmpty) {
       throw FormatException('`$rawDir/pubspec.yaml` declares no `name:`');
     }
-    final publishTo = manifest['publish_to'];
-    if (publishTo == 'none') {
+    final publishTo = manifest.publishTo;
+    if (manifest.isPrivate) {
       if (skipPrivate) {
         continue;
       }
@@ -138,7 +139,7 @@ List<_WorkspacePackage> _orderedWorkspace(
       );
     }
     if (validateManifests) {
-      final rawVersion = manifest['version'];
+      final rawVersion = manifest.version;
       if (rawVersion is! String ||
           rawVersion.trim().isEmpty ||
           rawVersion != rawVersion.trim()) {
@@ -159,7 +160,8 @@ List<_WorkspacePackage> _orderedWorkspace(
       throw FormatException('duplicate workspace package name `$name`');
     }
     final deps = <String>{};
-    if (manifest['dependencies'] case final Map<Object?, Object?> rawDeps) {
+    if (manifest.fields['dependencies']
+        case final Map<Object?, Object?> rawDeps) {
       for (final key in rawDeps.keys) {
         if (key is String) {
           deps.add(key);
@@ -236,15 +238,9 @@ Future<int> publishWorkspace(
     context.log('no packages specified to publish');
     return ExitCode.invalidFile;
   }
-  final normalizedChangelog = normalizeRelativePosixPath(
-    options.changelog,
-    allowDot: false,
-  );
+  final normalizedChangelog = changelogPath(options.changelog);
   if (normalizedChangelog == null) {
-    context.log(
-      'invalid changelog path `${options.changelog}`: must stay inside '
-      'the package',
-    );
+    context.log(changelogPathRefusal(options.changelog));
     return ExitCode.invalidFile;
   }
 
