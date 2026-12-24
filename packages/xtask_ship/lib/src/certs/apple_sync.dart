@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
 
+import '../apple/openssl.dart';
 import '../apple_provisioning.dart';
 import '../cert_vault.dart';
 import '../common/errors.dart';
