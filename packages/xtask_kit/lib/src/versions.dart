@@ -512,9 +512,14 @@ Verb checkVersions({
   );
 };
 
-/// Atomically bumps versions across every package in [packages] and every
-/// file in [extraFiles] according to [spec] (`major`, `minor`, `patch`, or an
-/// explicit semver string).
+/// Bumps versions across every package in [packages] and every file in
+/// [extraFiles] according to [spec] (`major`, `minor`, `patch`, or an explicit
+/// semver string).
+///
+/// Nothing is written until every change has been worked out. The files are
+/// then written one at a time, and where one cannot be, those already written
+/// are put back as far as they can be: a run killed between two writes leaves
+/// some bumped and some not.
 Future<int> applyVersionBump(
   VerbContext context, {
   required Iterable<String> packages,

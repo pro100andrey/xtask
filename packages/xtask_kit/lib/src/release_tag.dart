@@ -244,9 +244,8 @@ Future<int> tagRelease(
     context.log('tagged $release at $sha as $label');
   }
 
-  // on the remote: the same, the commit read from the peeled line
-  // the peeled line, the commit an annotated tag is at, is listed only
-  // where it is asked for by name too
+  // on the remote: the same. The peeled line, the commit an annotated tag is
+  // at, is listed only where it is asked for by name too.
   final listed = await git([
     'ls-remote',
     '--tags',

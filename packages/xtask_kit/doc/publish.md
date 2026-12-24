@@ -52,6 +52,10 @@ before it the verb checks:
   name is here at another commit. The remote itself is not asked before the
   upload.
 
+`pubPublish` takes no argument after `--`: one is refused with `2`, so a
+`--dry-run` written there does not publish. The engine's own `--dry-run`, before
+the task's name, plans and runs nothing.
+
 ## Publishing only what was bumped
 
 A task that publishes every package of a repository, where a release bumps
@@ -209,8 +213,12 @@ uploaded and what was not.
 ),
 ```
 
-When `packages:` is configured in Dart, extra `--` arguments on the CLI are
-refused with `2`; leave `packages:` unset to pass package directories after `--`.
+The packages are found as `pubReady`'s are: those `packages:` names, else those
+after `--`, else the member under `each:`, else the task's directory. With
+`packages:` configured in Dart, `--` arguments are refused with `2`, and so is a
+flag. A package found as the member or the task's directory that says
+`publish_to: none` is refused with `2` rather than skipped, since there would be
+nothing else to publish.
 
 ## Tagging what went out
 

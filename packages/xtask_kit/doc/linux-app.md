@@ -81,8 +81,13 @@ into `~/.local/lib/<binary>` — a file, or a link pipx, `uv tool` or another
 installer made, is somebody else's, and replacing it would destroy it. A link
 into the app's own directory is the earlier install's, dangling or not. It
 refuses as well a `~/.local/lib/<binary>` that has no `.xtask_kit` naming the
-app — an app unpacked there by hand, say — rather than replace it whole. Every
-refusal answers `1`, as does a copy that fails; `0` is an app installed.
+app — an app unpacked there by hand, say — rather than replace it whole.
+
+`2` is a mistake in what was asked: an argument after `--`, which neither verb
+takes, a `contents:` that leaves out the executable, or an icon that would go
+outside the theme. Every other refusal answers `1`, as does a copy that fails,
+and an uninstall that cannot remove a file, which names it; `0` is an app
+installed, or removed.
 
 ## An install from before the kit
 

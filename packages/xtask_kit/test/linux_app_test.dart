@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/xtask_kit.dart';
+import 'package:xtask_kit/src/linux_app.dart' show installedDesktopEntry;
+import 'package:xtask_kit/src/ownership.dart' show ownerMark;
+import 'package:xtask_kit/xtask_kit.dart' hide installedDesktopEntry, ownerMark;
 
 const _app = LinuxApp(
   binary: 'demo',
@@ -103,8 +105,11 @@ void main() {
     late Directory home;
     late List<String> said;
 
-    VerbContext context({Map<String, String>? env}) => VerbContext(
-      args: const [],
+    VerbContext context({
+      Map<String, String>? env,
+      List<String> args = const [],
+    }) => VerbContext(
+      args: args,
       env: env ?? {'HOME': home.path, 'PATH': ''},
       root: root.path,
       workingDirectory: root.path,
@@ -265,7 +270,7 @@ void main() {
         desktopEntry: 'packaging/dev.example.demo.desktop',
         icons: IconFiles({'../../../.bashrc': 'packaging/icon.png'}),
       );
-      expect(await linuxAppInstall(escaping)(context()), ExitCode.taskFailed);
+      expect(await linuxAppInstall(escaping)(context()), ExitCode.invalidFile);
       expect(said.single, contains('outside the theme'));
     });
 
@@ -297,12 +302,24 @@ void main() {
           contents: contents,
         );
 
+    test('takes no `--` arguments, and neither does the uninstall', () async {
+      bundle();
+      for (final verb in [linuxAppInstall(_app), linuxAppUninstall(_app)]) {
+        expect(
+          await verb(context(args: const ['--prefix', '/opt'])),
+          ExitCode.invalidFile,
+        );
+        expect(said.last, contains('`--prefix /opt`'));
+      }
+      expect(home.listSync(), isEmpty);
+    });
+
     test('refuses contents that leave out the executable', () async {
       bundle();
 
       expect(
         await linuxAppInstall(staging(['lib', 'data']))(context()),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
       expect(said.single, contains('`contents:` leaves out demo'));
       expect(home.listSync(), isEmpty);
@@ -522,10 +539,8 @@ void main() {
         addTearDown(() => Process.runSync('chmod', ['755', stuck.path]));
 
         final app = adopting(const EarlierInstall(linked: true));
-        await expectLater(
-          linuxAppUninstall(app)(context()),
-          throwsA(isA<FileSystemException>()),
-        );
+        expect(await linuxAppUninstall(app)(context()), ExitCode.taskFailed);
+        expect(said.last, endsWith('fix that and uninstall again'));
         expect(File(p.join(places.app, ownerMark)).existsSync(), isTrue);
 
         Process.runSync('chmod', ['755', stuck.path]);

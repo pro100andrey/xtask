@@ -16,8 +16,8 @@ import 'ownership.dart';
 /// naming why, where it exists without [owner]'s mark ([notOurDirectory]) —
 /// an app unpacked there by hand, another installer's — unless [adopt] shows
 /// it to be an earlier install's, by [links] or its files; and the fresh one
-/// is marked before it is swapped in ([markDirectory]), so the next run knows
-/// it.
+/// is marked before it is swapped in (a `.xtask_kit` file in it), so the next
+/// run knows it.
 ///
 /// **Only its own leftovers are cleared.** The two directories the swap goes
 /// through are `<into>.xtask_kit-new-<time>` and `<into>.xtask_kit-old-<time>`.

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'args.dart';
 import 'bundle_conflicts.dart';
 import 'dart_cli.dart';
 import 'held_files.dart';
@@ -32,11 +33,11 @@ String? _notOurDirectory(DartCli cli, CliPlaces places) => notOurDirectory(
 
 /// `do:` a verb installing [cli] for whoever runs it ([installCli]).
 Verb cliInstall(DartCli cli) =>
-    (context) => installCli(context, cli);
+    (context) async => refusedArgs(context) ?? await installCli(context, cli);
 
 /// `do:` a verb removing what [cliInstall] laid down ([uninstallCli]).
 Verb cliUninstall(DartCli cli) =>
-    (context) => uninstallCli(context, cli);
+    (context) async => refusedArgs(context) ?? await uninstallCli(context, cli);
 
 /// Installs [cli] for whoever runs [context]'s task, and answers with an
 /// [ExitCode]. A function as well as a verb, for a project whose install does
@@ -44,7 +45,7 @@ Verb cliUninstall(DartCli cli) =>
 ///
 /// - every bundle's `bin/` and `lib/` into `~/.local/share/<name>`, replacing
 ///   what an earlier install put there, and marked as [DartCli.name]'s
-///   ([markDirectory]);
+///   (by a `.xtask_kit` file in it);
 /// - each command at `~/.local/bin/<command>`: a link to its executable on
 ///   POSIX, a copy on Windows — no symlink without developer mode — with the
 ///   libraries copied to `~/.local/lib`, where the copy looks for them.
@@ -125,6 +126,10 @@ Future<int> installCliOn(
       );
       return ExitCode.taskFailed;
     }
+  }
+  if (unknownForbiddenBundle(cli) case final why?) {
+    context.log(why);
+    return ExitCode.invalidFile;
   }
   if (forbiddenLibrary(cli, context) ??
           conflictingFiles(bundles, 'bin') ??

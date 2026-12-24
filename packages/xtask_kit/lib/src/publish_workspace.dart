@@ -1,4 +1,6 @@
 /// Dependency-ordered publishing of multi-package workspaces.
+///
+/// @docImport 'pub_ready.dart';
 library;
 
 import 'dart:io';
@@ -313,6 +315,12 @@ bool _needed(
 }
 
 /// `do:` verb publishing multiple workspace packages in topological order.
+///
+/// The packages are resolved as [pubReady]'s are: [packages] if supplied, else
+/// those after `--`, else the member under `each:`, else the task's directory.
+/// One found the last two ways and saying `publish_to: none` is refused, `2`,
+/// rather than left out: with nothing else named, there would be nothing to
+/// publish, and `0` would say there had been.
 Verb pubPublishWorkspace({
   Iterable<String>? packages,
   WorkspacePublishOptions options = const WorkspacePublishOptions(),
@@ -329,9 +337,17 @@ Verb pubPublishWorkspace({
     );
     return ExitCode.invalidFile;
   }
+  final named = packages != null || context.args.isNotEmpty;
   return publishWorkspace(
     context,
-    packages ?? context.args,
-    options: options,
+    targetPackages(context, packages),
+    options: named
+        ? options
+        : WorkspacePublishOptions(
+            policy: options.policy,
+            tag: options.tag,
+            waitForLeaves: options.waitForLeaves,
+            skipPrivate: false,
+          ),
   );
 };

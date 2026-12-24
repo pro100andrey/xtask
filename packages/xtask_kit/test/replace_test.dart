@@ -6,8 +6,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/src/ownership.dart' show deleteMarkLast;
-import 'package:xtask_kit/xtask_kit.dart';
+import 'package:xtask_kit/src/ownership.dart' show deleteMarkLast, ownerMark;
+import 'package:xtask_kit/xtask_kit.dart' hide ownerMark;
 
 void main() {
   late Directory root;

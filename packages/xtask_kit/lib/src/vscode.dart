@@ -18,6 +18,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'args.dart';
 import 'env.dart';
 import 'paths.dart';
 
@@ -96,7 +97,8 @@ Verb vsCodeUninstall(VsCodeExtension extension) =>
 /// The question an install leaves open: the build is in *a* profile, and
 /// whether it is in the one the person has open is what this answers.
 Verb vsCodeProfiles(VsCodeExtension extension) =>
-    (context) => _profiles(context, extension);
+    (context) async =>
+        refusedArgs(context) ?? await _profiles(context, extension);
 
 /// Installs [extension]'s built VSIX into the profile the person names, and
 /// answers with an [ExitCode]. A function as well as a verb, for a project
@@ -110,30 +112,26 @@ Verb vsCodeProfiles(VsCodeExtension extension) =>
 /// and without it `code` declines to reinstall a version it has, which reads
 /// as "my change did nothing".
 ///
-/// It refuses, naming why, without `code` on `PATH` (`3`), for a profile that
-/// does not exist, for an argument it does not know, and when the manifest or
-/// the VSIX is not there.
+/// It refuses, naming why, without `code` on `PATH` (`3`), for an argument it
+/// does not know or a manifest it cannot read (`2`), and for a profile that
+/// does not exist or a VSIX not built yet (`1`).
 Future<int> installVsCodeExtension(
   VerbContext context,
   VsCodeExtension extension,
 ) async {
-  if (_noCode(context) case final refused?) {
+  final (:code, :manifest) = _prepare(context, extension);
+  if (manifest == null) {
+    return code;
+  }
+  final (:profile, :refused) = _profile(context);
+  if (refused != null) {
     return refused;
   }
-  final (:profile, :refusal) = _profile(context);
-  if (refusal != null) {
-    context.log(refusal);
-    return ExitCode.taskFailed;
-  }
-  final manifest = _manifest(context, extension);
-  if (manifest.refusal case final why?) {
-    context.log(why);
-    return ExitCode.taskFailed;
-  }
-  final read = manifest.manifest!;
-  final vsix = context.file(p.join(extension.directory, read.vsix));
+  final vsix = context.file(p.join(extension.directory, manifest.vsix));
   if (!vsix.existsSync()) {
-    context.log('there is no ${read.vsix} at ${vsix.path} — build it first');
+    context.log(
+      'there is no ${manifest.vsix} at ${vsix.path} — build it first',
+    );
     return ExitCode.taskFailed;
   }
   if (profile == null) {
@@ -155,7 +153,7 @@ Future<int> installVsCodeExtension(
     return ExitCode.taskFailed;
   }
   context.log(
-    '✓ ${read.id} ${read.version} installed into ${_where(profile)} — '
+    '✓ ${manifest.id} ${manifest.version} installed into ${_where(profile)} — '
     "now run 'Developer: Reload Window'",
   );
   return ExitCode.success;
@@ -173,20 +171,15 @@ Future<int> uninstallVsCodeExtension(
   VerbContext context,
   VsCodeExtension extension,
 ) async {
-  if (_noCode(context) case final refused?) {
+  final (:code, :manifest) = _prepare(context, extension);
+  if (manifest == null) {
+    return code;
+  }
+  final (:profile, :refused) = _profile(context);
+  if (refused != null) {
     return refused;
   }
-  final (:profile, :refusal) = _profile(context);
-  if (refusal != null) {
-    context.log(refusal);
-    return ExitCode.taskFailed;
-  }
-  final manifest = _manifest(context, extension);
-  if (manifest.refusal case final why?) {
-    context.log(why);
-    return ExitCode.taskFailed;
-  }
-  final id = manifest.manifest!.id;
+  final id = manifest.id;
   final installed = await installedVersion(context, id, profile: profile);
   if (installed.refusal case final why?) {
     context.log(why);
@@ -316,45 +309,26 @@ ProfileNames readProfileNames(Map<String, String> environment) {
   }
 }
 
-/// `3`, said, where `code` is not on `PATH`; null where it is.
-///
-/// Asked before anything else, so the person learns the one thing that
-/// needs installing rather than a profile or a VSIX that would not have
-/// helped.
-int? _noCode(VerbContext context) {
-  if (context.which('code') != null) {
-    return null;
-  }
-  context.log(
-    'the `code` command is not on PATH.\n'
-    '  In VS Code: Command Palette → Shell Command: Install "code" command '
-    'in PATH.',
-  );
-  return ExitCode.missingTool;
-}
-
 /// The profile the person named — `--profile <name>` after `--` over
-/// `PROFILE` — null for none; or why it is refused.
+/// `PROFILE` — null for none; or the code it is refused with, said why.
 ///
 /// A name that cannot be checked is used, with a warning: failing to read
 /// VS Code's list is not evidence of a typo.
-({String? profile, String? refusal}) _profile(VerbContext context) {
+({String? profile, int? refused}) _profile(VerbContext context) {
   var profile = envValue(context.env, 'PROFILE', windows: Platform.isWindows);
   final args = context.args;
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--profile' && i + 1 < args.length) {
       profile = args[++i];
     } else {
-      return (
-        profile: null,
-        refusal:
-            'unknown argument `${args[i]}` — this verb takes '
-            '`--profile <name>`',
+      context.log(
+        'unknown argument `${args[i]}` — this verb takes `--profile <name>`',
       );
+      return (profile: null, refused: ExitCode.invalidFile);
     }
   }
   if (profile == null || profile.isEmpty) {
-    return (profile: null, refusal: null);
+    return (profile: null, refused: null);
   }
   final known = readProfileNames(context.env);
   if (known.unreadable case final why?) {
@@ -362,17 +336,40 @@ int? _noCode(VerbContext context) {
       '⚠ could not read the profile list ($why) — using "$profile" '
       'unverified. If it does not exist, VS Code will create it empty.',
     );
-    return (profile: profile, refusal: null);
+    return (profile: profile, refused: null);
   }
   if (known.names.contains(profile)) {
-    return (profile: profile, refusal: null);
+    return (profile: profile, refused: null);
   }
-  return (
-    profile: null,
-    refusal:
-        'there is no VS Code profile named "$profile" — `code` would create '
-        'it empty. Known:\n${known.names.map((n) => '  $n').join('\n')}',
+  context.log(
+    'there is no VS Code profile named "$profile" — `code` would create '
+    'it empty. Known:\n${known.names.map((n) => '  $n').join('\n')}',
   );
+  return (profile: null, refused: ExitCode.taskFailed);
+}
+
+/// What every verb here needs before it does anything: `code` on `PATH` and
+/// [extension]'s manifest. A null manifest is a refusal, said, with `code`
+/// what to answer.
+({int code, VsCodeManifest? manifest}) _prepare(
+  VerbContext context,
+  VsCodeExtension extension,
+) {
+  // `code` first, so the person learns the one thing that needs installing
+  // rather than a profile or a VSIX that would not have helped.
+  if (context.which('code') == null) {
+    context.log(
+      'the `code` command is not on PATH.\n'
+      '  In VS Code: Command Palette → Shell Command: Install "code" command '
+      'in PATH.',
+    );
+    return (code: ExitCode.missingTool, manifest: null);
+  }
+  final (:manifest, :refusal) = _manifest(context, extension);
+  if (refusal != null) {
+    context.log(refusal);
+  }
+  return (code: ExitCode.invalidFile, manifest: manifest);
 }
 
 /// [extension]'s manifest, or why it could not be read.
@@ -424,15 +421,11 @@ int? _noCode(VerbContext context) {
 }
 
 Future<int> _profiles(VerbContext context, VsCodeExtension extension) async {
-  if (_noCode(context) case final refused?) {
-    return refused;
+  final (:code, :manifest) = _prepare(context, extension);
+  if (manifest == null) {
+    return code;
   }
-  final manifest = _manifest(context, extension);
-  if (manifest.refusal case final why?) {
-    context.log(why);
-    return ExitCode.taskFailed;
-  }
-  final id = manifest.manifest!.id;
+  final id = manifest.id;
   final known = readProfileNames(context.env);
   if (known.unreadable case final why?) {
     context.log('⚠ $why — listing the Default profile only');

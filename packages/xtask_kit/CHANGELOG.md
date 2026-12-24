@@ -55,9 +55,42 @@
   constraint a version served already satisfies is no longer waited for, up to
   ten minutes for nothing; `waitForLeaves: true` waits for every package.
 
+- **Breaking:** a request that is wrong before anything runs answers `2`
+  everywhere, where some verbs answered `1`: `vsCodeInstall`,
+  `vsCodeUninstall` and `vsCodeProfiles` for a `package.json` that is missing,
+  unreadable, not JSON or without `publisher`, `name` or `version`, and
+  `vsCodeInstall` and `vsCodeUninstall` for an argument other than
+  `--profile <name>`; `linuxAppInstall` for an icon that would go outside the
+  theme; `cliInstall` for a `forbiddenLibraries:` naming a bundle that is not
+  in `bundles:`. A script that tested for `1` there is to test for `2`.
+- **Breaking:** `linuxAppInstall`, `linuxAppUninstall`, `cliInstall`,
+  `cliUninstall`, `vsCodeProfiles` and `pubPublish` refuse (`2`) any argument
+  after `--`, which they used to ignore. Take it out of `args:` or off the
+  command line. A verb of your own that calls one of them with a context that
+  has arguments of its own is refused too; `installCli`, `uninstallCli` and
+  `publishToPub` take any context.
+- `pubPublishWorkspace` without `packages:` and with nothing after `--` no
+  longer refuses: as `pubReady` does, it takes the member under `each:`, else
+  the task's directory, so `ready` and `publish` name their packages the same
+  way. A package found so that says `publish_to: none` is refused (`2`).
+
+### Deprecated
+
+Names that are the package's own workings are deprecated, and the next minor
+version removes them: `servedVersions`, `publishedFiles`, `uncommittedRefusal`
+and `untrackedRefusal` (`pubPublish` and `publishToPub` do this);
+`profileArgs`, `installedVersion`, `readProfileNames`, `vsCodeUserDir`,
+`ProfileNames` and `VsCodeManifest` (`vsCodeInstall`, `vsCodeUninstall` and
+`vsCodeProfiles` do this); `markDirectory`, `ownerMark`, `notALink`,
+`pointLink`, `installedDesktopEntry` and `missingFromBundle` (`linuxAppInstall`
+and `cliInstall` do this). Nothing replaces one used on its own: copy what you
+need into your project.
+
 ### Fixed
 
-- `linuxAppInstall` refuses (`1`, before anything is written) a `contents:`
+- `linuxAppUninstall` that cannot remove a file answers `1`, naming it, instead
+  of throwing a `FileSystemException`.
+- `linuxAppInstall` refuses (`2`, before anything is written) a `contents:`
   that leaves out the executable, instead of answering `0` with a link on
   `PATH` that leads nowhere.
 - A publish naming a `tag` tags the commit it checked the package against,
@@ -104,8 +137,8 @@
   `dart pub get --no-offline` for authenticated private hosted registries.
 - `checkVersions` / `bumpVersions` (`verifyVersions`, `applyVersionBump`,
   `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`,
-  `VersionFile`): synchronized SemVer verification and atomic bumping with
-  rollback on write errors.
+  `VersionFile`): synchronized SemVer verification and bumping, with the files
+  already written put back where a later one cannot be.
 - `assertFilesUnchanged` / `snapshotFiles` / `diffSnapshots` /
   `sha256Bytes` / `sha256Hex` (`FileSnapshot`, `SnapshotDiff`): pure-Dart
   streaming FIPS 180-4 SHA-256 snapshot and file drift detection.

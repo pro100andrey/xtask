@@ -160,7 +160,9 @@ What it answers is what the uninstall answers.
 
 ## Refusals and exit codes
 
-The install refuses with `1`, before anything is copied, without `HOME` (on
+Neither verb takes an argument after `--`, and a `forbiddenLibraries:` naming
+a bundle that is not in `bundles:` is a mistake in the description: both are
+`2`. The install refuses with `1`, before anything is copied, without `HOME` (on
 Windows, `USERPROFILE`), where a bundle has not been built, where a command
 starts an executable no bundle has, where a bundle carries a library
 `forbiddenLibraries:` keeps out of it, where two bundles carry different files

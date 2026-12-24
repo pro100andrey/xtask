@@ -60,10 +60,10 @@ void deleteMarkLast(Directory directory) {
   }
 }
 
-/// What shows a directory without [ownerMark] to be one an earlier install
-/// laid down — a project's own install from before it used this package,
-/// which marked nothing — so that the first install after the move replaces
-/// it rather than refusing it as somebody else's.
+/// What shows a directory without the mark (`.xtask_kit`) to be one an
+/// earlier install laid down — a project's own install from before it used
+/// this package, which marked nothing — so that the first install after the
+/// move replaces it rather than refusing it as somebody else's.
 ///
 /// Evidence rather than a guess from the contents, as for the mark: a
 /// directory that merely looks like the install is exactly the one not to
@@ -85,7 +85,7 @@ final class EarlierInstall {
 /// Why [path] is not a directory [owner] may replace or remove, or null
 /// where it is — or where nothing is there.
 ///
-/// It is [owner]'s where it holds [owner]'s mark ([markDirectory]), or where
+/// It is [owner]'s where it holds [owner]'s mark, or where
 /// it holds no mark and [adopt] shows it to be an earlier install's: by one
 /// of [links], the commands the install puts on `PATH`, leading into it, or
 /// by one of its files. Anything else is somebody else's, and so is a mark

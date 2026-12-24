@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'args.dart';
 import 'changelog.dart';
 import 'env.dart';
 import 'package_tests.dart';
@@ -444,7 +445,8 @@ bool _matchesHostedCacheDir(
 
 /// `do:` a verb publishing [package] to pub ([publishToPub]).
 Verb pubPublish(PubPackage package) =>
-    (context) => publishToPub(context, package);
+    (context) async =>
+        refusedArgs(context) ?? await publishToPub(context, package);
 
 /// Publishes [package] to pub and answers with an [ExitCode] — one of the
 /// three endings a publish has.
@@ -459,8 +461,8 @@ Verb pubPublish(PubPackage package) =>
 /// - the changelog names the version in a heading ([changelogNames]): the
 ///   archive carries the changelog, and the page pub.dev shows for a version
 ///   is the one it was uploaded with;
-/// - git says the package matches HEAD ([uncommittedRefusal]), and every
-///   file pub would upload is one git tracks ([untrackedRefusal]);
+/// - git says the package matches HEAD, and every
+///   file pub would upload is one git tracks;
 /// - the registry does not already serve the version, and could be asked —
 ///   asked first as well where [PublishPolicy.alreadyServed] is
 ///   [AlreadyServed.skip], a version it serves then being a `0` with
@@ -491,8 +493,9 @@ Verb pubPublish(PubPackage package) =>
 /// ([ExitCode.continuationFailed]): the registry did not serve the version in
 /// time. Not a `1`, which would tell a pipeline the publish failed — false,
 /// and unrecoverable in the wrong direction, since the registry will not take
-/// that version again. Nothing after the upload answers `1`: a probe that
-/// throws, of whatever kind, is one more look that found nothing.
+/// that version again. A probe that throws after the upload, of whatever kind,
+/// is one more look that found nothing rather than a `1`; only a run stopped
+/// by a signal answers `1` there.
 Future<int> publishToPub(VerbContext context, PubPackage package) async =>
     (await publishToPubWithOutcome(context, package)).code;
 

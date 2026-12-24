@@ -32,6 +32,7 @@ export 'src/dart_cli.dart'
         DartCli,
         ForeignRetired,
         Uninstalled;
+export 'src/deprecated.dart';
 export 'src/drift.dart'
     show
         FileSnapshot,
@@ -49,20 +50,10 @@ export 'src/linux_app.dart'
         LinuxApp,
         LinuxAppPlaces,
         LinuxIcons,
-        installedDesktopEntry,
         linuxAppInstall,
-        linuxAppUninstall,
-        missingFromBundle;
+        linuxAppUninstall;
 export 'src/on_path.dart' show onPathLine;
-export 'src/ownership.dart'
-    show
-        EarlierInstall,
-        markDirectory,
-        notALink,
-        notOurDirectory,
-        notOurLink,
-        ownerMark,
-        pointLink;
+export 'src/ownership.dart' show EarlierInstall, notOurDirectory, notOurLink;
 export 'src/package_tests.dart' show packageTests, runPackageTests, usesFlutter;
 export 'src/pub_ready.dart'
     show
@@ -83,11 +74,7 @@ export 'src/publish.dart'
         pubGetProbe,
         pubPublish,
         publishToPub,
-        publishedFiles,
-        registryWaits,
-        servedVersions,
-        uncommittedRefusal,
-        untrackedRefusal;
+        registryWaits;
 export 'src/publish_workspace.dart'
     show
         WorkspacePublishOptions,
@@ -111,15 +98,9 @@ export 'src/versions.dart'
         verifyVersions;
 export 'src/vscode.dart'
     show
-        ProfileNames,
         VsCodeExtension,
-        VsCodeManifest,
         installVsCodeExtension,
-        installedVersion,
-        profileArgs,
-        readProfileNames,
         uninstallVsCodeExtension,
         vsCodeInstall,
         vsCodeProfiles,
-        vsCodeUninstall,
-        vsCodeUserDir;
+        vsCodeUninstall;

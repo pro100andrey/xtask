@@ -10,16 +10,25 @@ import 'package:xtask/xtask.dart';
 import 'dart_cli.dart';
 import 'held_files.dart';
 
+/// Why [DartCli.forbiddenLibraries] names a bundle [cli] has none of, or null
+/// where each of them is one: a mistake in the description, whatever was
+/// built.
+String? unknownForbiddenBundle(DartCli cli) {
+  for (final bundle in cli.forbiddenLibraries.keys) {
+    if (!cli.bundles.contains(bundle)) {
+      return 'forbiddenLibraries names $bundle, which is not one of the '
+          'bundles';
+    }
+  }
+  return null;
+}
+
 /// Why one of [cli]'s bundles, read from [context]'s root, must not be
 /// installed — it carries a library [DartCli.forbiddenLibraries] keeps out
 /// of it — or null where none does.
 String? forbiddenLibrary(DartCli cli, VerbContext context) {
   for (final MapEntry(key: bundle, value: libraries)
       in cli.forbiddenLibraries.entries) {
-    if (!cli.bundles.contains(bundle)) {
-      return 'forbiddenLibraries names $bundle, which is not one of the '
-          'bundles';
-    }
     final lib = p.join(context.directory(bundle).path, 'lib');
     for (final library in libraries) {
       if (File(p.join(lib, library)).existsSync()) {

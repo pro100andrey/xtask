@@ -139,6 +139,23 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
+  test('the verb takes no `--` arguments', () async {
+    final verb = pubPublish(faked(_package, probe: probe));
+    final code = await verb(
+      VerbContext(
+        args: const ['--dry-run'],
+        env: env,
+        root: root.path,
+        workingDirectory: root.path,
+        log: said.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+      ),
+    );
+    expect(code, ExitCode.invalidFile);
+    expect(said.single, contains('`--dry-run`'));
+    expect(asked, isEmpty);
+  });
+
   group('before the upload', () {
     test('a package that is not there is refused, and nothing runs', () async {
       expect(
