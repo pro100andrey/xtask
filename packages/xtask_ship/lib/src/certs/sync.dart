@@ -76,11 +76,10 @@ Future<int> syncCertificates(
   final clock = now ?? DateTime.now;
   final currentTime = clock().toUtc();
 
-  // Created ASC resources not yet revoked. A revoked certificate leaves
-  // nothing behind, so it must not turn the exit code into 4.
-  var ascMutations = 0;
-  var vaultCommitted = false;
-  bool changed() => vaultCommitted || ascMutations > 0;
+  // What was changed decides the exit code of a failure. A revoked certificate
+  // leaves nothing behind, so it must not turn it into 4.
+  AppleCertSync? apple;
+  bool changed() => apple?.hasChanged ?? false;
 
   // The exit code of a failure that would be [otherwise] had the run changed
   // nothing; after a change it is 4, and the log says what was changed.
@@ -89,7 +88,7 @@ Future<int> syncCertificates(
       return otherwise;
     }
     context.log(
-      vaultCommitted
+      (apple?.vaultPushed ?? false)
           ? 'note: vault changes were already committed and pushed before '
                 'this failure'
           : 'note: App Store Connect resources were already mutated before '
@@ -164,21 +163,17 @@ Future<int> syncCertificates(
           context,
           config.ascApiKey!,
           (ascClient) async {
-            final provisioning = AppleProvisioningClient(ascClient);
-
-            final result = await syncMutableApple(
+            final sync = apple = AppleCertSync(
               context,
               vault,
-              provisioning,
+              AppleProvisioningClient(ascClient),
               config,
               currentTime: currentTime,
               host: effectiveHost,
-              onRemoteAscMutated: () => ascMutations++,
-              onRemoteAscReverted: () => ascMutations--,
-              onVaultPushed: () => vaultCommitted = true,
             );
+            final resolvedTargets = await sync.run();
 
-            if (!result.mutatedVault) {
+            if (!sync.vaultPushed) {
               context.log(
                 'all configured certificates and profiles are up to date',
               );
@@ -188,7 +183,7 @@ Future<int> syncCertificates(
               await _exportResolvedTargets(
                 context,
                 vault,
-                result.resolvedTargets,
+                resolvedTargets,
                 exportDir,
                 host: effectiveHost,
               );
