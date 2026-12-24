@@ -770,6 +770,114 @@ void main() {
     );
   });
 
+  group('verifyArtifact: false', () {
+    const app = AndroidApp(packageName: 'com.example.shop');
+    const apk = 'build/app/outputs/flutter-apk/app-release.apk';
+    const splitApks = [
+      'build/app/outputs/flutter-apk/app-arm64-v8a-release.apk',
+      'build/app/outputs/flutter-apk/app-x86_64-release.apk',
+    ];
+    const aab = 'build/app/outputs/bundle/release/app-release.aab';
+
+    final builds =
+        <String, (List<String>, Future<void> Function(VerbContext, bool))>{
+          'apk': (
+            [apk],
+            (context, verifySignature) => buildAndroidApk(
+              context,
+              app,
+              verifyArtifact: false,
+              verifySignature: verifySignature,
+              host: ShipHost.fake(isLinux: true),
+            ),
+          ),
+          'split-per-abi apk': (
+            splitApks,
+            (context, verifySignature) => buildAndroidApk(
+              context,
+              app,
+              splitPerAbi: true,
+              verifyArtifact: false,
+              verifySignature: verifySignature,
+              host: ShipHost.fake(isLinux: true),
+            ),
+          ),
+          'aab': (
+            [aab],
+            (context, verifySignature) => buildAndroidBundle(
+              context,
+              app,
+              verifyArtifact: false,
+              verifySignature: verifySignature,
+              host: ShipHost.fake(isLinux: true),
+            ),
+          ),
+        };
+
+    for (final MapEntry(key: kind, value: (paths, build)) in builds.entries) {
+      /// Runs the build over artifacts that are no ZIP archives, answering the
+      /// signature tool with [toolExit], and records the files it was given.
+      Future<void> buildSigned(List<String> checked, {int toolExit = 0}) =>
+          build(
+            makeContext(
+              locateWith:
+                  (
+                    name, {
+                    workingDirectory,
+                    env,
+                    unsetEnv,
+                    includeParentEnvironment = true,
+                  }) => name,
+              collectWith:
+                  (
+                    argv, {
+                    workingDirectory,
+                    env,
+                    unsetEnv,
+                    includeParentEnvironment = true,
+                    timeout,
+                    stdin,
+                  }) async {
+                    checked.add(p.basename(argv.last));
+                    return (
+                      exitCode: toolExit,
+                      stdout: 'jar verified.\n',
+                      stderr: '',
+                    );
+                  },
+            ),
+            true,
+          );
+
+      void seed() {
+        for (final path in paths) {
+          File(p.join(root.path, path))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('not a zip');
+        }
+      }
+
+      test('still verifies the signature of every $kind', () async {
+        seed();
+        final checked = <String>[];
+        await buildSigned(checked);
+        expect(checked, paths.map(p.basename));
+
+        await expectLater(
+          buildSigned(<String>[], toolExit: 1),
+          throwsA(isA<ShipException>()),
+        );
+      });
+
+      test('still fails when the build left no $kind', () async {
+        await expectLater(
+          build(makeContext(), false),
+          throwsA(isA<ShipException>()),
+        );
+      });
+    }
+  });
+
   group('packNativeDebugSymbols', () {
     test('writes <abi>/<name>.so directly at ZIP root in exact Google Play '
         'Console layout and ignores unrelated files/dirs', () {

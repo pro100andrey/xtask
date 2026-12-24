@@ -81,11 +81,12 @@ it one that grows, such as `EnvBuildNumber('GITHUB_RUN_NUMBER')`.
 then takes the version from the Gradle files, so `version:` and
 `buildNumber:` with it refuse with `2` rather than be silently ignored.
 
-After the build the bundle is checked to be a well-formed `.aab`.
-`verifySignature: true` also checks its signature — `apksigner` for an `.apk`,
-found in the SDK's build-tools, `jarsigner` for an `.aab`. The warnings
-`jarsigner` raises for a self-signed upload key are accepted; an unsigned
-artifact or an expired, weak or disabled certificate is not.
+After the build every artifact must exist, and is checked to be a well-formed
+`.aab` or `.apk`; `verifyArtifact: false` skips that inspection only.
+`verifySignature: true` checks the signature, with or without it — `apksigner`
+for an `.apk`, found in the SDK's build-tools, `jarsigner` for an `.aab`. The
+warnings `jarsigner` raises for a self-signed upload key are accepted; an
+unsigned artifact or an expired, weak or disabled certificate is not.
 
 `packNativeDebugSymbols` packs the unstripped `.so` files of a build into the
 `native-debug-symbols.zip` Play Console expects, for `nativeDebugSymbols:`

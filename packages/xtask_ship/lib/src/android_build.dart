@@ -222,18 +222,16 @@ Future<AndroidBuildResult> buildAndroidBundle(
       gradleDir: useGradle ? Directory(runDir) : null,
       flavor: effectiveFlavor,
       outputPath: outputPath,
-      requireExisting: verifyArtifact,
     );
 
-    if (verifyArtifact) {
-      await verifyAndroidArtifact(
-        context,
-        artifact.path,
-        verifySignature: verifySignature,
-        fallbackToJarsigner: fallbackToJarsigner,
-        host: effectiveHost,
-      );
-    }
+    await _verifyBuiltArtifact(
+      context,
+      artifact.path,
+      verifyArtifact: verifyArtifact,
+      verifySignature: verifySignature,
+      fallbackToJarsigner: fallbackToJarsigner,
+      host: effectiveHost,
+    );
 
     return AndroidBuildResult(
       artifacts: [artifact],
@@ -394,19 +392,17 @@ Future<AndroidBuildResult> buildAndroidApk(
       flavor: effectiveFlavor,
       splitPerAbi: splitPerAbi,
       outputPath: outputPath,
-      requireExisting: verifyArtifact,
     );
 
-    if (verifyArtifact) {
-      for (final apk in artifacts) {
-        await verifyAndroidArtifact(
-          context,
-          apk.path,
-          verifySignature: verifySignature,
-          fallbackToJarsigner: fallbackToJarsigner,
-          host: effectiveHost,
-        );
-      }
+    for (final apk in artifacts) {
+      await _verifyBuiltArtifact(
+        context,
+        apk.path,
+        verifyArtifact: verifyArtifact,
+        verifySignature: verifySignature,
+        fallbackToJarsigner: fallbackToJarsigner,
+        host: effectiveHost,
+      );
     }
 
     return AndroidBuildResult(
@@ -596,6 +592,29 @@ File packNativeDebugSymbols(Directory nativeLibsDir, File outZip) {
     );
   }
   return outZip;
+}
+
+/// The checks a build runs on each file it produced. The two flags are
+/// independent: skipping the archive inspection does not skip the signature.
+Future<void> _verifyBuiltArtifact(
+  VerbContext context,
+  String artifactPath, {
+  required bool verifyArtifact,
+  required bool verifySignature,
+  required bool fallbackToJarsigner,
+  required ShipHost host,
+}) async {
+  if (verifyArtifact) {
+    await verifyAndroidArtifact(context, artifactPath);
+  }
+  if (verifySignature) {
+    await verifyAndroidSignature(
+      context,
+      artifactPath,
+      fallbackToJarsigner: fallbackToJarsigner,
+      host: host,
+    );
+  }
 }
 
 /// Verifies that [artifactPath] exists, is non-empty, is a valid ZIP archive
@@ -913,7 +932,6 @@ File _locateBundleArtifact(
   required Directory? gradleDir,
   required String? flavor,
   required String? outputPath,
-  required bool requireExisting,
 }) {
   if (outputPath != null) {
     final resolved = resolveAgainstRoot(
@@ -922,7 +940,7 @@ File _locateBundleArtifact(
       label: 'outputPath',
     );
     final file = File(resolved);
-    if (requireExisting && !file.existsSync()) {
+    if (!file.existsSync()) {
       throw ShipException(
         'expected Android App Bundle not found at `$outputPath`',
       );
@@ -1010,12 +1028,9 @@ File _locateBundleArtifact(
   }
 
   final expected = File(p.join(candidateDirs.first.path, fileNames.first));
-  if (requireExisting) {
-    throw ShipException(
-      'Android App Bundle not found after build (expected `${expected.path}`)',
-    );
-  }
-  return expected;
+  throw ShipException(
+    'Android App Bundle not found after build (expected `${expected.path}`)',
+  );
 }
 
 List<File> _locateApkArtifacts(
@@ -1024,7 +1039,6 @@ List<File> _locateApkArtifacts(
   required String? flavor,
   required bool splitPerAbi,
   required String? outputPath,
-  required bool requireExisting,
 }) {
   if (outputPath != null) {
     final resolved = resolveAgainstRoot(
@@ -1033,7 +1047,7 @@ List<File> _locateApkArtifacts(
       label: 'outputPath',
     );
     final file = File(resolved);
-    if (requireExisting && !file.existsSync()) {
+    if (!file.existsSync()) {
       throw ShipException('expected Android APK not found at `$outputPath`');
     }
     return [file];
@@ -1116,13 +1130,10 @@ List<File> _locateApkArtifacts(
         }
       }
     }
-    if (requireExisting) {
-      throw ShipException(
-        'Android APK not found after build (expected '
-        '`${primaryCanonical.path}`)',
-      );
-    }
-    return [primaryCanonical];
+    throw ShipException(
+      'Android APK not found after build (expected '
+      '`${primaryCanonical.path}`)',
+    );
   }
 
   if (apkDir.existsSync()) {
@@ -1170,12 +1181,9 @@ List<File> _locateApkArtifacts(
     }
   }
 
-  if (requireExisting) {
-    throw ShipException(
-      'no split-per-ABI release APKs found after build in `${apkDir.path}`',
-    );
-  }
-  return [primaryCanonical];
+  throw ShipException(
+    'no split-per-ABI release APKs found after build in `${apkDir.path}`',
+  );
 }
 
 bool _hasAbiSegment(String lowerFileName) =>
