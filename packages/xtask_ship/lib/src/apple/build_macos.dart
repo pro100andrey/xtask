@@ -11,6 +11,7 @@ import '../apple_config.dart';
 import '../flutter_build.dart';
 import '../platform.dart';
 import '../secret.dart';
+import '../ship_verb.dart';
 import '../version.dart';
 import 'codesign.dart';
 import 'common.dart';
@@ -35,7 +36,10 @@ enum MacosArchiveFormat {
 ///
 /// [installerIdentity], or [AppleSigningConfig.installerIdentity], is
 /// required.
-Future<int> buildMacosMasPkg(
+///
+/// Returns the `.pkg`. Throws a [ShipException] when the build is refused, or
+/// a step of it fails.
+Future<File> buildMacosMasPkg(
   VerbContext context,
   AppleApp app, {
   required String outputPkgPath,
@@ -76,6 +80,7 @@ Future<int> buildMacosMasPkg(
       label: 'outputPkgPath',
     );
     return (
+      output: File(output),
       appIdentity: () =>
           (session) => nonEmptyOrNull(
             sign.signingIdentity ??
@@ -116,20 +121,22 @@ Verb appleBuildMacosPkg(
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
-}) =>
-    (context) => buildMacosMasPkg(
-      context,
-      app,
-      outputPkgPath: outputPkgPath,
-      version: version,
-      buildNumber: buildNumber,
-      options: options,
-      sign: sign,
-      installerIdentity: installerIdentity,
-      host: host,
-      homeDirectory: homeDirectory,
-      now: now,
-    );
+}) => shipVerb(
+  'appleBuildMacosPkg',
+  (context) => buildMacosMasPkg(
+    context,
+    app,
+    outputPkgPath: outputPkgPath,
+    version: version,
+    buildNumber: buildNumber,
+    options: options,
+    sign: sign,
+    installerIdentity: installerIdentity,
+    host: host,
+    homeDirectory: homeDirectory,
+    now: now,
+  ),
+);
 
 /// Builds and signs a macOS app for distributing yourself, as a `.dmg`
 /// (`hdiutil create`, then `codesign` on the `.dmg`) or a `.zip`
@@ -138,7 +145,10 @@ Verb appleBuildMacosPkg(
 ///
 /// [MacosSignOptions.signingIdentity], or
 /// [AppleSigningConfig.signingIdentity], is required.
-Future<int> buildMacosArchive(
+///
+/// Returns the archive. Throws a [ShipException] when the build is refused, or
+/// a step of it fails.
+Future<File> buildMacosArchive(
   VerbContext context,
   AppleApp app, {
   required String outputPath,
@@ -185,6 +195,7 @@ Future<int> buildMacosArchive(
     );
     late final String identity;
     return (
+      output: File(output),
       appIdentity: () {
         final given = nonEmptyOrNull(
           sign.signingIdentity ?? app.signing?.signingIdentity,
@@ -240,38 +251,43 @@ Verb appleBuildMacosArchive(
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
-}) =>
-    (context) => buildMacosArchive(
-      context,
-      app,
-      outputPath: outputPath,
-      format: format,
-      volumeName: volumeName,
-      includeApplicationsSymlink: includeApplicationsSymlink,
-      version: version,
-      buildNumber: buildNumber,
-      options: options,
-      sign: sign,
-      host: host,
-      homeDirectory: homeDirectory,
-      now: now,
-    );
+}) => shipVerb(
+  'appleBuildMacosArchive',
+  (context) => buildMacosArchive(
+    context,
+    app,
+    outputPath: outputPath,
+    format: format,
+    volumeName: volumeName,
+    includeApplicationsSymlink: includeApplicationsSymlink,
+    version: version,
+    buildNumber: buildNumber,
+    options: options,
+    sign: sign,
+    host: host,
+    homeDirectory: homeDirectory,
+    now: now,
+  ),
+);
 
 /// What [_withSignedMacosApp] does differently for each package.
 typedef _MacosPackaging = ({
+  /// The package [pack] writes.
+  File output,
+
   /// Called once every path of [MacosSignOptions] is checked; answers who
   /// signs the app inside a session, null to leave it as built.
   String? Function(AppleSigningSession? session) Function() appIdentity,
 
   /// Packs the signed app.
-  Future<int> Function(Directory appBundle, AppleSigningSession? session) pack,
+  Future<void> Function(Directory appBundle, AppleSigningSession? session) pack,
 });
 
 /// Checks the run, then inside a signing session builds the macOS app, signs
 /// it inside-out and hands it to the package.
 ///
 /// [prepare] checks what only that package is asked for.
-Future<int> _withSignedMacosApp(
+Future<File> _withSignedMacosApp(
   VerbContext context,
   AppleApp app, {
   required String caller,
@@ -285,105 +301,98 @@ Future<int> _withSignedMacosApp(
   required DateTime Function()? now,
   required _MacosPackaging Function() prepare,
 }) async {
-  try {
-    if (app.platform != ApplePlatform.macos) {
-      throw ShipException(
-        '$caller requires ApplePlatform.macos, got ${app.platform.name}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final effectiveHost = host ?? ShipHost.current();
-    if (!effectiveHost.isMacOS) {
-      throw ShipException(
-        '$builds require macOS '
-        '(current host: ${effectiveHost.operatingSystem})',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final flutter = options.withDefaultFlavor(app.flavor)..validate();
-    final projectDirectory = resolveFlutterProject(context, app.projectDir);
-    final packaging = prepare();
-    final resolvedEntitlements = switch (sign.entitlementsPath) {
-      null => null,
-      final path => resolveExistingFilePath(context, path, 'entitlements'),
-    };
-    final resolvedNestedEntitlements = _resolveNestedEntitlementsMap(
-      context,
-      sign.nestedEntitlements,
+  if (app.platform != ApplePlatform.macos) {
+    throw ShipException(
+      '$caller requires ApplePlatform.macos, got ${app.platform.name}',
+      exitCode: ExitCode.invalidFile,
     );
-    final appIdentity = packaging.appIdentity();
-
-    final effectiveVersion = (await resolveRequestedVersion(
-      context,
-      directory: app.projectDir,
-      version: version,
-      buildNumber: buildNumber,
-      host: effectiveHost,
-    ))?.requireApple();
-
-    Future<int> runBuild(AppleSigningSession? session) async {
-      if (!sign.skipBuild) {
-        final buildCode = await runStep(
-          context,
-          [
-            'flutter',
-            'build',
-            'macos',
-            '--release',
-            ...flutter.args(
-              buildName: effectiveVersion?.iosShortVersion,
-              buildNumber: effectiveVersion?.iosBundleVersion,
-            ),
-          ],
-          workingDirectory: app.projectDir,
-          description: 'flutter build macos',
-        );
-        if (buildCode != ExitCode.success) {
-          return buildCode;
-        }
-      }
-
-      final appBundle = _locateMacosAppBundle(
-        context,
-        projectDirectory: projectDirectory,
-        explicitPath: sign.appBundlePath,
-        flavor: flutter.flavor,
-      );
-
-      if (appIdentity(session) case final identity?) {
-        await codesignInsideOut(
-          context,
-          appBundle,
-          identity: identity,
-          keychainPath: session?.keychainPath,
-          entitlementsPath: resolvedEntitlements,
-          nestedEntitlements: resolvedNestedEntitlements,
-          hardenedRuntime: sign.hardenedRuntime,
-          host: effectiveHost,
-        );
-      }
-
-      return packaging.pack(appBundle, session);
-    }
-
-    return await withSigningIfConfigured(
-      context,
-      app,
-      runBuild,
-      host: host,
-      homeDirectory: homeDirectory,
-      now: now,
-    );
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
   }
+  final effectiveHost = host ?? ShipHost.current();
+  if (!effectiveHost.isMacOS) {
+    throw ShipException(
+      '$builds require macOS '
+      '(current host: ${effectiveHost.operatingSystem})',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final flutter = options.withDefaultFlavor(app.flavor)..validate();
+  final projectDirectory = resolveFlutterProject(context, app.projectDir);
+  final packaging = prepare();
+  final resolvedEntitlements = switch (sign.entitlementsPath) {
+    null => null,
+    final path => resolveExistingFilePath(context, path, 'entitlements'),
+  };
+  final resolvedNestedEntitlements = _resolveNestedEntitlementsMap(
+    context,
+    sign.nestedEntitlements,
+  );
+  final appIdentity = packaging.appIdentity();
+
+  final effectiveVersion = (await resolveRequestedVersion(
+    context,
+    directory: app.projectDir,
+    version: version,
+    buildNumber: buildNumber,
+    host: effectiveHost,
+  ))?.requireApple();
+
+  Future<void> runBuild(AppleSigningSession? session) async {
+    if (!sign.skipBuild) {
+      await runStep(
+        context,
+        [
+          'flutter',
+          'build',
+          'macos',
+          '--release',
+          ...flutter.args(
+            buildName: effectiveVersion?.iosShortVersion,
+            buildNumber: effectiveVersion?.iosBundleVersion,
+          ),
+        ],
+        workingDirectory: app.projectDir,
+        description: 'flutter build macos',
+      );
+    }
+
+    final appBundle = _locateMacosAppBundle(
+      context,
+      projectDirectory: projectDirectory,
+      explicitPath: sign.appBundlePath,
+      flavor: flutter.flavor,
+    );
+
+    if (appIdentity(session) case final identity?) {
+      await codesignInsideOut(
+        context,
+        appBundle,
+        identity: identity,
+        keychainPath: session?.keychainPath,
+        entitlementsPath: resolvedEntitlements,
+        nestedEntitlements: resolvedNestedEntitlements,
+        hardenedRuntime: sign.hardenedRuntime,
+        host: effectiveHost,
+      );
+    }
+
+    return packaging.pack(appBundle, session);
+  }
+
+  await withSigningIfConfigured(
+    context,
+    app,
+    runBuild,
+    host: host,
+    homeDirectory: homeDirectory,
+    now: now,
+  );
+  return packaging.output;
 }
 
 /// Stages [appBundle] beside a link to `/Applications`, makes the `.dmg` of
 /// that and signs it.
-Future<int> _packDmg(
+Future<void> _packDmg(
   VerbContext context,
   AppleApp app,
   Directory appBundle, {
@@ -394,7 +403,7 @@ Future<int> _packDmg(
   required String? keychainPath,
 }) => context.withScratchDir((scratch) async {
   final stageDir = Directory(p.join(scratch.path, 'dmg_stage'))..createSync();
-  final copyCode = await runStep(
+  await runStep(
     context,
     [
       'ditto',
@@ -404,9 +413,6 @@ Future<int> _packDmg(
     workingDirectory: app.projectDir,
     description: 'ditto stage app for DMG',
   );
-  if (copyCode != ExitCode.success) {
-    return copyCode;
-  }
   if (includeApplicationsSymlink) {
     try {
       Link(p.join(stageDir.path, 'Applications')).createSync('/Applications');
@@ -415,7 +421,7 @@ Future<int> _packDmg(
       // the convenience symlink.
     }
   }
-  final hdiutilCode = await runStep(
+  await runStep(
     context,
     [
       'hdiutil',
@@ -432,10 +438,7 @@ Future<int> _packDmg(
     workingDirectory: app.projectDir,
     description: 'hdiutil create',
   );
-  if (hdiutilCode != ExitCode.success) {
-    return hdiutilCode;
-  }
-  return runStep(
+  await runStep(
     context,
     [
       'codesign',

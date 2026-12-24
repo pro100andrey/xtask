@@ -13,10 +13,10 @@ import 'signing_session.dart';
 
 /// Runs [body] inside the signing session of [app], or without one when the
 /// app has no `signing`.
-Future<int> withSigningIfConfigured(
+Future<T> withSigningIfConfigured<T>(
   VerbContext context,
   AppleApp app,
-  Future<int> Function(AppleSigningSession? session) body, {
+  Future<T> Function(AppleSigningSession? session) body, {
   required ShipHost? host,
   required Directory? homeDirectory,
   required DateTime Function()? now,
@@ -32,15 +32,19 @@ Future<int> withSigningIfConfigured(
   ),
 };
 
-Future<int> runStep(
+/// Runs [argv], one step of a build.
+///
+/// Throws a [ShipException] naming [description] when the program cannot be
+/// found ([ExitCode.missingTool]), and when it fails or Ctrl-C arrives before
+/// or during it ([ExitCode.taskFailed]).
+Future<void> runStep(
   VerbContext context,
   List<String> argv, {
   required String workingDirectory,
   required String description,
 }) async {
   if (context.isInterrupted) {
-    context.log('interrupted before $description');
-    return ExitCode.taskFailed;
+    throw ShipException('interrupted before $description');
   }
   ensureToolAvailable(
     context,
@@ -49,18 +53,17 @@ Future<int> runStep(
   );
   final code = await context.run(argv, workingDirectory: workingDirectory);
   if (context.isInterrupted) {
-    context.log('interrupted during $description');
-    return ExitCode.taskFailed;
+    throw ShipException('interrupted during $description');
   }
   if (code == ExitCode.missingTool) {
-    context.log('`${argv.first}` not found on PATH while running $description');
-    return ExitCode.missingTool;
+    throw ShipException(
+      '`${argv.first}` not found on PATH while running $description',
+      exitCode: ExitCode.missingTool,
+    );
   }
   if (code != ExitCode.success) {
-    context.log('$description failed (exit $code)');
-    return ExitCode.taskFailed;
+    throw ShipException('$description failed (exit $code)');
   }
-  return ExitCode.success;
 }
 
 String resolveExistingFilePath(

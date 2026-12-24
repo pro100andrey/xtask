@@ -79,10 +79,39 @@ void main() {
   });
 
   group('an argument a verb does not take', () {
+    final mac = ShipHost.fake(isMacOS: true);
     final windows = ShipHost.fake(isWindows: true);
+    const ios = AppleApp(
+      bundleId: 'com.example.app',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.ios,
+    );
+    const macos = AppleApp(
+      bundleId: 'com.example.app',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.macos,
+    );
     const android = AndroidApp(packageName: 'com.example.app');
 
     final verbs = <String, Verb>{
+      'appleBuildIpa': appleBuildIpa(ios, host: mac),
+      'appleBuildMacosPkg': appleBuildMacosPkg(
+        macos,
+        outputPkgPath: 'app.pkg',
+        installerIdentity: 'Installer',
+        host: mac,
+      ),
+      'appleBuildMacosArchive': appleBuildMacosArchive(
+        macos,
+        outputPath: 'app.zip',
+        sign: const MacosSignOptions(signingIdentity: 'Developer ID'),
+        host: mac,
+      ),
+      'appleNotarize': appleNotarize(
+        'app.dmg',
+        const NotarizationOptions(keychainProfile: 'p'),
+        host: mac,
+      ),
       'androidBuildBundle': androidBuildBundle(android),
       'androidBuildApk': androidBuildApk(android),
       'googlePlayUpload': googlePlayUpload(

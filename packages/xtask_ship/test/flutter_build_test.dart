@@ -242,13 +242,15 @@ void main() {
 
     test('is built by macOS', () async {
       expect(
-        await buildMacosMasPkg(
-          context(),
-          _macos,
-          outputPkgPath: 'o.pkg',
-          installerIdentity: 'Installer: A',
-          options: options,
-          host: _mac,
+        await code(
+          () => buildMacosMasPkg(
+            context(),
+            _macos,
+            outputPkgPath: 'o.pkg',
+            installerIdentity: 'Installer: A',
+            options: options,
+            host: _mac,
+          ),
         ),
         ExitCode.taskFailed,
       );
@@ -257,12 +259,14 @@ void main() {
 
     test('names the Xcode scheme of an xcodebuild build', () async {
       expect(
-        await buildIosIpa(
-          context(),
-          _ios,
-          options: options,
-          buildMethod: const XcodebuildArchive(),
-          host: _mac,
+        await code(
+          () => buildIosIpa(
+            context(),
+            _ios,
+            options: options,
+            buildMethod: const XcodebuildArchive(),
+            host: _mac,
+          ),
         ),
         ExitCode.taskFailed,
       );
@@ -313,11 +317,13 @@ void main() {
           scheme: scheme,
         );
         expect(
-          await buildIosIpa(
-            context(),
-            app,
-            buildMethod: const XcodebuildArchive(),
-            host: _mac,
+          await code(
+            () => buildIosIpa(
+              context(),
+              app,
+              buildMethod: const XcodebuildArchive(),
+              host: _mac,
+            ),
           ),
           ExitCode.invalidFile,
         );
@@ -370,16 +376,18 @@ void main() {
   test('skipBuild does not let bad options through', () async {
     Directory(p.join(root.path, 'A.app')).createSync();
     expect(
-      await buildMacosArchive(
-        context(),
-        _macos,
-        outputPath: 'o.dmg',
-        options: const FlutterBuildOptions(dartDefines: {'a=b': '1'}),
-        host: _mac,
-        sign: const MacosSignOptions(
-          appBundlePath: 'A.app',
-          skipBuild: true,
-          signingIdentity: 'Developer ID Application: A',
+      await code(
+        () => buildMacosArchive(
+          context(),
+          _macos,
+          outputPath: 'o.dmg',
+          options: const FlutterBuildOptions(dartDefines: {'a=b': '1'}),
+          host: _mac,
+          sign: const MacosSignOptions(
+            appBundlePath: 'A.app',
+            skipBuild: true,
+            signingIdentity: 'Developer ID Application: A',
+          ),
         ),
       ),
       ExitCode.invalidFile,
@@ -389,12 +397,14 @@ void main() {
 
   test('a path with a line break is refused before the build', () async {
     expect(
-      await buildMacosMasPkg(
-        context(),
-        _macos,
-        outputPkgPath: 'o\nx.pkg',
-        installerIdentity: 'Installer: A',
-        host: _mac,
+      await code(
+        () => buildMacosMasPkg(
+          context(),
+          _macos,
+          outputPkgPath: 'o\nx.pkg',
+          installerIdentity: 'Installer: A',
+          host: _mac,
+        ),
       ),
       ExitCode.invalidFile,
     );

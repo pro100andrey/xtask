@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_build.dart';
 import 'package:xtask_ship/src/apple_config.dart';
@@ -11,6 +12,7 @@ import 'package:xtask_ship/src/asc_auth.dart';
 import 'package:xtask_ship/src/flutter_build.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
@@ -158,7 +160,367 @@ void _writeFakeIpa(
   ZipWriter.writeFile(file, entries);
 }
 
+/// The exit code [run] answers with as a verb, its message in the log.
+Future<int> _exitCode(
+  RecordingVerbContext verb,
+  Future<void> Function(VerbContext context) run,
+) => shipVerb('build', run)(verb.context);
+
+/// How one program of a build ends, and what the build answers then.
+enum _Ending {
+  fails(childCode: 65, code: ExitCode.taskFailed, says: 'failed (exit 65)'),
+  isMissing(
+    childCode: ExitCode.missingTool,
+    code: ExitCode.missingTool,
+    says: 'not found on PATH while running',
+  ),
+  isStopped(
+    childCode: ExitCode.success,
+    code: ExitCode.taskFailed,
+    says: 'interrupted during',
+  );
+
+  const _Ending({
+    required this.childCode,
+    required this.code,
+    required this.says,
+  });
+
+  final int childCode;
+  final int code;
+  final String says;
+}
+
+void _exitCodeTests() {
+  group('what a failing step of a build answers', () {
+    late Directory root;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('xtask_ship_apple_codes_');
+      File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: app\n');
+      Directory(
+        p.join(root.path, 'Built.app', 'Contents'),
+      ).createSync(recursive: true);
+    });
+
+    tearDown(() => root.deleteSync(recursive: true));
+
+    const ios = AppleApp(
+      bundleId: 'com.example.app',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.ios,
+    );
+    const mac = AppleApp(
+      bundleId: 'com.example.app',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.macos,
+    );
+    const macSign = MacosSignOptions(appBundlePath: 'Built.app');
+    final host = ShipHost.fake(isMacOS: true);
+
+    final builds =
+        <String, (Future<Object?> Function(VerbContext), List<String>)>{
+          'flutter build ipa': (
+            (c) => buildIosIpa(c, ios, host: host),
+            ['flutter', 'build', 'ipa'],
+          ),
+          'flutter build ios --config-only': (
+            (c) => buildIosIpa(
+              c,
+              ios,
+              buildMethod: const XcodebuildArchive(),
+              host: host,
+            ),
+            ['flutter', 'build', 'ios'],
+          ),
+          'xcodebuild archive': (
+            (c) => buildIosIpa(
+              c,
+              ios,
+              buildMethod: const XcodebuildArchive(),
+              host: host,
+            ),
+            ['xcodebuild', '-workspace'],
+          ),
+          'xcodebuild -exportArchive': (
+            (c) => buildIosIpa(
+              c,
+              ios,
+              buildMethod: const XcodebuildArchive(),
+              host: host,
+            ),
+            ['xcodebuild', '-exportArchive'],
+          ),
+          'flutter build macos': (
+            (c) => buildMacosMasPkg(
+              c,
+              mac,
+              outputPkgPath: 'out/app.pkg',
+              installerIdentity: 'Installer',
+              sign: macSign,
+              host: host,
+            ),
+            ['flutter', 'build', 'macos'],
+          ),
+          'productbuild': (
+            (c) => buildMacosMasPkg(
+              c,
+              mac,
+              outputPkgPath: 'out/app.pkg',
+              installerIdentity: 'Installer',
+              sign: macSign,
+              host: host,
+            ),
+            ['productbuild'],
+          ),
+          'ditto zip archive': (
+            (c) => buildMacosArchive(
+              c,
+              mac,
+              outputPath: 'out/app.zip',
+              sign: const MacosSignOptions(
+                appBundlePath: 'Built.app',
+                signingIdentity: 'Developer ID',
+              ),
+              host: host,
+            ),
+            ['ditto', '-c'],
+          ),
+          for (final (name, argv) in [
+            ('ditto stage app for DMG', ['ditto']),
+            ('hdiutil create', ['hdiutil']),
+            (
+              'codesign DMG',
+              ['codesign', '--force', '--sign', 'Developer ID', '--timestamp'],
+            ),
+          ])
+            name: (
+              (c) => buildMacosArchive(
+                c,
+                mac,
+                outputPath: 'out/app.dmg',
+                sign: const MacosSignOptions(
+                  appBundlePath: 'Built.app',
+                  signingIdentity: 'Developer ID',
+                  hardenedRuntime: false,
+                ),
+                host: host,
+              ),
+              argv,
+            ),
+        };
+
+    bool starts(List<String> argv, List<String> prefix) =>
+        argv.length >= prefix.length &&
+        List.generate(
+          prefix.length,
+          (i) => argv[i] == prefix[i],
+        ).every((m) => m) &&
+        (prefix.first != 'codesign' || argv.last.endsWith('.dmg'));
+
+    for (final MapEntry(key: step, value: (build, prefix)) in builds.entries) {
+      for (final ending in _Ending.values) {
+        test('$step ${ending.name}', () async {
+          late final RecordingVerbContext verb;
+          verb = RecordingVerbContext(
+            root: root.path,
+            which: (name) => name,
+            script: (call) {
+              if (!starts(call.argv, prefix)) {
+                return answer();
+              }
+              if (ending == _Ending.isStopped) {
+                verb.interrupt();
+              }
+              return answer(exitCode: ending.childCode);
+            },
+          );
+
+          expect(await _exitCode(verb, build), ending.code);
+          expect(verb.logged.join('\n'), contains(ending.says));
+          expect(verb.logged.join('\n'), contains(step));
+          expect(starts(verb.calls.last.argv, prefix), isTrue);
+        });
+      }
+
+      test('$step is not started after Ctrl-C', () async {
+        final verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          otherwise: answer(),
+        )..interrupt();
+
+        expect(await _exitCode(verb, build), ExitCode.taskFailed);
+        expect(verb.logged.join('\n'), contains('interrupted before'));
+        expect(verb.calls, isEmpty);
+      });
+    }
+
+    test('a package build returns the file it was asked to write', () async {
+      final verb = RecordingVerbContext(
+        root: root.path,
+        which: (name) => name,
+        otherwise: answer(),
+      );
+
+      final pkg = await buildMacosMasPkg(
+        verb.context,
+        mac,
+        outputPkgPath: 'out/app.pkg',
+        installerIdentity: 'Installer',
+        sign: macSign,
+        host: host,
+      );
+
+      expect(pkg.path, p.join(root.path, 'out', 'app.pkg'));
+    });
+  });
+
+  group('what a notarization answers', () {
+    late Directory root;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('xtask_ship_notary_codes_');
+      File(p.join(root.path, 'app.dmg')).writeAsStringSync('dmg');
+    });
+
+    tearDown(() => root.deleteSync(recursive: true));
+
+    const accepted = '{"id":"abc","status":"Accepted"}';
+    for (final (name, program, submit, child, code, says, stops) in [
+      ('xcrun is missing', 'submit', '', 3, 3, 'not found on PATH', false),
+      (
+        'submit is rejected',
+        'submit',
+        '{"status":"Invalid"}',
+        0,
+        1,
+        'status `Invalid`',
+        false,
+      ),
+      ('submit fails', 'submit', '', 70, 1, 'failed (exit 70)', false),
+      ('submit is stopped', 'submit', '', 0, 1, 'interrupted during', false),
+      ('stopped once Accepted', 'submit', accepted, 0, 4, 'right after', true),
+      (
+        'staple fails',
+        'staple',
+        '',
+        70,
+        4,
+        'stapler staple` failed (exit 70)',
+        false,
+      ),
+      (
+        'staple never finds the ticket',
+        'staple',
+        '',
+        65,
+        4,
+        'failed (exit 65)',
+        false,
+      ),
+      ('staple is stopped', 'staple', '', 0, 4, 'interrupted during', true),
+      (
+        'validate fails',
+        'validate',
+        '',
+        70,
+        4,
+        'validate` failed (exit 70)',
+        false,
+      ),
+      (
+        'assessment fails',
+        'spctl',
+        '',
+        3,
+        4,
+        'spctl --assess` failed (exit 3)',
+        false,
+      ),
+    ]) {
+      test('$name: $code', () async {
+        late final RecordingVerbContext verb;
+        verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) {
+            final words = call.argv;
+            if (words.contains(program) || words.first == program) {
+              if (stops || name.endsWith('is stopped')) {
+                verb.interrupt();
+              }
+              return answer(exitCode: child, stdout: submit);
+            }
+            return answer(stdout: words.contains('submit') ? accepted : '');
+          },
+        );
+
+        final answered = await _exitCode(
+          verb,
+          (c) => notarizeMacos(
+            c,
+            'app.dmg',
+            const NotarizationOptions(keychainProfile: 'p', assess: true),
+            sleep: (_) async {},
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        );
+
+        expect(answered, code);
+        expect(verb.logged.join('\n'), contains(says));
+      });
+    }
+
+    test('returns the id of the submission', () async {
+      final verb = RecordingVerbContext(
+        root: root.path,
+        which: (name) => name,
+        script: (call) =>
+            answer(stdout: call.argv.contains('submit') ? accepted : ''),
+      );
+
+      final id = await notarizeMacos(
+        verb.context,
+        'app.dmg',
+        const NotarizationOptions(keychainProfile: 'p'),
+        host: ShipHost.fake(isMacOS: true),
+      );
+
+      expect(id, 'abc');
+    });
+
+    test('a post-notarization step that throws: 4', () async {
+      final verb = RecordingVerbContext(
+        root: root.path,
+        which: (name) => name,
+        script: (call) => call.argv.contains('submit')
+            ? answer(stdout: accepted)
+            : throw StateError('broken'),
+      );
+
+      final answered = await _exitCode(
+        verb,
+        (c) => notarizeMacos(
+          c,
+          'app.dmg',
+          const NotarizationOptions(keychainProfile: 'p'),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+      );
+
+      expect(answered, ExitCode.continuationFailed);
+      expect(
+        verb.logged.join('\n'),
+        contains('post-notarization step failed: Bad state: broken'),
+      );
+    });
+  });
+}
+
 void main() {
+  _exitCodeTests();
+
   late Directory tempRoot;
   late Directory fakeHome;
 
@@ -273,7 +635,10 @@ void main() {
       );
 
       expect(
-        await buildIosIpa(ctx, iosApp, host: ShipHost.fake(isLinux: true)),
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(c, iosApp, host: ShipHost.fake(isLinux: true)),
+        )(ctx),
         ExitCode.invalidFile,
       );
 
@@ -283,7 +648,10 @@ void main() {
         platform: ApplePlatform.macos,
       );
       expect(
-        await buildIosIpa(ctx, macApp, host: ShipHost.fake(isMacOS: true)),
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(c, macApp, host: ShipHost.fake(isMacOS: true)),
+        )(ctx),
         ExitCode.invalidFile,
       );
     });
@@ -425,13 +793,16 @@ void main() {
         ascApiKey: apiKey,
       );
 
-      final code = await buildIosIpa(
-        ctx,
-        app,
-        buildMethod: const XcodebuildArchive(),
-        version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
-        host: ShipHost.fake(isMacOS: true),
-      );
+      final code = await shipVerb(
+        'build',
+        (c) => buildIosIpa(
+          c,
+          app,
+          buildMethod: const XcodebuildArchive(),
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+      )(ctx);
       expect(code, ExitCode.success);
 
       final xcodeCmds = commands
@@ -517,14 +888,17 @@ void main() {
         ),
       );
       expect(
-        await buildIosIpa(
-          manualCtx,
-          manualApp,
-          buildMethod: const XcodebuildArchive(),
-          host: ShipHost.fake(isMacOS: true),
-          homeDirectory: fakeHome,
-          now: () => DateTime.utc(2026, 12, 2),
-        ),
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            manualApp,
+            buildMethod: const XcodebuildArchive(),
+            host: ShipHost.fake(isMacOS: true),
+            homeDirectory: fakeHome,
+            now: () => DateTime.utc(2026, 12, 2),
+          ),
+        )(manualCtx),
         ExitCode.success,
       );
       final manualXcode = manualCmds
@@ -539,19 +913,22 @@ void main() {
       // creating a keychain.
       final noProfileCmds = <_RecordedCmd>[];
       expect(
-        await buildIosIpa(
-          makeContext(commands: noProfileCmds),
-          const AppleApp(
-            bundleId: 'com.example.app',
-            teamId: 'TEAM123456',
-            platform: ApplePlatform.ios,
-            signing: AppleSigningConfig(
-              certificateP12: InlineSecret('p12'),
-              certificatePassword: InlineSecret('secret-pw'),
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            const AppleApp(
+              bundleId: 'com.example.app',
+              teamId: 'TEAM123456',
+              platform: ApplePlatform.ios,
+              signing: AppleSigningConfig(
+                certificateP12: InlineSecret('p12'),
+                certificatePassword: InlineSecret('secret-pw'),
+              ),
             ),
+            host: ShipHost.fake(isMacOS: true),
           ),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext(commands: noProfileCmds)),
         ExitCode.invalidFile,
       );
       expect(noProfileCmds, isEmpty);
@@ -561,11 +938,14 @@ void main() {
         onRun: (argv, {workingDirectory}) async => ExitCode.missingTool,
       );
       expect(
-        await buildIosIpa(
-          missingCtx,
-          app,
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            app,
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(missingCtx),
         ExitCode.missingTool,
       );
     });
@@ -578,14 +958,17 @@ void main() {
         platform: ApplePlatform.ios,
       );
       expect(
-        await buildIosIpa(
-          ctx,
-          app,
-          host: ShipHost.fake(isMacOS: true),
-          options: const FlutterBuildOptions(
-            obfuscate: true,
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            app,
+            host: ShipHost.fake(isMacOS: true),
+            options: const FlutterBuildOptions(
+              obfuscate: true,
+            ),
           ),
-        ),
+        )(ctx),
         ExitCode.invalidFile,
       );
     });
@@ -1134,16 +1517,19 @@ void main() {
 
       // ZIP flow
       final zipCmds = <_RecordedCmd>[];
-      final zipCode = await buildMacosArchive(
-        makeContext(commands: zipCmds),
-        app,
-        outputPath: 'dist/MyApp.zip',
-        host: ShipHost.fake(isMacOS: true),
-        sign: const MacosSignOptions(
-          skipBuild: true,
-          signingIdentity: 'Developer ID Application: Example',
+      final zipCode = await shipVerb(
+        'build',
+        (c) => buildMacosArchive(
+          c,
+          app,
+          outputPath: 'dist/MyApp.zip',
+          host: ShipHost.fake(isMacOS: true),
+          sign: const MacosSignOptions(
+            skipBuild: true,
+            signingIdentity: 'Developer ID Application: Example',
+          ),
         ),
-      );
+      )(makeContext(commands: zipCmds));
       expect(zipCode, ExitCode.success);
       expect(zipCmds.where((c) => c.argv.first == 'hdiutil'), isEmpty);
       expect(zipCmds.last.argv, [
@@ -1168,16 +1554,19 @@ void main() {
 
       final pkgCmds = <_RecordedCmd>[];
       expect(
-        await buildMacosMasPkg(
-          makeContext(commands: pkgCmds),
-          flavoredApp,
-          outputPkgPath: 'dist/MyApp-prod.pkg',
-          installerIdentity: '3rd Party Mac Developer Installer: Example',
-          host: ShipHost.fake(isMacOS: true),
-          sign: const MacosSignOptions(
-            skipBuild: true,
+        await shipVerb(
+          'build',
+          (c) => buildMacosMasPkg(
+            c,
+            flavoredApp,
+            outputPkgPath: 'dist/MyApp-prod.pkg',
+            installerIdentity: '3rd Party Mac Developer Installer: Example',
+            host: ShipHost.fake(isMacOS: true),
+            sign: const MacosSignOptions(
+              skipBuild: true,
+            ),
           ),
-        ),
+        )(makeContext(commands: pkgCmds)),
         ExitCode.success,
       );
       final pkgCmd = pkgCmds.singleWhere((c) => c.argv.first == 'productbuild');
@@ -1185,16 +1574,19 @@ void main() {
 
       final dmgCmds = <_RecordedCmd>[];
       expect(
-        await buildMacosArchive(
-          makeContext(commands: dmgCmds),
-          flavoredApp,
-          outputPath: 'dist/MyApp-prod.dmg',
-          host: ShipHost.fake(isMacOS: true),
-          sign: const MacosSignOptions(
-            skipBuild: true,
-            signingIdentity: 'Developer ID Application: Example',
+        await shipVerb(
+          'build',
+          (c) => buildMacosArchive(
+            c,
+            flavoredApp,
+            outputPath: 'dist/MyApp-prod.dmg',
+            host: ShipHost.fake(isMacOS: true),
+            sign: const MacosSignOptions(
+              skipBuild: true,
+              signingIdentity: 'Developer ID Application: Example',
+            ),
           ),
-        ),
+        )(makeContext(commands: dmgCmds)),
         ExitCode.success,
       );
       expect(
@@ -1207,17 +1599,20 @@ void main() {
       // Non-.dmg outputPath with format: dmg fails pre-flight.
       final badDmgCmds = <_RecordedCmd>[];
       expect(
-        await buildMacosArchive(
-          makeContext(commands: badDmgCmds),
-          flavoredApp,
-          outputPath: 'dist/MyApp-prod.archive',
-          format: MacosArchiveFormat.dmg,
-          host: ShipHost.fake(isMacOS: true),
-          sign: const MacosSignOptions(
-            skipBuild: true,
-            signingIdentity: 'Developer ID Application: Example',
+        await shipVerb(
+          'build',
+          (c) => buildMacosArchive(
+            c,
+            flavoredApp,
+            outputPath: 'dist/MyApp-prod.archive',
+            format: MacosArchiveFormat.dmg,
+            host: ShipHost.fake(isMacOS: true),
+            sign: const MacosSignOptions(
+              skipBuild: true,
+              signingIdentity: 'Developer ID Application: Example',
+            ),
           ),
-        ),
+        )(makeContext(commands: badDmgCmds)),
         ExitCode.invalidFile,
       );
       expect(badDmgCmds, isEmpty);
@@ -1335,20 +1730,23 @@ void main() {
         final installer = signed ? 'Installer: Configured' : 'Installer: Given';
         expect(
           await steps(
-            (context) => buildMacosMasPkg(
-              context,
-              signed ? signedApp : app,
-              outputPkgPath: 'dist/MyApp.pkg',
-              version: version,
-              options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
-              installerIdentity: signed ? null : installer,
-              host: mac,
-              homeDirectory: fakeHome,
-              sign: MacosSignOptions(
-                signingIdentity: signed ? null : identity,
-                entitlementsPath: 'app.entitlements',
+            (context) => shipVerb(
+              'build',
+              (c) => buildMacosMasPkg(
+                c,
+                signed ? signedApp : app,
+                outputPkgPath: 'dist/MyApp.pkg',
+                version: version,
+                options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
+                installerIdentity: signed ? null : installer,
+                host: mac,
+                homeDirectory: fakeHome,
+                sign: MacosSignOptions(
+                  signingIdentity: signed ? null : identity,
+                  entitlementsPath: 'app.entitlements',
+                ),
               ),
-            ),
+            )(context),
           ),
           [
             flutter,
@@ -1373,19 +1771,22 @@ void main() {
           final output = p.join(tempRoot.path, 'dist', 'MyApp.$extension');
           expect(
             await steps(
-              (context) => buildMacosArchive(
-                context,
-                signed ? signedApp : app,
-                outputPath: 'dist/MyApp.$extension',
-                version: version,
-                options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
-                host: mac,
-                homeDirectory: fakeHome,
-                sign: MacosSignOptions(
-                  signingIdentity: signed ? null : identity,
-                  entitlementsPath: 'app.entitlements',
+              (context) => shipVerb(
+                'build',
+                (c) => buildMacosArchive(
+                  c,
+                  signed ? signedApp : app,
+                  outputPath: 'dist/MyApp.$extension',
+                  version: version,
+                  options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
+                  host: mac,
+                  homeDirectory: fakeHome,
+                  sign: MacosSignOptions(
+                    signingIdentity: signed ? null : identity,
+                    entitlementsPath: 'app.entitlements',
+                  ),
                 ),
-              ),
+              )(context),
             ),
             [
               flutter,
@@ -1432,22 +1833,28 @@ void main() {
               argv.first == failing ? 7 : ExitCode.success,
         );
         final code = failing == 'productbuild' || failing == 'flutter'
-            ? await buildMacosMasPkg(
-                context,
-                app,
-                outputPkgPath: 'dist/MyApp.pkg',
-                installerIdentity: 'Installer: Given',
-                host: mac,
-              )
-            : await buildMacosArchive(
-                context,
-                app,
-                outputPath: 'dist/MyApp.dmg',
-                host: mac,
-                sign: const MacosSignOptions(
-                  signingIdentity: 'Developer ID Application: Given',
+            ? await shipVerb(
+                'build',
+                (c) => buildMacosMasPkg(
+                  c,
+                  app,
+                  outputPkgPath: 'dist/MyApp.pkg',
+                  installerIdentity: 'Installer: Given',
+                  host: mac,
                 ),
-              );
+              )(context)
+            : await shipVerb(
+                'build',
+                (c) => buildMacosArchive(
+                  c,
+                  app,
+                  outputPath: 'dist/MyApp.dmg',
+                  host: mac,
+                  sign: const MacosSignOptions(
+                    signingIdentity: 'Developer ID Application: Given',
+                  ),
+                ),
+              )(context);
         expect(code, ExitCode.taskFailed, reason: failing);
         expect(commands.last.argv.first, failing);
       }
@@ -1458,26 +1865,32 @@ void main() {
       'before the entitlements, dmg for its signing identity after',
       () async {
         final logs = <String>[];
-        await buildMacosMasPkg(
-          makeContext(logs: logs),
-          app,
-          outputPkgPath: 'dist/MyApp.pkg',
-          host: mac,
-          sign: const MacosSignOptions(
-            entitlementsPath: 'missing.entitlements',
+        await shipVerb(
+          'build',
+          (c) => buildMacosMasPkg(
+            c,
+            app,
+            outputPkgPath: 'dist/MyApp.pkg',
+            host: mac,
+            sign: const MacosSignOptions(
+              entitlementsPath: 'missing.entitlements',
+            ),
           ),
-        );
+        )(makeContext(logs: logs));
         expect(logs.single, contains('requires an installerIdentity'));
         logs.clear();
-        await buildMacosArchive(
-          makeContext(logs: logs),
-          app,
-          outputPath: 'dist/MyApp.dmg',
-          host: mac,
-          sign: const MacosSignOptions(
-            entitlementsPath: 'missing.entitlements',
+        await shipVerb(
+          'build',
+          (c) => buildMacosArchive(
+            c,
+            app,
+            outputPath: 'dist/MyApp.dmg',
+            host: mac,
+            sign: const MacosSignOptions(
+              entitlementsPath: 'missing.entitlements',
+            ),
           ),
-        );
+        )(makeContext(logs: logs));
         expect(logs.single, contains('entitlements file'));
       },
     );
@@ -1650,12 +2063,15 @@ void main() {
         },
       );
 
-      final code = await notarizeMacos(
-        ctx,
-        dmg.path,
-        const NotarizationOptions(keychainProfile: 'AC_NOTARY_PROFILE'),
-        host: ShipHost.fake(isMacOS: true),
-      );
+      final code = await shipVerb(
+        'build',
+        (c) => notarizeMacos(
+          c,
+          dmg.path,
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY_PROFILE'),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+      )(ctx);
 
       expect(code, ExitCode.taskFailed);
       expect(
@@ -1690,28 +2106,34 @@ void main() {
       // Default staple: true on .zip -> ExitCode.invalidFile before notarytool.
       final refusedCmds = <_RecordedCmd>[];
       expect(
-        await notarizeMacos(
-          makeContext(commands: refusedCmds),
-          zip.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            zip.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(makeContext(commands: refusedCmds)),
         ExitCode.invalidFile,
       );
       expect(refusedCmds, isEmpty);
 
       // staple: false, assess: true on .zip -> also refused pre-flight.
       expect(
-        await notarizeMacos(
-          makeContext(commands: refusedCmds),
-          zip.path,
-          const NotarizationOptions(
-            keychainProfile: 'AC_NOTARY',
-            staple: false,
-            assess: true,
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            zip.path,
+            const NotarizationOptions(
+              keychainProfile: 'AC_NOTARY',
+              staple: false,
+              assess: true,
+            ),
+            host: ShipHost.fake(isMacOS: true),
           ),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext(commands: refusedCmds)),
         ExitCode.invalidFile,
       );
       expect(refusedCmds, isEmpty);
@@ -1719,7 +2141,16 @@ void main() {
       // stapleTargetPath pointing to .app succeeds and staples .app.
       final appStapleCmds = <_RecordedCmd>[];
       expect(
-        await notarizeMacos(
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            zip.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            stapleTargetPath: appDir.path,
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(
           makeContext(
             commands: appStapleCmds,
             onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
@@ -1728,10 +2159,6 @@ void main() {
               stderr: '',
             ),
           ),
-          zip.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          stapleTargetPath: appDir.path,
-          host: ShipHost.fake(isMacOS: true),
         ),
         ExitCode.success,
       );
@@ -1748,7 +2175,18 @@ void main() {
 
       // staple: false, assess: false on .zip succeeds without stapling.
       expect(
-        await notarizeMacos(
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            zip.path,
+            const NotarizationOptions(
+              keychainProfile: 'AC_NOTARY',
+              staple: false,
+            ),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(
           makeContext(
             onCapture: (argv, {workingDirectory, timeout, stdin}) async => (
               exitCode: 0,
@@ -1756,12 +2194,6 @@ void main() {
               stderr: '',
             ),
           ),
-          zip.path,
-          const NotarizationOptions(
-            keychainProfile: 'AC_NOTARY',
-            staple: false,
-          ),
-          host: ShipHost.fake(isMacOS: true),
         ),
         ExitCode.success,
       );
@@ -1791,13 +2223,16 @@ void main() {
         },
       );
 
-      final code = await notarizeMacos(
-        ctx,
-        dmg.path,
-        const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-        sleep: (delay) async => sleeps.add(delay),
-        host: ShipHost.fake(isMacOS: true),
-      );
+      final code = await shipVerb(
+        'build',
+        (c) => notarizeMacos(
+          c,
+          dmg.path,
+          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+          sleep: (delay) async => sleeps.add(delay),
+          host: ShipHost.fake(isMacOS: true),
+        ),
+      )(ctx);
       expect(code, ExitCode.success);
       expect(stapleAttempts, 3);
       expect(sleeps, hasLength(2));
@@ -1825,13 +2260,16 @@ void main() {
           },
         );
 
-        final code = await notarizeMacos(
-          ctx,
-          dmg.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          sleep: (_) async {},
-          host: ShipHost.fake(isMacOS: true),
-        );
+        final code = await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            dmg.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            sleep: (_) async {},
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(ctx);
         expect(code, ExitCode.continuationFailed);
         expect(stapleCalls, 4);
 
@@ -1852,16 +2290,19 @@ void main() {
           },
         );
         expect(
-          await notarizeMacos(
-            assessFailCtx,
-            dmg.path,
-            const NotarizationOptions(
-              keychainProfile: 'AC_NOTARY',
-              assess: true,
+          await shipVerb(
+            'build',
+            (c) => notarizeMacos(
+              c,
+              dmg.path,
+              const NotarizationOptions(
+                keychainProfile: 'AC_NOTARY',
+                assess: true,
+              ),
+              sleep: (_) async {},
+              host: ShipHost.fake(isMacOS: true),
             ),
-            sleep: (_) async {},
-            host: ShipHost.fake(isMacOS: true),
-          ),
+          )(assessFailCtx),
           ExitCode.continuationFailed,
         );
 
@@ -1880,16 +2321,19 @@ void main() {
           },
         );
         expect(
-          await notarizeMacos(
-            spctlThrowsCtx,
-            dmg.path,
-            const NotarizationOptions(
-              keychainProfile: 'AC_NOTARY',
-              staple: false,
-              assess: true,
+          await shipVerb(
+            'build',
+            (c) => notarizeMacos(
+              c,
+              dmg.path,
+              const NotarizationOptions(
+                keychainProfile: 'AC_NOTARY',
+                staple: false,
+                assess: true,
+              ),
+              host: ShipHost.fake(isMacOS: true),
             ),
-            host: ShipHost.fake(isMacOS: true),
-          ),
+          )(spctlThrowsCtx),
           ExitCode.continuationFailed,
         );
       },
@@ -1912,16 +2356,19 @@ void main() {
           ),
         );
         expect(
-          await notarizeMacos(
-            ctx,
-            dmg.path,
-            NotarizationOptions(
-              keychainProfile: 'AC_NOTARY',
-              staple: false,
-              timeout: timeout,
+          await shipVerb(
+            'build',
+            (c) => notarizeMacos(
+              c,
+              dmg.path,
+              NotarizationOptions(
+                keychainProfile: 'AC_NOTARY',
+                staple: false,
+                timeout: timeout,
+              ),
+              host: ShipHost.fake(isMacOS: true),
             ),
-            host: ShipHost.fake(isMacOS: true),
-          ),
+          )(ctx),
           ExitCode.success,
         );
         final submitCmd = commands.singleWhere(
@@ -1936,12 +2383,15 @@ void main() {
       final commands = <_RecordedCmd>[];
       final ctx = makeContext(commands: commands);
       expect(
-        await notarizeMacos(
-          ctx,
-          app.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            app.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(ctx),
         ExitCode.invalidFile,
       );
       expect(commands, isEmpty);
@@ -1951,12 +2401,15 @@ void main() {
       final dmg = File(p.join(tempRoot.path, 'MyApp.dmg'))
         ..writeAsBytesSync(const [1]);
       expect(
-        await notarizeMacos(
-          makeContext(),
-          dmg.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          host: ShipHost.fake(isLinux: true),
-        ),
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            dmg.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            host: ShipHost.fake(isLinux: true),
+          ),
+        )(makeContext()),
         ExitCode.invalidFile,
       );
 
@@ -1965,12 +2418,15 @@ void main() {
             (exitCode: ExitCode.missingTool, stdout: '', stderr: ''),
       );
       expect(
-        await notarizeMacos(
-          missingCtx,
-          dmg.path,
-          const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            dmg.path,
+            const NotarizationOptions(keychainProfile: 'AC_NOTARY'),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(missingCtx),
         ExitCode.missingTool,
       );
     });
@@ -2664,48 +3120,57 @@ void main() {
         'and workspace', () async {
       for (final bad in ['../evil', '-scheme', 'a/b']) {
         expect(
-          await buildIosIpa(
-            makeContext(),
+          await shipVerb(
+            'build',
+            (c) => buildIosIpa(
+              c,
+              AppleApp(
+                bundleId: 'com.example.app',
+                teamId: 'TEAM123456',
+                platform: ApplePlatform.ios,
+                projectDir: tempRoot.path,
+                flavor: bad,
+              ),
+              host: ShipHost.fake(isMacOS: true),
+            ),
+          )(makeContext()),
+          ExitCode.invalidFile,
+        );
+      }
+      expect(
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
             AppleApp(
               bundleId: 'com.example.app',
               teamId: 'TEAM123456',
               platform: ApplePlatform.ios,
               projectDir: tempRoot.path,
-              flavor: bad,
+              scheme: '../escape',
             ),
+            buildMethod: const XcodebuildArchive(),
             host: ShipHost.fake(isMacOS: true),
           ),
-          ExitCode.invalidFile,
-        );
-      }
-      expect(
-        await buildIosIpa(
-          makeContext(),
-          AppleApp(
-            bundleId: 'com.example.app',
-            teamId: 'TEAM123456',
-            platform: ApplePlatform.ios,
-            projectDir: tempRoot.path,
-            scheme: '../escape',
-          ),
-          buildMethod: const XcodebuildArchive(),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext()),
         ExitCode.invalidFile,
       );
       expect(
-        await buildIosIpa(
-          makeContext(),
-          AppleApp(
-            bundleId: 'com.example.app',
-            teamId: 'TEAM123456',
-            platform: ApplePlatform.ios,
-            projectDir: tempRoot.path,
-            workspace: '-workspace.xcworkspace',
+        await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            AppleApp(
+              bundleId: 'com.example.app',
+              teamId: 'TEAM123456',
+              platform: ApplePlatform.ios,
+              projectDir: tempRoot.path,
+              workspace: '-workspace.xcworkspace',
+            ),
+            buildMethod: const XcodebuildArchive(),
+            host: ShipHost.fake(isMacOS: true),
           ),
-          buildMethod: const XcodebuildArchive(),
-          host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext()),
         ExitCode.invalidFile,
       );
     });
@@ -2720,20 +3185,23 @@ void main() {
 
       test('hands flutter every option the archive is built from', () async {
         final commands = <_RecordedCmd>[];
-        final code = await buildIosIpa(
-          makeContext(commands: commands),
-          app,
-          buildMethod: const XcodebuildArchive(extraArgs: ['FOO=bar']),
-          version: const AppVersion(versionName: '2.0.0', buildNumber: 9),
-          host: ShipHost.fake(isMacOS: true),
-          options: const FlutterBuildOptions(
-            obfuscate: true,
-            splitDebugInfo: 'build/symbols',
-            dartDefines: {'API': 'live'},
-            dartDefineFromFile: ['defines.json'],
-            extraArgs: ['--no-pub'],
+        final code = await shipVerb(
+          'build',
+          (c) => buildIosIpa(
+            c,
+            app,
+            buildMethod: const XcodebuildArchive(extraArgs: ['FOO=bar']),
+            version: const AppVersion(versionName: '2.0.0', buildNumber: 9),
+            host: ShipHost.fake(isMacOS: true),
+            options: const FlutterBuildOptions(
+              obfuscate: true,
+              splitDebugInfo: 'build/symbols',
+              dartDefines: {'API': 'live'},
+              dartDefineFromFile: ['defines.json'],
+              extraArgs: ['--no-pub'],
+            ),
           ),
-        );
+        )(makeContext(commands: commands));
         expect(code, ExitCode.success);
         expect(commands.map((c) => c.argv.first), [
           'flutter',
@@ -2769,27 +3237,36 @@ void main() {
           ('Debug-prod', '--debug'),
         ]) {
           final commands = <_RecordedCmd>[];
-          await buildIosIpa(
-            makeContext(commands: commands),
-            app,
-            buildMethod: XcodebuildArchive(configuration: configuration),
-            host: ShipHost.fake(isMacOS: true),
-          );
+          await shipVerb(
+            'build',
+            (c) => buildIosIpa(
+              c,
+              app,
+              buildMethod: XcodebuildArchive(configuration: configuration),
+              host: ShipHost.fake(isMacOS: true),
+            ),
+          )(makeContext(commands: commands));
           expect(commands.first.argv, contains(mode), reason: configuration);
         }
       });
 
       test('archives nothing when flutter cannot configure', () async {
         final commands = <_RecordedCmd>[];
-        final code = await buildIosIpa(
-          makeContext(
-            commands: commands,
-            onRun: (argv, {workingDirectory}) async => 65,
-          ),
-          app,
-          buildMethod: const XcodebuildArchive(),
-          host: ShipHost.fake(isMacOS: true),
-        );
+        final code =
+            await shipVerb(
+              'build',
+              (c) => buildIosIpa(
+                c,
+                app,
+                buildMethod: const XcodebuildArchive(),
+                host: ShipHost.fake(isMacOS: true),
+              ),
+            )(
+              makeContext(
+                commands: commands,
+                onRun: (argv, {workingDirectory}) async => 65,
+              ),
+            );
         expect(code, ExitCode.taskFailed);
         expect(commands.map((c) => c.argv.first), ['flutter']);
       });
@@ -2814,25 +3291,28 @@ void main() {
       );
 
       Future<int> build(VerbContext context, {bool automatic = false}) =>
-          buildIosIpa(
-            context,
-            const AppleApp(
-              bundleId: 'com.example.app',
-              teamId: 'TEAM123456',
-              platform: ApplePlatform.ios,
-              ascApiKey: AscApiKey.env(),
-              signing: signing,
+          shipVerb(
+            'build',
+            (c) => buildIosIpa(
+              c,
+              const AppleApp(
+                bundleId: 'com.example.app',
+                teamId: 'TEAM123456',
+                platform: ApplePlatform.ios,
+                ascApiKey: AscApiKey.env(),
+                signing: signing,
+              ),
+              buildMethod: automatic
+                  ? const XcodebuildArchive()
+                  : const FlutterIpaBuild(),
+              export: IosExportOptions(
+                signingStyle: automatic ? AppleSigningStyle.automatic : null,
+              ),
+              host: ShipHost.fake(isMacOS: true),
+              homeDirectory: fakeHome,
+              now: () => DateTime.utc(2026, 12, 2),
             ),
-            buildMethod: automatic
-                ? const XcodebuildArchive()
-                : const FlutterIpaBuild(),
-            export: IosExportOptions(
-              signingStyle: automatic ? AppleSigningStyle.automatic : null,
-            ),
-            host: ShipHost.fake(isMacOS: true),
-            homeDirectory: fakeHome,
-            now: () => DateTime.utc(2026, 12, 2),
-          );
+          )(context);
 
       test('is not asked for when nothing uses it', () async {
         final logs = <String>[];
@@ -3001,12 +3481,15 @@ void main() {
             ));
           },
         );
-        final code = await notarizeMacos(
-          ctx,
-          dmg.path,
-          const NotarizationOptions(keychainProfile: 'AC_PROFILE'),
-          host: ShipHost.fake(isMacOS: true),
-        );
+        final code = await shipVerb(
+          'build',
+          (c) => notarizeMacos(
+            c,
+            dmg.path,
+            const NotarizationOptions(keychainProfile: 'AC_PROFILE'),
+            host: ShipHost.fake(isMacOS: true),
+          ),
+        )(ctx);
         expect(code, ExitCode.continuationFailed);
       },
     );
