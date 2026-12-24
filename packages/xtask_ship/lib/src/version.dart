@@ -125,6 +125,22 @@ final class AppVersion {
     return '$buildNumber';
   }
 
+  /// This version, once both of its Apple forms are known to exist.
+  ///
+  /// Throws a [ShipException] with [ExitCode.invalidFile] otherwise.
+  AppVersion requireApple() {
+    try {
+      return this
+        ..iosShortVersion
+        ..iosBundleVersion;
+    } on FormatException catch (error) {
+      throw ShipException(
+        'invalid Apple version `$this`: ${error.message}',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+
   /// Android `versionName`.
   String get androidVersionName => versionName;
 
@@ -302,6 +318,28 @@ Future<AppVersion> resolveAppVersion(
     host ?? ShipHost.current(),
   );
   return AppVersion(versionName: versionName, buildNumber: resolvedBuild);
+}
+
+/// The version a run asks for: [version] as given, else `pubspec.yaml` of
+/// [directory] with [buildNumber], else `null` unless [required] asks for the
+/// pubspec one.
+Future<AppVersion?> resolveRequestedVersion(
+  VerbContext context, {
+  required String directory,
+  required AppVersion? version,
+  required BuildNumberSource? buildNumber,
+  required ShipHost host,
+  bool required = false,
+}) async {
+  if (version != null || (buildNumber == null && !required)) {
+    return version;
+  }
+  return resolveAppVersion(
+    context,
+    directory: directory,
+    buildNumber: buildNumber,
+    host: host,
+  );
 }
 
 Future<int> _resolveBuildNumber(

@@ -70,16 +70,16 @@ development — so the build needs Xcode 15.4 or later.
 
 The version comes from `pubspec.yaml`, or from `version:`; the build number
 from there too, or from `buildNumber:` — `EnvBuildNumber('GITHUB_RUN_NUMBER')`
-gives every CI run a new one, which App Store Connect requires. Flavors, dart
-defines, obfuscation and split debug info are passed through to `flutter`.
+gives every CI run a new one, which App Store Connect requires. Flavor, entry
+point, dart defines and obfuscation go in `options:` (see
+[build options](../README.md#build-options)) and are passed to `flutter`.
 
 With `useXcodebuild: true` it runs `xcodebuild archive` and `-exportArchive`
 instead, for a project whose signing `flutter build ipa` does not handle.
-It first runs `flutter build ios --config-only` with the version, flavor, dart
-defines, obfuscation and split debug info, so that the archive is built with
-them. Flutter looks for an Xcode scheme named after the flavor, or `Runner`
-without one. `extraArgs` go to `xcodebuild archive` in this mode, not to
-`flutter`.
+It first runs `flutter build ios --config-only` with the version and the
+options, so that the archive is built with them. Flutter looks for an Xcode scheme named after the flavor, or `Runner`
+without one. `options.extraArgs` go to `xcodebuild archive` in this mode, not
+to `flutter`.
 `signingStyle: 'automatic'` lets Xcode manage the profiles, using the API key.
 With manual signing the archive step passes `DEVELOPMENT_TEAM` when
 `signing:` is configured and otherwise signs as the Xcode project is set up

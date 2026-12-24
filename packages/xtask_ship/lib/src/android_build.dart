@@ -10,6 +10,7 @@ import 'package:xtask/xtask.dart';
 import '_internal.dart';
 import 'android_config.dart';
 import 'android_signing.dart';
+import 'flutter_build.dart';
 import 'platform.dart';
 import 'secret.dart';
 import 'version.dart';
@@ -78,19 +79,13 @@ Future<AndroidBuildResult> buildAndroidBundle(
   AndroidApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  String? target,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool useGradle = false,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
   bool verifySignature = false,
   bool fallbackToJarsigner = false,
   String? outputPath,
-  List<String> extraArgs = const [],
   ShipHost? host,
 }) async {
   if (version != null && buildNumber != null) {
@@ -101,7 +96,8 @@ Future<AndroidBuildResult> buildAndroidBundle(
   }
   final effectiveHost = host ?? ShipHost.current();
   validateAndroidPackageName(app.packageName);
-  final effectiveFlavor = _resolveFlavor(flavor ?? app.flavor);
+  final effective = options.withDefaultFlavor(app.flavor);
+  final effectiveFlavor = effective.flavor;
   // Flutter's Gradle plugin takes the version only from `flutter.versionName`
   // and `flutter.versionCode` in `android/local.properties`, which `flutter
   // build` writes. It never reads `-PversionName`/`-PversionCode`, so the
@@ -118,37 +114,29 @@ Future<AndroidBuildResult> buildAndroidBundle(
     );
   }
 
-  final projectDir = _resolveProjectDir(context, app.projectDir);
-  final effectiveVersion = await _resolveVersionIfNeeded(
+  if (useGradle &&
+      (effective.obfuscate ||
+          effective.splitDebugInfo != null ||
+          effective.dartDefines.isNotEmpty ||
+          effective.dartDefineFromFile.isNotEmpty ||
+          effective.target != null)) {
+    throw const ShipException(
+      '`obfuscate`, `splitDebugInfo`, `dartDefines`, `dartDefineFromFile`, '
+      'and `target` apply only to `flutter build` and cannot be used with '
+      '`useGradle: true`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  effective.validate();
+
+  final projectDir = resolveFlutterProject(context, app.projectDir);
+  final effectiveVersion = await resolveRequestedVersion(
     context,
-    projectDir: app.projectDir,
+    directory: app.projectDir,
     version: version,
     buildNumber: buildNumber,
     host: effectiveHost,
   );
-
-  if (useGradle) {
-    if (obfuscate ||
-        splitDebugInfo != null ||
-        dartDefines.isNotEmpty ||
-        dartDefineFromFile.isNotEmpty ||
-        target != null) {
-      throw const ShipException(
-        '`obfuscate`, `splitDebugInfo`, `dartDefines`, `dartDefineFromFile`, '
-        'and `target` apply only to `flutter build` and cannot be used with '
-        '`useGradle: true`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  } else {
-    _validateFlutterBuildFlags(
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      target: target,
-    );
-  }
 
   final validatedVersion = _validateAndroidVersion(effectiveVersion);
 
@@ -192,21 +180,19 @@ Future<AndroidBuildResult> buildAndroidBundle(
         if (!effectiveHost.isWindows)
           if (session?.keyPropertiesFile case final keyProps?)
             '-PkeyPropertiesPath=${keyProps.path}',
-        ...extraArgs,
+        ...effective.extraArgs,
       ];
     } else {
-      argv = _buildFlutterArgv(
-        subcommand: 'appbundle',
-        version: validatedVersion,
-        flavor: effectiveFlavor,
-        obfuscate: obfuscate,
-        splitDebugInfo: splitDebugInfo,
-        dartDefines: dartDefines,
-        dartDefineFromFile: dartDefineFromFile,
-        target: target,
-        splitPerAbi: false,
-        extraArgs: extraArgs,
-      );
+      argv = <String>[
+        toolExecutable,
+        'build',
+        'appbundle',
+        '--release',
+        ...effective.args(
+          buildName: validatedVersion?.androidVersionName,
+          buildNumber: validatedVersion?.androidVersionCode.toString(),
+        ),
+      ];
     }
 
     final exitCode = await context.run(
@@ -259,19 +245,13 @@ Verb androidBuildBundle(
   AndroidApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  String? target,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool useGradle = false,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
   bool verifySignature = false,
   bool fallbackToJarsigner = false,
   String? outputPath,
-  List<String> extraArgs = const [],
   ShipHost? host,
 }) => (context) async {
   if (context.args.isNotEmpty) {
@@ -287,19 +267,13 @@ Verb androidBuildBundle(
       app,
       version: version,
       buildNumber: buildNumber,
-      flavor: flavor,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      target: target,
+      options: options,
       useGradle: useGradle,
       verifyKeystore: verifyKeystore,
       verifyArtifact: verifyArtifact,
       verifySignature: verifySignature,
       fallbackToJarsigner: fallbackToJarsigner,
       outputPath: outputPath,
-      extraArgs: extraArgs,
       host: host,
     );
     context.log('built Android App Bundle: ${result.artifact.path}');
@@ -317,19 +291,13 @@ Future<AndroidBuildResult> buildAndroidApk(
   AndroidApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool splitPerAbi = false,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  String? target,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
   bool verifySignature = false,
   bool fallbackToJarsigner = false,
   String? outputPath,
-  List<String> extraArgs = const [],
   ShipHost? host,
 }) async {
   if (version != null && buildNumber != null) {
@@ -340,21 +308,15 @@ Future<AndroidBuildResult> buildAndroidApk(
   }
   final effectiveHost = host ?? ShipHost.current();
   validateAndroidPackageName(app.packageName);
-  final effectiveFlavor = _resolveFlavor(flavor ?? app.flavor);
-  final projectDir = _resolveProjectDir(context, app.projectDir);
-  final effectiveVersion = await _resolveVersionIfNeeded(
+  final effective = options.withDefaultFlavor(app.flavor)..validate();
+  final effectiveFlavor = effective.flavor;
+  final projectDir = resolveFlutterProject(context, app.projectDir);
+  final effectiveVersion = await resolveRequestedVersion(
     context,
-    projectDir: app.projectDir,
+    directory: app.projectDir,
     version: version,
     buildNumber: buildNumber,
     host: effectiveHost,
-  );
-  _validateFlutterBuildFlags(
-    obfuscate: obfuscate,
-    splitDebugInfo: splitDebugInfo,
-    dartDefines: dartDefines,
-    dartDefineFromFile: dartDefineFromFile,
-    target: target,
   );
   final validatedVersion = _validateAndroidVersion(effectiveVersion);
   ensureToolAvailable(
@@ -366,18 +328,17 @@ Future<AndroidBuildResult> buildAndroidApk(
 
   Future<AndroidBuildResult> runBuild(AndroidSigningSession? session) async {
     final childEnv = _buildChildEnv(session);
-    final argv = _buildFlutterArgv(
-      subcommand: 'apk',
-      version: validatedVersion,
-      flavor: effectiveFlavor,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      target: target,
-      splitPerAbi: splitPerAbi,
-      extraArgs: extraArgs,
-    );
+    final argv = <String>[
+      'flutter',
+      'build',
+      'apk',
+      '--release',
+      if (splitPerAbi) '--split-per-abi',
+      ...effective.args(
+        buildName: validatedVersion?.androidVersionName,
+        buildNumber: validatedVersion?.androidVersionCode.toString(),
+      ),
+    ];
 
     final exitCode = await context.run(
       argv,
@@ -431,19 +392,13 @@ Verb androidBuildApk(
   AndroidApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool splitPerAbi = false,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  String? target,
   bool verifyKeystore = true,
   bool verifyArtifact = true,
   bool verifySignature = false,
   bool fallbackToJarsigner = false,
   String? outputPath,
-  List<String> extraArgs = const [],
   ShipHost? host,
 }) => (context) async {
   if (context.args.isNotEmpty) {
@@ -459,19 +414,13 @@ Verb androidBuildApk(
       app,
       version: version,
       buildNumber: buildNumber,
-      flavor: flavor,
+      options: options,
       splitPerAbi: splitPerAbi,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      target: target,
       verifyKeystore: verifyKeystore,
       verifyArtifact: verifyArtifact,
       verifySignature: verifySignature,
       fallbackToJarsigner: fallbackToJarsigner,
       outputPath: outputPath,
-      extraArgs: extraArgs,
       host: host,
     );
     final paths = result.artifacts.map((f) => f.path).join(', ');
@@ -706,49 +655,6 @@ Future<void> verifyAndroidArtifact(
   }
 }
 
-String? _resolveFlavor(String? flavor) =>
-    flavor == null ? null : validateAndroidFlavor(flavor);
-
-Directory _resolveProjectDir(VerbContext context, String projectDir) {
-  final Directory dir;
-  try {
-    dir = Directory(p.normalize(context.directory(projectDir).path));
-  } on Object catch (error) {
-    throw ShipException(
-      'invalid Android project directory `$projectDir`: $error',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  if (!dir.existsSync()) {
-    throw ShipException(
-      'Android project directory `$projectDir` does not exist',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return dir;
-}
-
-Future<AppVersion?> _resolveVersionIfNeeded(
-  VerbContext context, {
-  required String projectDir,
-  required AppVersion? version,
-  required BuildNumberSource? buildNumber,
-  required ShipHost host,
-}) async {
-  if (version != null) {
-    return version;
-  }
-  if (buildNumber != null) {
-    return resolveAppVersion(
-      context,
-      directory: projectDir,
-      buildNumber: buildNumber,
-      host: host,
-    );
-  }
-  return null;
-}
-
 AppVersion? _validateAndroidVersion(AppVersion? version) {
   if (version == null) {
     return null;
@@ -777,75 +683,6 @@ AppVersion? _validateAndroidVersion(AppVersion? version) {
   return version;
 }
 
-void _validateFlutterBuildFlags({
-  required bool obfuscate,
-  required String? splitDebugInfo,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-  required String? target,
-}) {
-  if (obfuscate && (splitDebugInfo == null || splitDebugInfo.trim().isEmpty)) {
-    throw const ShipException(
-      '`obfuscate: true` requires a non-empty `splitDebugInfo` directory path',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  if (splitDebugInfo != null &&
-      (splitDebugInfo.trim().isEmpty ||
-          splitDebugInfo.contains('\n') ||
-          splitDebugInfo.contains('\r') ||
-          splitDebugInfo.contains('\x00'))) {
-    throw const ShipException(
-      '`splitDebugInfo` must be a non-empty single-line path',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  for (final MapEntry(:key, :value) in dartDefines.entries) {
-    if (key.trim().isEmpty ||
-        key.contains('=') ||
-        key.contains('\n') ||
-        key.contains('\r') ||
-        key.contains('\x00')) {
-      throw ShipException(
-        'invalid `--dart-define` key `$key`: must be non-empty and contain no '
-        '`=` or control characters',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (value.contains('\n') ||
-        value.contains('\r') ||
-        value.contains('\x00')) {
-      throw ShipException(
-        'invalid `--dart-define` value for `$key`: must not contain line '
-        'breaks or NUL bytes',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  for (final file in dartDefineFromFile) {
-    if (file.trim().isEmpty ||
-        file.contains('\n') ||
-        file.contains('\r') ||
-        file.contains('\x00')) {
-      throw const ShipException(
-        'every `dartDefineFromFile` entry must be a non-empty single-line path',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  if (target != null &&
-      (target.trim().isEmpty ||
-          target.trim().startsWith('-') ||
-          target.contains('\n') ||
-          target.contains('\r') ||
-          target.contains('\x00'))) {
-    throw const ShipException(
-      '`target` must be a non-empty single-line path',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-}
-
 Map<String, String>? _buildChildEnv(AndroidSigningSession? session) {
   if (session == null) {
     return null;
@@ -857,43 +694,6 @@ Map<String, String>? _buildChildEnv(AndroidSigningSession? session) {
       gradleKeyPropertiesProjectEnvVar: keyProps.path,
     },
   };
-}
-
-List<String> _buildFlutterArgv({
-  required String subcommand,
-  required AppVersion? version,
-  required String? flavor,
-  required bool obfuscate,
-  required String? splitDebugInfo,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-  required String? target,
-  required bool splitPerAbi,
-  required List<String> extraArgs,
-}) {
-  final sortedDefineKeys = dartDefines.keys.toList()..sort();
-  return <String>[
-    'flutter',
-    'build',
-    subcommand,
-    '--release',
-    if (splitPerAbi) '--split-per-abi',
-    if (version != null) ...[
-      '--build-name',
-      version.androidVersionName,
-      '--build-number',
-      '${version.androidVersionCode}',
-    ],
-    if (flavor != null) ...['--flavor', flavor],
-    if (obfuscate) '--obfuscate',
-    if (splitDebugInfo != null) '--split-debug-info=$splitDebugInfo',
-    for (final key in sortedDefineKeys)
-      '--dart-define=$key=${dartDefines[key]}',
-    for (final file in dartDefineFromFile)
-      '--dart-define-from-file=${file.trim()}',
-    if (target != null) ...['--target', target],
-    ...extraArgs,
-  ];
 }
 
 String _resolveGradleWorkingDir(Directory projectDir, ShipHost host) {

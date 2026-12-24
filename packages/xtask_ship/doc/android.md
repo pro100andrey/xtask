@@ -73,13 +73,18 @@ one APK per ABI). Before the build, `keytool` checks that the alias and
 passwords open the keystore, so a wrong password fails in a second rather than
 at the end of a Gradle build.
 
+Flavor, entry point, dart defines and obfuscation go in `options:` (see
+[build options](../README.md#build-options)).
+
 The version name and code come from `pubspec.yaml`, or from `version:` and
 `buildNumber:`. Google Play refuses a version code it has seen, so on CI give
 it one that grows, such as `EnvBuildNumber('GITHUB_RUN_NUMBER')`.
 
 `useGradle: true` runs `./gradlew bundleRelease` instead of `flutter`. Gradle
 then takes the version from the Gradle files, so `version:` and
-`buildNumber:` with it refuse with `2` rather than be silently ignored.
+`buildNumber:` with it refuse with `2` rather than be silently ignored. So do
+all of `options:` but `flavor`, which picks the Gradle task, and `extraArgs`,
+which go to `gradlew`.
 
 After the build every artifact must exist, and is checked to be a well-formed
 `.aab` or `.apk`; `verifyArtifact: false` skips that inspection only.
@@ -169,8 +174,10 @@ on the track in Play Console before running again. A callback given as
 'build-aab': androidBuildBundle(
   androidApp,
   buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-  obfuscate: true,
-  splitDebugInfo: 'build/symbols',
+  options: const FlutterBuildOptions(
+    obfuscate: true,
+    splitDebugInfo: 'build/symbols',
+  ),
 ),
 'ship-android': googlePlayUpload(
   target: playTarget,

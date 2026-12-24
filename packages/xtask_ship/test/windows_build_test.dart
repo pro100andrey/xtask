@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/flutter_build.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
@@ -844,10 +845,12 @@ void main() {
           outputPath: outPath,
           version: const AppVersion(versionName: '1.5.0', buildNumber: 12),
           signer: const StoreThumbprintSigner(thumbprint: sampleThumbprint),
-          dartDefines: const {'ENV': 'prod', 'API_TIER': 'release'},
-          dartDefineFromFile: const ['config/prod.json'],
           host: winHost,
           kitsRoot: kitsRoot,
+          options: const FlutterBuildOptions(
+            dartDefines: {'ENV': 'prod', 'API_TIER': 'release'},
+            dartDefineFromFile: ['config/prod.json'],
+          ),
         );
 
         expect(file.path, outPath);
@@ -888,8 +891,10 @@ void main() {
               config: baseStoreConfig,
               outputPath: p.join(root.path, 'out.msix'),
               version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
-              dartDefines: badDefines,
               host: winHost,
+              options: FlutterBuildOptions(
+                dartDefines: badDefines,
+              ),
             ),
             throwsA(
               isA<ShipException>().having(
@@ -907,8 +912,10 @@ void main() {
             config: baseStoreConfig,
             outputPath: p.join(root.path, 'out.msix'),
             version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
-            dartDefineFromFile: const ['bad\npath.json'],
             host: winHost,
+            options: const FlutterBuildOptions(
+              dartDefineFromFile: ['bad\npath.json'],
+            ),
           ),
           throwsA(
             isA<ShipException>().having(

@@ -145,6 +145,7 @@ export 'src/crypto.dart'
         VaultFormat;
 export 'src/direct_release.dart'
     show directReleaseUpload, generateSha256Sums, shipDirectRelease;
+export 'src/flutter_build.dart' show FlutterBuildOptions;
 export 'src/google_play.dart'
     show
         GooglePlayClient,

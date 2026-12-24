@@ -134,33 +134,6 @@ void main() {
       }
     });
 
-    test('validateAndroidFlavor enforces Gradle Java identifiers and rejects '
-        'hyphens', () {
-      for (final ok in ['prod', 'prodFree', 'staging_2', 'A']) {
-        expect(validateAndroidFlavor(ok), ok);
-      }
-      for (final bad in [
-        'prod-free',
-        '1prod',
-        '_leading',
-        'bad flavor',
-        '../evil',
-        '',
-      ]) {
-        expect(
-          () => validateAndroidFlavor(bad),
-          throwsA(
-            isA<ShipException>().having(
-              (e) => e.exitCode,
-              'exitCode',
-              ExitCode.invalidFile,
-            ),
-          ),
-          reason: 'should reject flavor `$bad`',
-        );
-      }
-    });
-
     test('PlayReleaseStatus maps to exact Google Play API enum strings', () {
       expect(PlayReleaseStatus.completed.apiValue, 'completed');
       expect(PlayReleaseStatus.draft.apiValue, 'draft');

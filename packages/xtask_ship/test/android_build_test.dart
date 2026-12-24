@@ -7,6 +7,7 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/android_build.dart';
 import 'package:xtask_ship/src/android_config.dart';
+import 'package:xtask_ship/src/flutter_build.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
@@ -173,12 +174,14 @@ void main() {
         ctx,
         app,
         version: const AppVersion(versionName: '2.4.0', buildNumber: 120),
-        obfuscate: true,
-        splitDebugInfo: 'build/symbols',
-        dartDefines: const {'ENV': 'prod', 'API_URL': 'https://api.example'},
-        dartDefineFromFile: const ['config/base.json', 'config/prod.json'],
         verifySignature: true,
         host: ShipHost.fake(isLinux: true),
+        options: const FlutterBuildOptions(
+          obfuscate: true,
+          splitDebugInfo: 'build/symbols',
+          dartDefines: {'ENV': 'prod', 'API_URL': 'https://api.example'},
+          dartDefineFromFile: ['config/base.json', 'config/prod.json'],
+        ),
       );
 
       expect(result.verified, isTrue);
@@ -200,10 +203,8 @@ void main() {
         'build',
         'appbundle',
         '--release',
-        '--build-name',
-        '2.4.0',
-        '--build-number',
-        '120',
+        '--build-name=2.4.0',
+        '--build-number=120',
         '--flavor',
         'prod',
         '--obfuscate',
@@ -448,7 +449,9 @@ void main() {
           buildAndroidBundle(
             makeContext(),
             app,
-            dartDefines: {'KEY': badVal},
+            options: FlutterBuildOptions(
+              dartDefines: {'KEY': badVal},
+            ),
           ),
           throwsA(
             isA<ShipException>().having(
@@ -547,14 +550,21 @@ void main() {
       const app = AndroidApp(packageName: 'com.example.app');
 
       // obfuscate without splitDebugInfo -> exit 2.
-      final verbObf = androidBuildBundle(app, obfuscate: true);
+      final verbObf = androidBuildBundle(
+        app,
+        options: const FlutterBuildOptions(
+          obfuscate: true,
+        ),
+      );
       expect(await verbObf(makeContext()), ExitCode.invalidFile);
 
       // useGradle with Flutter-only flags -> exit 2.
       final verbGradle = androidBuildBundle(
         app,
         useGradle: true,
-        dartDefines: const {'A': '1'},
+        options: const FlutterBuildOptions(
+          dartDefines: {'A': '1'},
+        ),
       );
       expect(await verbGradle(makeContext()), ExitCode.invalidFile);
 
@@ -641,10 +651,8 @@ void main() {
           'apk',
           '--release',
           '--split-per-abi',
-          '--build-name',
-          '3.1.0',
-          '--build-number',
-          '31',
+          '--build-name=3.1.0',
+          '--build-number=31',
         ]);
 
         final code = await androidBuildApk(
@@ -1089,7 +1097,9 @@ void main() {
         buildAndroidBundle(
           makeContext(),
           AndroidApp(projectDir: root.path, packageName: 'com.example.app'),
-          target: '-evil',
+          options: const FlutterBuildOptions(
+            target: '-evil',
+          ),
         ),
         throwsA(
           isA<ShipException>().having(

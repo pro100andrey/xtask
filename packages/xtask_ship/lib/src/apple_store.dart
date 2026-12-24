@@ -1175,14 +1175,14 @@ Future<int> uploadToAppStore(
 
     final needsPostUpload =
         !validateOnly && (testFlight != null || appStoreRelease != null);
-    final effectiveVersion = await _resolveUploadVersion(
+    final effectiveVersion = (await resolveRequestedVersion(
       context,
-      app: app,
+      directory: app.projectDir,
       version: version,
       buildNumber: buildNumber,
       required: needsPostUpload,
       host: effectiveHost,
-    );
+    ))?.requireApple();
 
     // Pre-flight artifact check before upload.
     final verification = await verifyAppleArtifact(
@@ -1534,43 +1534,6 @@ Verb appStoreUpload(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-Future<AppVersion?> _resolveUploadVersion(
-  VerbContext context, {
-  required AppleApp app,
-  required AppVersion? version,
-  required BuildNumberSource? buildNumber,
-  required bool required,
-  required ShipHost host,
-}) async {
-  AppVersion? resolved;
-  if (version != null) {
-    resolved = version;
-  } else if (buildNumber != null) {
-    resolved = await resolveAppVersion(
-      context,
-      directory: app.projectDir,
-      buildNumber: buildNumber,
-      host: host,
-    );
-  } else if (required) {
-    resolved = AppVersion.fromPubspec(context, directory: app.projectDir);
-  }
-
-  if (resolved != null) {
-    try {
-      resolved
-        ..iosShortVersion
-        ..iosBundleVersion;
-    } on FormatException catch (error) {
-      throw ShipException(
-        'invalid Apple version `$resolved`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  return resolved;
-}
 
 List<String> _buildAltoolArgv({
   required AppleApp app,

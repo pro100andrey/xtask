@@ -13,7 +13,6 @@ final _androidPackageNamePattern = RegExp(
 final _playTrackNamePattern = RegExp(
   r'^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$',
 );
-final _androidFlavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]*$');
 final _envVarNamePattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 
 /// Validates an Android application ID / package name (for example
@@ -28,24 +27,6 @@ String validateAndroidPackageName(String packageName) {
     throw ShipException(
       'invalid Android packageName `$packageName`: expected a dot-separated '
       'application ID such as `com.example.app`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return trimmed;
-}
-
-/// Validates an Android Gradle product flavor name (for example `staging` or
-/// `prodFree`).
-///
-/// Throws a [ShipException] with [ExitCode.invalidFile] when invalid.
-String validateAndroidFlavor(String flavor) {
-  final trimmed = flavor.trim();
-  if (trimmed != flavor ||
-      trimmed.isEmpty ||
-      !_androidFlavorPattern.hasMatch(trimmed)) {
-    throw ShipException(
-      'invalid Android flavor `$flavor`: expected an identifier starting with '
-      'a letter and containing only `[A-Za-z0-9_]`',
       exitCode: ExitCode.invalidFile,
     );
   }

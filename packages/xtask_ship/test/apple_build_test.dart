@@ -8,6 +8,7 @@ import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_build.dart';
 import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
+import 'package:xtask_ship/src/flutter_build.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
@@ -337,14 +338,16 @@ void main() {
       final verb = appleBuildIpa(
         app,
         version: const AppVersion(versionName: '2.3.4-rc.1', buildNumber: 99),
-        flavor: 'prod',
-        obfuscate: true,
-        splitDebugInfo: 'build/symbols',
-        dartDefines: const {'ENV': 'prod', 'API': 'https://api.example.com'},
-        dartDefineFromFile: const ['config/prod.json'],
         host: ShipHost.fake(isMacOS: true),
         homeDirectory: fakeHome,
         now: () => DateTime.utc(2026, 12, 2),
+        options: const FlutterBuildOptions(
+          flavor: 'prod',
+          obfuscate: true,
+          splitDebugInfo: 'build/symbols',
+          dartDefines: {'ENV': 'prod', 'API': 'https://api.example.com'},
+          dartDefineFromFile: ['config/prod.json'],
+        ),
       );
 
       expect(await verb(ctx), ExitCode.success);
@@ -578,8 +581,10 @@ void main() {
         await buildIosIpa(
           ctx,
           app,
-          obfuscate: true,
           host: ShipHost.fake(isMacOS: true),
+          options: const FlutterBuildOptions(
+            obfuscate: true,
+          ),
         ),
         ExitCode.invalidFile,
       );
@@ -2169,12 +2174,14 @@ void main() {
           app,
           useXcodebuild: true,
           version: const AppVersion(versionName: '2.0.0', buildNumber: 9),
-          obfuscate: true,
-          splitDebugInfo: 'build/symbols',
-          dartDefines: const {'API': 'live'},
-          dartDefineFromFile: const ['defines.json'],
-          extraArgs: const ['FOO=bar'],
           host: ShipHost.fake(isMacOS: true),
+          options: const FlutterBuildOptions(
+            obfuscate: true,
+            splitDebugInfo: 'build/symbols',
+            dartDefines: {'API': 'live'},
+            dartDefineFromFile: ['defines.json'],
+            extraArgs: ['FOO=bar'],
+          ),
         );
         expect(code, ExitCode.success);
         expect(commands.map((c) => c.argv.first), [

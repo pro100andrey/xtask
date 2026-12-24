@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '_internal.dart';
+import 'flutter_build.dart';
 import 'platform.dart';
 import 'secret.dart';
 import 'version.dart';
@@ -514,10 +515,7 @@ Future<File> buildWindowsMsix(
   MsixPackagingTool packagingTool = MsixPackagingTool.makeAppx,
   WindowsSigner? signer,
   bool verify = true,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  bool obfuscate = false,
-  String? splitDebugInfo,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   ShipHost? host,
   Directory? kitsRoot,
 }) async {
@@ -533,12 +531,7 @@ Future<File> buildWindowsMsix(
     throw const ShipException('Windows MSIX build cancelled (interrupted)');
   }
 
-  _validateFlutterBuildFlags(
-    obfuscate: obfuscate,
-    splitDebugInfo: splitDebugInfo,
-    dartDefines: dartDefines,
-    dartDefineFromFile: dartDefineFromFile,
-  );
+  options.validate();
 
   final resolvedVersion =
       version ??
@@ -572,6 +565,7 @@ Future<File> buildWindowsMsix(
           config,
           projectDir: resolvedProjectDir,
           bundleDir: bundleDir,
+          flavor: options.flavor,
         )
       : const <String>[];
 
@@ -594,23 +588,22 @@ Future<File> buildWindowsMsix(
         context,
         projectDir: resolvedProjectDir,
         version: resolvedVersion,
-        dartDefines: dartDefines,
-        dartDefineFromFile: dartDefineFromFile,
-        obfuscate: obfuscate,
-        splitDebugInfo: splitDebugInfo,
+        options: options,
       );
     }
 
     final effectiveBundlePath = bundleDir != null
         ? resolveAgainstRoot(context, bundleDir, label: 'MSIX bundleDir')
-        : p.join(
+        : p.joinAll([
             resolvedProjectDir,
             'build',
             'windows',
             normalizedArch,
+            // A flavored build has a directory of its own.
+            ?options.flavor,
             'runner',
             'Release',
-          );
+          ]);
     final bundleDirectory = Directory(effectiveBundlePath);
     if (!bundleDirectory.existsSync()) {
       throw ShipException(
@@ -679,10 +672,7 @@ Future<File> buildWindowsMsix(
         context,
         projectDir: resolvedProjectDir,
         version: resolvedVersion,
-        dartDefines: dartDefines,
-        dartDefineFromFile: dartDefineFromFile,
-        obfuscate: obfuscate,
-        splitDebugInfo: splitDebugInfo,
+        options: options,
       );
     }
 
@@ -805,10 +795,7 @@ Verb windowsBuildMsix({
   MsixPackagingTool packagingTool = MsixPackagingTool.makeAppx,
   WindowsSigner? signer,
   bool verify = true,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  bool obfuscate = false,
-  String? splitDebugInfo,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   ShipHost? host,
   Directory? kitsRoot,
 }) => (context) async {
@@ -825,10 +812,7 @@ Verb windowsBuildMsix({
       packagingTool: packagingTool,
       signer: signer,
       verify: verify,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
+      options: options,
       host: host,
       kitsRoot: kitsRoot,
     );
@@ -1382,62 +1366,11 @@ WindowsArtifactInfo _inspectMsixArtifact(
   );
 }
 
-void _validateFlutterBuildFlags({
-  required bool obfuscate,
-  required String? splitDebugInfo,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-}) {
-  if (obfuscate && (splitDebugInfo == null || splitDebugInfo.trim().isEmpty)) {
-    throw const ShipException(
-      '`obfuscate: true` requires `splitDebugInfo` directory',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  for (final MapEntry(:key, :value) in dartDefines.entries) {
-    if (key.trim().isEmpty ||
-        key.contains('=') ||
-        key.contains('\r') ||
-        key.contains('\n') ||
-        key.contains('\x00')) {
-      throw ShipException(
-        'invalid dart-define key `$key`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (value.contains('\r') ||
-        value.contains('\n') ||
-        value.contains('\x00')) {
-      throw ShipException(
-        'invalid dart-define value for key `$key`: must not contain line '
-        'breaks or NUL bytes',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  for (final file in dartDefineFromFile) {
-    final trimmed = file.trim();
-    if (trimmed.isEmpty ||
-        trimmed.contains('\r') ||
-        trimmed.contains('\n') ||
-        trimmed.contains('\x00')) {
-      throw const ShipException(
-        'dartDefineFromFile path must be non-empty and free of control '
-        'characters',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-}
-
 Future<void> _runFlutterBuildWindows(
   VerbContext context, {
   required String projectDir,
   required AppVersion version,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-  required bool obfuscate,
-  required String? splitDebugInfo,
+  required FlutterBuildOptions options,
 }) async {
   final flutterPath = context.which('flutter') ?? context.which('flutter.bat');
   if (flutterPath == null || flutterPath.isEmpty) {
@@ -1446,28 +1379,15 @@ Future<void> _runFlutterBuildWindows(
       exitCode: ExitCode.missingTool,
     );
   }
-  _validateFlutterBuildFlags(
-    obfuscate: obfuscate,
-    splitDebugInfo: splitDebugInfo,
-    dartDefines: dartDefines,
-    dartDefineFromFile: dartDefineFromFile,
-  );
-
-  final sortedDefineKeys = dartDefines.keys.toList()..sort();
   final argv = <String>[
     flutterPath,
     'build',
     'windows',
     '--release',
-    '--build-name=${version.versionName}',
-    '--build-number=${version.buildNumber}',
-    for (final key in sortedDefineKeys)
-      '--dart-define=$key=${dartDefines[key]}',
-    for (final file in dartDefineFromFile)
-      '--dart-define-from-file=${file.trim()}',
-    if (obfuscate) '--obfuscate',
-    if (splitDebugInfo case final dir? when dir.trim().isNotEmpty)
-      '--split-debug-info=${dir.trim()}',
+    ...options.args(
+      buildName: version.versionName,
+      buildNumber: '${version.buildNumber}',
+    ),
   ];
 
   final exitCode = await context.run(argv, workingDirectory: projectDir);
@@ -1545,6 +1465,7 @@ List<String> _dartMsixOptions(
   MsixConfig config, {
   required String projectDir,
   required String? bundleDir,
+  required String? flavor,
 }) {
   Never refuse(String what) => throw ShipException(
     '$what. Use `packagingTool: MsixPackagingTool.makeAppx`, which takes it',
@@ -1563,6 +1484,12 @@ List<String> _dartMsixOptions(
     refuse(
       '`msix:create` cannot take `bundleDir`: it packs the Flutter build of '
       'the project',
+    );
+  }
+  if (flavor != null) {
+    refuse(
+      '`msix:create` cannot take `flavor`: it packs the unflavored build '
+      'directory',
     );
   }
   if (config.description?.trim().isNotEmpty ?? false) {

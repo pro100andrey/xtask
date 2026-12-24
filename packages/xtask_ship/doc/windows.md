@@ -32,7 +32,10 @@ server that fails is retried twice before the signing fails.
 `windowsBuildMsix` runs `flutter build windows --release`, writes the
 `AppxManifest.xml` from an `MsixConfig`, packages the build with `MakeAppx`
 (or with the `msix` package, `packagingTool: MsixPackagingTool.dartMsix`),
-and checks the result.
+and checks the result. What to ask of `flutter build` goes in `options:` (see
+[build options](../README.md#build-options)). With a `flavor` the build is
+packed from `build/windows/<arch>/<flavor>/runner/Release`; the flavor reaches
+CMake as `FLUTTER_APP_FLAVOR`, which the default Windows project ignores.
 
 ```dart
 const msixConfig = MsixConfig(
@@ -50,6 +53,7 @@ refuses with `2`, before anything is built:
 
 - `bundleDir`, `description` (the package reads it from `pubspec.yaml`) and
   `maxOsVersionTested`;
+- a `flavor`: `msix:create` packs the unflavored build directory;
 - an `executable` other than `BINARY_NAME` of `windows/CMakeLists.txt`;
 - an `architecture` other than `x64` and `arm64`;
 - a capability the `msix` package does not know, which it would leave out of

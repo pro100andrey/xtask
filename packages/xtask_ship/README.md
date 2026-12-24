@@ -160,6 +160,41 @@ Release notes come from a `ReleaseNotesSource`:
 They are checked against the store's length limit before anything is
 uploaded.
 
+## Build options
+
+The build verbs of all three platforms take what to ask of `flutter build` as
+`options:`:
+
+```dart
+'build-apk': androidBuildApk(
+  androidApp,
+  options: const FlutterBuildOptions(
+    flavor: 'prod',
+    target: 'lib/main_prod.dart',
+    dartDefines: {'API_URL': 'https://api.example.com'},
+    obfuscate: true,
+    splitDebugInfo: 'build/symbols',
+  ),
+),
+```
+
+It holds `flavor`, `target`, `dartDefines`, `dartDefineFromFile`, `obfuscate`,
+`splitDebugInfo` and `extraArgs`. A value that cannot be passed on refuses
+with `2` before anything is built:
+
+- `obfuscate` without `splitDebugInfo`;
+- a blank path, or one with a line break or NUL byte, in `splitDebugInfo`,
+  `dartDefineFromFile` or `target`; a `target` starting with `-`;
+- a dart define whose key is blank or holds `=`, or a key or value with a line
+  break or NUL byte;
+- a `flavor` that is not a letter followed by letters, digits and `_`, the
+  same rule on every platform.
+
+`flavor` left out means the `flavor` of the `AndroidApp` or `AppleApp`.
+`extraArgs` are appended as written and unchecked, after the rest, so a repeat
+of an option there is `flutter`'s to resolve. Give a flavor as `flavor`, not
+there: the build looks for its output by it.
+
 ## Exit codes
 
 The verbs answer with `xtask`'s five codes, and the last one matters most

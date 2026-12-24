@@ -13,6 +13,7 @@ import '_internal.dart';
 import 'apple_config.dart';
 import 'apple_signing.dart';
 import 'asc_auth.dart';
+import 'flutter_build.dart';
 import 'platform.dart';
 import 'plist.dart';
 import 'polling.dart';
@@ -120,17 +121,15 @@ final _safeNotarySubmissionId = RegExp(r'^[A-Za-z0-9-]+$');
 /// Writes an Xcode 15.4+ `ExportOptions.plist` into a scratch directory and
 /// invokes `flutter build ipa --release --export-options-plist=<path>` (or
 /// `flutter build ios --config-only`, `xcodebuild archive` and
-/// `xcodebuild -exportArchive` when [useXcodebuild] is `true`).
+/// `xcodebuild -exportArchive` when [useXcodebuild] is `true`). [options] go
+/// to `flutter`, except [FlutterBuildOptions.extraArgs] with [useXcodebuild],
+/// which go to `xcodebuild archive`.
 Future<int> buildIosIpa(
   VerbContext context,
   AppleApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool useXcodebuild = false,
   String configuration = 'Release',
   String? archivePath,
@@ -140,7 +139,6 @@ Future<int> buildIosIpa(
   bool stripSwiftSymbols = true,
   bool uploadSymbols = true,
   bool manageAppVersionAndBuildNumber = false,
-  List<String> extraArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -161,22 +159,15 @@ Future<int> buildIosIpa(
       );
     }
 
-    final projectDirectory = _resolveProjectDirectory(context, app.projectDir);
-    _validateFlutterBuildFlags(
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-    );
-
-    final effectiveVersion = await _resolveOptionalVersion(
+    final flutter = options.withDefaultFlavor(app.flavor)..validate();
+    final projectDirectory = resolveFlutterProject(context, app.projectDir);
+    final effectiveVersion = (await resolveRequestedVersion(
       context,
       directory: app.projectDir,
       version: version,
       buildNumber: buildNumber,
       host: effectiveHost,
-    );
-    final effectiveFlavor = _validateOptionalFlavor(flavor ?? app.flavor);
+    ))?.requireApple();
     final effectiveSigningStyle =
         signingStyle ??
         ((app.signing != null || (provisioningProfiles?.isNotEmpty ?? false))
@@ -241,14 +232,9 @@ Future<int> buildIosIpa(
           'ipa',
           '--release',
           '--export-options-plist=${plistFile.path}',
-          ..._flutterCommonBuildArgs(
-            version: effectiveVersion,
-            flavor: effectiveFlavor,
-            obfuscate: obfuscate,
-            splitDebugInfo: splitDebugInfo,
-            dartDefines: dartDefines,
-            dartDefineFromFile: dartDefineFromFile,
-            extraArgs: extraArgs,
+          ...flutter.args(
+            buildName: effectiveVersion?.iosShortVersion,
+            buildNumber: effectiveVersion?.iosBundleVersion,
           ),
         ];
         return _runStep(
@@ -259,8 +245,7 @@ Future<int> buildIosIpa(
         );
       }
 
-      final scheme =
-          _validateOptionalFlavor(app.scheme) ?? effectiveFlavor ?? 'Runner';
+      final scheme = _validateScheme(app.scheme) ?? flutter.flavor ?? 'Runner';
       final workspace =
           _nonEmptyOrNull(app.workspace) ?? 'ios/Runner.xcworkspace';
       if (workspace.startsWith('-') ||
@@ -274,10 +259,14 @@ Future<int> buildIosIpa(
       }
       final resolvedArchivePath = archivePath == null
           ? p.join(scratch.path, '$scheme.xcarchive')
-          : _resolveWritablePath(context, archivePath);
+          : resolveAgainstRoot(
+              context,
+              archivePath,
+              label: 'archivePath',
+            );
       final resolvedExportPath = exportPath == null
           ? p.join(projectDirectory.path, 'build', 'ios', 'ipa')
-          : _resolveWritablePath(context, exportPath);
+          : resolveAgainstRoot(context, exportPath, label: 'exportPath');
 
       // `xcodebuild` takes dart defines, obfuscation, split debug info and the
       // flavor only from `ios/Flutter/Generated.xcconfig`, which would
@@ -292,14 +281,10 @@ Future<int> buildIosIpa(
           '--config-only',
           _flutterBuildModeFlag(configuration),
           '--no-codesign',
-          ..._flutterCommonBuildArgs(
-            version: effectiveVersion,
-            flavor: effectiveFlavor,
-            obfuscate: obfuscate,
-            splitDebugInfo: splitDebugInfo,
-            dartDefines: dartDefines,
-            dartDefineFromFile: dartDefineFromFile,
-            extraArgs: const [],
+          ...flutter.args(
+            buildName: effectiveVersion?.iosShortVersion,
+            buildNumber: effectiveVersion?.iosBundleVersion,
+            withExtraArgs: false,
           ),
         ],
         workingDirectory: app.projectDir,
@@ -374,7 +359,7 @@ Future<int> buildIosIpa(
           'FLUTTER_BUILD_NUMBER=${effectiveVersion.iosBundleVersion}',
         ],
         if (app.signing != null) 'DEVELOPMENT_TEAM=$effectiveTeamId',
-        ...extraArgs,
+        ...flutter.extraArgs,
         'archive',
       ];
 
@@ -438,11 +423,7 @@ Verb appleBuildIpa(
   AppleApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   bool useXcodebuild = false,
   String configuration = 'Release',
   String? archivePath,
@@ -452,7 +433,6 @@ Verb appleBuildIpa(
   bool stripSwiftSymbols = true,
   bool uploadSymbols = true,
   bool manageAppVersionAndBuildNumber = false,
-  List<String> extraArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -462,11 +442,7 @@ Verb appleBuildIpa(
       app,
       version: version,
       buildNumber: buildNumber,
-      flavor: flavor,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
+      options: options,
       useXcodebuild: useXcodebuild,
       configuration: configuration,
       archivePath: archivePath,
@@ -476,7 +452,6 @@ Verb appleBuildIpa(
       stripSwiftSymbols: stripSwiftSymbols,
       uploadSymbols: uploadSymbols,
       manageAppVersionAndBuildNumber: manageAppVersionAndBuildNumber,
-      extraArgs: extraArgs,
       host: host,
       homeDirectory: homeDirectory,
       now: now,
@@ -647,7 +622,7 @@ Future<int> buildMacosMasPkg(
   required String outputPkgPath,
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   String? appBundlePath,
   bool skipBuild = false,
   String? installerIdentity,
@@ -655,11 +630,6 @@ Future<int> buildMacosMasPkg(
   String? entitlementsPath,
   Map<String, String> nestedEntitlements = const {},
   bool hardenedRuntime = true,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  List<String> extraBuildArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -681,8 +651,8 @@ Future<int> buildMacosMasPkg(
       );
     }
 
-    final projectDirectory = _resolveProjectDirectory(context, app.projectDir);
-    final effectiveFlavor = _validateOptionalFlavor(flavor ?? app.flavor);
+    final flutter = options.withDefaultFlavor(app.flavor)..validate();
+    final projectDirectory = resolveFlutterProject(context, app.projectDir);
     final effectiveInstallerIdentity = _nonEmptyOrNull(
       installerIdentity ?? app.signing?.installerIdentity,
     );
@@ -694,7 +664,11 @@ Future<int> buildMacosMasPkg(
       );
     }
 
-    final resolvedOutputPkg = _resolveWritablePath(context, outputPkgPath);
+    final resolvedOutputPkg = resolveAgainstRoot(
+      context,
+      outputPkgPath,
+      label: 'outputPkgPath',
+    );
     final resolvedEntitlements = entitlementsPath == null
         ? null
         : _resolveExistingFilePath(context, entitlementsPath, 'entitlements');
@@ -703,22 +677,13 @@ Future<int> buildMacosMasPkg(
       nestedEntitlements,
     );
 
-    if (!skipBuild) {
-      _validateFlutterBuildFlags(
-        obfuscate: obfuscate,
-        splitDebugInfo: splitDebugInfo,
-        dartDefines: dartDefines,
-        dartDefineFromFile: dartDefineFromFile,
-      );
-    }
-
-    final effectiveVersion = await _resolveOptionalVersion(
+    final effectiveVersion = (await resolveRequestedVersion(
       context,
       directory: app.projectDir,
       version: version,
       buildNumber: buildNumber,
       host: effectiveHost,
-    );
+    ))?.requireApple();
 
     Future<int> runBuild(AppleSigningSession? session) async {
       if (!skipBuild) {
@@ -727,14 +692,9 @@ Future<int> buildMacosMasPkg(
           'build',
           'macos',
           '--release',
-          ..._flutterCommonBuildArgs(
-            version: effectiveVersion,
-            flavor: effectiveFlavor,
-            obfuscate: obfuscate,
-            splitDebugInfo: splitDebugInfo,
-            dartDefines: dartDefines,
-            dartDefineFromFile: dartDefineFromFile,
-            extraArgs: extraBuildArgs,
+          ...flutter.args(
+            buildName: effectiveVersion?.iosShortVersion,
+            buildNumber: effectiveVersion?.iosBundleVersion,
           ),
         ];
         final buildCode = await _runStep(
@@ -752,7 +712,7 @@ Future<int> buildMacosMasPkg(
         context,
         projectDirectory: projectDirectory,
         explicitPath: appBundlePath,
-        flavor: effectiveFlavor,
+        flavor: flutter.flavor,
       );
 
       final effectiveSigningIdentity = _nonEmptyOrNull(
@@ -815,7 +775,7 @@ Verb appleBuildMacosPkg(
   required String outputPkgPath,
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   String? appBundlePath,
   bool skipBuild = false,
   String? installerIdentity,
@@ -823,11 +783,6 @@ Verb appleBuildMacosPkg(
   String? entitlementsPath,
   Map<String, String> nestedEntitlements = const {},
   bool hardenedRuntime = true,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  List<String> extraBuildArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -838,7 +793,7 @@ Verb appleBuildMacosPkg(
       outputPkgPath: outputPkgPath,
       version: version,
       buildNumber: buildNumber,
-      flavor: flavor,
+      options: options,
       appBundlePath: appBundlePath,
       skipBuild: skipBuild,
       installerIdentity: installerIdentity,
@@ -846,11 +801,6 @@ Verb appleBuildMacosPkg(
       entitlementsPath: entitlementsPath,
       nestedEntitlements: nestedEntitlements,
       hardenedRuntime: hardenedRuntime,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      extraBuildArgs: extraBuildArgs,
       host: host,
       homeDirectory: homeDirectory,
       now: now,
@@ -868,18 +818,13 @@ Future<int> buildMacosDmg(
   bool includeApplicationsSymlink = true,
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   String? appBundlePath,
   bool skipBuild = false,
   String? signingIdentity,
   String? entitlementsPath,
   Map<String, String> nestedEntitlements = const {},
   bool hardenedRuntime = true,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  List<String> extraBuildArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -900,8 +845,8 @@ Future<int> buildMacosDmg(
       );
     }
 
-    final projectDirectory = _resolveProjectDirectory(context, app.projectDir);
-    final effectiveFlavor = _validateOptionalFlavor(flavor ?? app.flavor);
+    final flutter = options.withDefaultFlavor(app.flavor)..validate();
+    final projectDirectory = resolveFlutterProject(context, app.projectDir);
     final trimmedOutputPath = outputPath.trim();
     final effectiveFormat =
         format ??
@@ -915,7 +860,11 @@ Future<int> buildMacosDmg(
         exitCode: ExitCode.invalidFile,
       );
     }
-    final resolvedOutput = _resolveWritablePath(context, outputPath);
+    final resolvedOutput = resolveAgainstRoot(
+      context,
+      outputPath,
+      label: 'outputPath',
+    );
     final resolvedEntitlements = entitlementsPath == null
         ? null
         : _resolveExistingFilePath(context, entitlementsPath, 'entitlements');
@@ -935,22 +884,13 @@ Future<int> buildMacosDmg(
       );
     }
 
-    if (!skipBuild) {
-      _validateFlutterBuildFlags(
-        obfuscate: obfuscate,
-        splitDebugInfo: splitDebugInfo,
-        dartDefines: dartDefines,
-        dartDefineFromFile: dartDefineFromFile,
-      );
-    }
-
-    final effectiveVersion = await _resolveOptionalVersion(
+    final effectiveVersion = (await resolveRequestedVersion(
       context,
       directory: app.projectDir,
       version: version,
       buildNumber: buildNumber,
       host: effectiveHost,
-    );
+    ))?.requireApple();
 
     Future<int> runBuild(AppleSigningSession? session) async {
       if (!skipBuild) {
@@ -959,14 +899,9 @@ Future<int> buildMacosDmg(
           'build',
           'macos',
           '--release',
-          ..._flutterCommonBuildArgs(
-            version: effectiveVersion,
-            flavor: effectiveFlavor,
-            obfuscate: obfuscate,
-            splitDebugInfo: splitDebugInfo,
-            dartDefines: dartDefines,
-            dartDefineFromFile: dartDefineFromFile,
-            extraArgs: extraBuildArgs,
+          ...flutter.args(
+            buildName: effectiveVersion?.iosShortVersion,
+            buildNumber: effectiveVersion?.iosBundleVersion,
           ),
         ];
         final buildCode = await _runStep(
@@ -984,7 +919,7 @@ Future<int> buildMacosDmg(
         context,
         projectDirectory: projectDirectory,
         explicitPath: appBundlePath,
-        flavor: effectiveFlavor,
+        flavor: flutter.flavor,
       );
 
       await codesignInsideOut(
@@ -1112,18 +1047,13 @@ Verb appleBuildMacosDmg(
   bool includeApplicationsSymlink = true,
   AppVersion? version,
   BuildNumberSource? buildNumber,
-  String? flavor,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
   String? appBundlePath,
   bool skipBuild = false,
   String? signingIdentity,
   String? entitlementsPath,
   Map<String, String> nestedEntitlements = const {},
   bool hardenedRuntime = true,
-  bool obfuscate = false,
-  String? splitDebugInfo,
-  Map<String, String> dartDefines = const {},
-  List<String> dartDefineFromFile = const [],
-  List<String> extraBuildArgs = const [],
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -1137,18 +1067,13 @@ Verb appleBuildMacosDmg(
       includeApplicationsSymlink: includeApplicationsSymlink,
       version: version,
       buildNumber: buildNumber,
-      flavor: flavor,
+      options: options,
       appBundlePath: appBundlePath,
       skipBuild: skipBuild,
       signingIdentity: signingIdentity,
       entitlementsPath: entitlementsPath,
       nestedEntitlements: nestedEntitlements,
       hardenedRuntime: hardenedRuntime,
-      obfuscate: obfuscate,
-      splitDebugInfo: splitDebugInfo,
-      dartDefines: dartDefines,
-      dartDefineFromFile: dartDefineFromFile,
-      extraBuildArgs: extraBuildArgs,
       host: host,
       homeDirectory: homeDirectory,
       now: now,
@@ -1462,18 +1387,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
   ShipHost? host,
 }) async {
   final effectiveHost = host ?? ShipHost.current();
-  if (expectedVersion != null) {
-    try {
-      expectedVersion
-        ..iosShortVersion
-        ..iosBundleVersion;
-    } on FormatException catch (error) {
-      throw ShipException(
-        'invalid expected Apple version `$expectedVersion`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
+  expectedVersion?.requireApple();
   final resolvedPath = _resolveExistingArtifactPath(context, artifactPath);
   final lower = resolvedPath.toLowerCase();
 
@@ -2150,25 +2064,6 @@ Map<String, String> _resolveExportProfiles({
   return resolved;
 }
 
-Directory _resolveProjectDirectory(VerbContext context, String projectDir) {
-  final Directory dir;
-  try {
-    dir = Directory(p.normalize(context.directory(projectDir).path));
-  } on Object catch (error) {
-    throw ShipException(
-      'invalid project directory `$projectDir`: $error',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  if (!dir.existsSync()) {
-    throw ShipException(
-      'project directory `$projectDir` does not exist',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return dir;
-}
-
 Directory _locateMacosAppBundle(
   VerbContext context, {
   required Directory projectDirectory,
@@ -2232,8 +2127,8 @@ Directory _locateMacosAppBundle(
   return apps.first;
 }
 
-String? _validateOptionalFlavor(String? flavor) {
-  final trimmed = _nonEmptyOrNull(flavor);
+String? _validateScheme(String? scheme) {
+  final trimmed = _nonEmptyOrNull(scheme);
   if (trimmed == null) {
     return null;
   }
@@ -2247,7 +2142,7 @@ String? _validateOptionalFlavor(String? flavor) {
       trimmed.contains('\n') ||
       trimmed.startsWith('-')) {
     throw ShipException(
-      'invalid Apple flavor `$flavor`',
+      'invalid Apple scheme `$scheme`',
       exitCode: ExitCode.invalidFile,
     );
   }
@@ -2279,72 +2174,6 @@ Map<String, String> _resolveNestedEntitlementsMap(
   return resolved;
 }
 
-Future<AppVersion?> _resolveOptionalVersion(
-  VerbContext context, {
-  required String directory,
-  required AppVersion? version,
-  required BuildNumberSource? buildNumber,
-  required ShipHost host,
-}) async {
-  final AppVersion? resolved;
-  if (version != null) {
-    resolved = version;
-  } else if (buildNumber != null) {
-    resolved = await resolveAppVersion(
-      context,
-      directory: directory,
-      buildNumber: buildNumber,
-      host: host,
-    );
-  } else {
-    resolved = null;
-  }
-  if (resolved != null) {
-    try {
-      // Validate Apple version constraints upfront.
-      resolved
-        ..iosShortVersion
-        ..iosBundleVersion;
-    } on FormatException catch (error) {
-      throw ShipException(
-        'invalid Apple version `$resolved`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  return resolved;
-}
-
-void _validateFlutterBuildFlags({
-  required bool obfuscate,
-  required String? splitDebugInfo,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-}) {
-  if (obfuscate && _nonEmptyOrNull(splitDebugInfo) == null) {
-    throw const ShipException(
-      '`obfuscate: true` requires a non-empty `splitDebugInfo` directory',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  for (final key in dartDefines.keys) {
-    if (key.trim().isEmpty || key.contains('=') || key.contains('\x00')) {
-      throw ShipException(
-        'invalid dart-define key `$key`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  for (final file in dartDefineFromFile) {
-    if (file.trim().isEmpty) {
-      throw const ShipException(
-        'dartDefineFromFile path must not be empty',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-}
-
 /// The `flutter build` mode of an Xcode [configuration], read from its name the
 /// way Flutter's Xcode build phase reads it.
 String _flutterBuildModeFlag(String configuration) {
@@ -2353,33 +2182,6 @@ String _flutterBuildModeFlag(String configuration) {
     return '--debug';
   }
   return name.contains('profile') ? '--profile' : '--release';
-}
-
-List<String> _flutterCommonBuildArgs({
-  required AppVersion? version,
-  required String? flavor,
-  required bool obfuscate,
-  required String? splitDebugInfo,
-  required Map<String, String> dartDefines,
-  required List<String> dartDefineFromFile,
-  required List<String> extraArgs,
-}) {
-  final sortedDefineKeys = dartDefines.keys.toList()..sort();
-  return <String>[
-    if (version != null) ...[
-      '--build-name=${version.iosShortVersion}',
-      '--build-number=${version.iosBundleVersion}',
-    ],
-    if (flavor != null) ...['--flavor', flavor],
-    if (obfuscate) '--obfuscate',
-    if (_nonEmptyOrNull(splitDebugInfo) case final debugDir?)
-      '--split-debug-info=$debugDir',
-    for (final key in sortedDefineKeys)
-      '--dart-define=$key=${dartDefines[key]}',
-    for (final file in dartDefineFromFile)
-      '--dart-define-from-file=${file.trim()}',
-    ...extraArgs,
-  ];
 }
 
 Future<int> _runStep(
@@ -2695,17 +2497,9 @@ void _assertExpectedPlistValues({
     }
   }
   if (expectedVersion != null) {
-    final String expectedShort;
-    final String expectedBuild;
-    try {
-      expectedShort = expectedVersion.iosShortVersion;
-      expectedBuild = expectedVersion.iosBundleVersion;
-    } on FormatException catch (error) {
-      throw ShipException(
-        'invalid expected Apple version `$expectedVersion`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
+    expectedVersion.requireApple();
+    final expectedShort = expectedVersion.iosShortVersion;
+    final expectedBuild = expectedVersion.iosBundleVersion;
     if (shortVersion == null) {
       throw ShipException(
         'artifact `$artifactPath` Info.plist is missing '
@@ -2740,33 +2534,12 @@ void _assertExpectedPlistValues({
 int _formatNotaryTimeoutSeconds(Duration timeout) =>
     timeout.inMilliseconds <= 0 ? 1 : (timeout.inMilliseconds + 999) ~/ 1000;
 
-String _resolveWritablePath(VerbContext context, String rawPath) {
-  final trimmed = rawPath.trim();
-  if (trimmed.isEmpty) {
-    throw const ShipException(
-      'output path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  if (p.isAbsolute(trimmed)) {
-    return p.normalize(trimmed);
-  }
-  try {
-    return p.normalize(context.file(trimmed).path);
-  } on Object catch (error) {
-    throw ShipException(
-      'invalid path `$rawPath`: $error',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-}
-
 String _resolveExistingFilePath(
   VerbContext context,
   String rawPath,
   String label,
 ) {
-  final resolved = _resolveWritablePath(context, rawPath);
+  final resolved = resolveAgainstRoot(context, rawPath, label: '$label path');
   if (!File(resolved).existsSync()) {
     throw ShipException(
       '$label file `$rawPath` does not exist',
@@ -2777,7 +2550,11 @@ String _resolveExistingFilePath(
 }
 
 String _resolveExistingArtifactPath(VerbContext context, String rawPath) {
-  final resolved = _resolveWritablePath(context, rawPath);
+  final resolved = resolveAgainstRoot(
+    context,
+    rawPath,
+    label: 'artifact path',
+  );
   final type = FileSystemEntity.typeSync(resolved);
   if (type == FileSystemEntityType.notFound) {
     throw ShipException(

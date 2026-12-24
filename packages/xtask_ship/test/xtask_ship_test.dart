@@ -54,8 +54,10 @@ void main() {
       final verbs = <String, Verb>{
         'apple-ipa': appleBuildIpa(
           appleApp,
-          dartDefines: sharedDefines,
-          dartDefineFromFile: sharedDefineFiles,
+          options: const FlutterBuildOptions(
+            dartDefines: sharedDefines,
+            dartDefineFromFile: sharedDefineFiles,
+          ),
         ),
         'apple-pkg': appleBuildMacosPkg(
           appleApp,
@@ -72,13 +74,17 @@ void main() {
         ),
         'android-aab': androidBuildBundle(
           androidApp,
-          dartDefines: sharedDefines,
-          dartDefineFromFile: sharedDefineFiles,
+          options: const FlutterBuildOptions(
+            dartDefines: sharedDefines,
+            dartDefineFromFile: sharedDefineFiles,
+          ),
         ),
         'android-apk': androidBuildApk(
           androidApp,
-          dartDefines: sharedDefines,
-          dartDefineFromFile: sharedDefineFiles,
+          options: const FlutterBuildOptions(
+            dartDefines: sharedDefines,
+            dartDefineFromFile: sharedDefineFiles,
+          ),
         ),
         'play-upload': googlePlayUpload(
           target: playTarget,
@@ -87,8 +93,10 @@ void main() {
         'windows-msix': windowsBuildMsix(
           config: msixConfig,
           outputPath: 'build/demo.msix',
-          dartDefines: sharedDefines,
-          dartDefineFromFile: sharedDefineFiles,
+          options: const FlutterBuildOptions(
+            dartDefines: sharedDefines,
+            dartDefineFromFile: sharedDefineFiles,
+          ),
         ),
         'windows-installer': windowsBuildInstaller(
           installer: const InnoSetupConfig(
