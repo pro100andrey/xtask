@@ -1770,6 +1770,80 @@ void main() {
       expect(store.calls, contains(deleteCall));
     });
 
+    // Each is an identity the check has to read to refuse it.
+    for (final MapEntry(key: name, value: identity) in const {
+      'a `>` inside an attribute':
+          '<Identity Name="A" Publisher="CN=a>b" Version="1.2.3.0" '
+          'ProcessorArchitecture="x64" />',
+      'an escaped version':
+          '<Identity Name="A" Version="1.2.3&#46;0" '
+          'ProcessorArchitecture="x64" />',
+      'an escaped architecture':
+          '<Identity Name="A" Version="1.2.3.0" '
+          'ProcessorArchitecture="x&#54;4" />',
+      'spaces around `=`':
+          '<Identity Name="A" Version = "1.2.3.0" '
+          'ProcessorArchitecture = "x64" />',
+      'a namespace prefix':
+          '<f:Identity Name="A" Version="1.2.3.0" '
+          'ProcessorArchitecture="x64" />',
+      'another letter case':
+          '<identity name="A" version="1.2.3.0" '
+          'processorarchitecture="x64" />',
+    }.entries) {
+      test('reads the identity of a manifest with $name and refuses the '
+          'version the submission holds', () async {
+        final file = File(p.join(root.path, 'app.msix'));
+        ZipWriter.writeFile(file, [
+          ZipEntry(
+            name: 'AppxManifest.xml',
+            bytes: Uint8List.fromList(
+              utf8.encode('<Package>$identity</Package>'),
+            ),
+          ),
+        ]);
+        final store = fakeStore(
+          packages: [_storePackage(fileName: 'a.msix', version: '1.2.3.0')],
+        );
+
+        final result = await upload(file, store.transport);
+
+        expect(result, isA<ShipException>());
+        expect((result! as ShipException).message, contains('raise the'));
+        expect(store.calls.where((c) => c.startsWith('PUT ')), isEmpty);
+      });
+    }
+
+    test('a version of one part is not a package version: the check is '
+        'skipped', () async {
+      final store = fakeStore(
+        packages: [_storePackage(fileName: 'a.msix', version: '1')],
+      );
+      final result = await upload(writeVersionedMsix('1'), store.transport);
+      expect(result, isA<MicrosoftStoreUploadResult>());
+    });
+
+    test('an empty ProcessorArchitecture is compared with every '
+        'architecture', () async {
+      final file = File(p.join(root.path, 'app.msix'));
+      ZipWriter.writeFile(file, [
+        ZipEntry(
+          name: 'AppxManifest.xml',
+          bytes: Uint8List.fromList(
+            utf8.encode(
+              '<Package><Identity Name="A" Version="1.2.3.0" '
+              'ProcessorArchitecture="" /></Package>',
+            ),
+          ),
+        ),
+      ]);
+      final store = fakeStore(
+        packages: [_storePackage(fileName: 'a.msix', version: '1.2.3.0')],
+      );
+      final result = await upload(file, store.transport);
+      expect((result! as ShipException).message, contains('raise the'));
+    });
+
     test('accepts a version below the cloned package: the Store takes '
         'packages in any order (package-version-numbering)', () async {
       final store = fakeStore(

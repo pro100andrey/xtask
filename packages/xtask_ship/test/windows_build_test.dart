@@ -716,6 +716,36 @@ void main() {
         );
       },
     );
+
+    test('refuses a manifest without an `Identity` element', () async {
+      writeFakeMsix('bare.msix', '<Package />');
+
+      await expectLater(
+        verifyWindowsArtifact(makeContext(), 'bare.msix'),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having(
+                (e) => e.message,
+                'message',
+                contains('contains no `<Identity>` element'),
+              ),
+        ),
+      );
+    });
+
+    test('takes an `Identity` that carries a namespace prefix', () async {
+      writeFakeMsix(
+        'prefixed.msix',
+        '<Package><f:Identity Name="Acme.MyApp" Publisher="CN=Acme" '
+            'Version="1.2.3.0" /></Package>',
+      );
+
+      final info = await verifyWindowsArtifact(makeContext(), 'prefixed.msix');
+
+      expect(info.identityName, 'Acme.MyApp');
+      expect(info.version, '1.2.3.0');
+    });
   });
 
   group('buildWindowsMsix & windowsBuildMsix', () {

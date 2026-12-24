@@ -18,6 +18,7 @@ import 'release_notes.dart';
 import 'secret.dart';
 import 'ship_verb.dart';
 import 'version.dart';
+import 'windows/msix_manifest.dart';
 import 'windows_config.dart';
 import 'zip.dart';
 
@@ -1693,15 +1694,7 @@ Future<ShipException> _abandonSubmission(
   }
 }
 
-final _xmlCommentPattern = RegExp('<!--.*?-->', dotAll: true);
-final _manifestIdentityVersion = RegExp(
-  r'''<(?:\w+:)?Identity\b[^>]*?\bVersion=["'](\d+(?:\.\d+){1,3})["']''',
-  caseSensitive: false,
-);
-final _manifestIdentityArch = RegExp(
-  r'''<(?:\w+:)?Identity\b[^>]*?\bProcessorArchitecture=["']([^"']+)["']''',
-  caseSensitive: false,
-);
+final _packageVersionPattern = RegExp(r'^\d+(?:\.\d+){1,3}$');
 
 /// Reads `Identity/@Version` and architecture from the manifest of
 /// [packageFile], or `null` when it cannot be read (the check is then
@@ -1752,13 +1745,16 @@ final _manifestIdentityArch = RegExp(
       if (manifest == null) {
         continue;
       }
-      final rawText = utf8.decode(manifest, allowMalformed: true);
-      final text = rawText.replaceAll(_xmlCommentPattern, '');
-      final version = _manifestIdentityVersion.firstMatch(text)?.group(1);
-      if (version != null) {
+      final identity = readMsixIdentity(
+        utf8.decode(manifest, allowMalformed: true),
+        ignoreCase: true,
+      );
+      final version = identity?['Version'];
+      if (version != null && _packageVersionPattern.hasMatch(version)) {
+        final architecture = identity?['ProcessorArchitecture'];
         return (
           version: version,
-          architecture: _manifestIdentityArch.firstMatch(text)?.group(1),
+          architecture: (architecture?.isEmpty ?? true) ? null : architecture,
         );
       }
     }

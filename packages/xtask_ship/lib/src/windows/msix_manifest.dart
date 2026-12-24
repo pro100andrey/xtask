@@ -2,6 +2,8 @@
 /// the capability tables behind it, and reading its `Identity` back.
 library;
 
+import 'dart:collection';
+
 import 'package:xtask/xtask.dart';
 
 import '../_internal.dart';
@@ -21,11 +23,6 @@ final _architecturePattern = RegExp(
 final _windowsDrivePrefix = RegExp('^[A-Za-z]:');
 
 final _xmlCommentPattern = RegExp('<!--.*?-->', dotAll: true);
-
-final _identityTagPattern = RegExp(
-  r'''<Identity(?=\s|/?>)((?:"[^"]*"|'[^']*'|[^>"'])*)/?>''',
-  dotAll: true,
-);
 
 final _xmlAttributePattern = RegExp(
   r'''([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')''',
@@ -468,24 +465,29 @@ String validateAndNormalizeMsixRelativePath(
   return (tier: 0, element: '<Capability Name="$escaped" />', namespace: null);
 }
 
-Map<String, String> parseIdentityAttributes(
-  String xml, {
-  required String artifactPath,
-}) {
-  final withoutComments = xml.replaceAll(_xmlCommentPattern, '');
-  final match = _identityTagPattern.firstMatch(withoutComments);
+/// The attributes, unescaped, of the `Identity` element of an
+/// `AppxManifest.xml` or `AppxBundleManifest.xml`, or `null` when [xml] has
+/// none outside its comments.
+///
+/// The element may carry a namespace prefix. With [ignoreCase] it and its
+/// attributes are found in any letter case.
+Map<String, String>? readMsixIdentity(String xml, {bool ignoreCase = false}) {
+  // Quoted values are consumed whole: a `>` inside one does not end the tag.
+  final match = RegExp(
+    r'''<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?Identity(?=\s|/?>)((?:"[^"]*"|'[^']*'|[^>"'])*)/?>''',
+    caseSensitive: !ignoreCase,
+  ).firstMatch(xml.replaceAll(_xmlCommentPattern, ''));
   if (match == null) {
-    throw ShipException(
-      'MSIX manifest in `$artifactPath` contains no `<Identity>` element',
-      exitCode: ExitCode.invalidFile,
-    );
+    return null;
   }
-  final attrSource = match.group(1) ?? '';
-  final attrs = <String, String>{};
-  for (final m in _xmlAttributePattern.allMatches(attrSource)) {
-    final key = m.group(1)!;
-    final rawVal = m.group(2) ?? m.group(3) ?? '';
-    attrs[key] = _unescapeXml(rawVal);
+  final attrs = ignoreCase
+      ? LinkedHashMap<String, String>(
+          equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
+          hashCode: (key) => key.toLowerCase().hashCode,
+        )
+      : <String, String>{};
+  for (final m in _xmlAttributePattern.allMatches(match.group(1)!)) {
+    attrs[m.group(1)!] = _unescapeXml(m.group(2) ?? m.group(3) ?? '');
   }
   return attrs;
 }

@@ -172,7 +172,13 @@ WindowsArtifactInfo _inspectMsixArtifact(
     );
   }
 
-  final attrs = parseIdentityAttributes(xml, artifactPath: artifactPath);
+  final attrs = readMsixIdentity(xml);
+  if (attrs == null) {
+    throw ShipException(
+      'MSIX manifest in `$artifactPath` contains no `<Identity>` element',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
   final name = attrs['Name'];
   final publisher = attrs['Publisher'];
   final versionStr = attrs['Version'];
