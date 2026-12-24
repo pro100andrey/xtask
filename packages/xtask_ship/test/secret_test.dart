@@ -929,7 +929,12 @@ void main() {
         throwsA(isA<SecretException>()),
       );
       expect(calls.single, contains('-C'));
-      expect(calls.single, contains(p.dirname(subSecret.path)));
+      // The real path: the temporary directory is behind a link on macOS, and
+      // may be under a short name on Windows.
+      expect(
+        calls.single,
+        contains(p.dirname(subSecret.resolveSymbolicLinksSync())),
+      );
     });
   });
 }

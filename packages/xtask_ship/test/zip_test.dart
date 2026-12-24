@@ -88,6 +88,16 @@ void _streamed(File out, Map<String, List<int>> entries) {
   ]);
 }
 
+/// Runs `unzip`, reading what it prints as bytes rather than text: under a
+/// UTF-8 locale the one of macOS breaks a name that is not ASCII, and the
+/// default decoder throws on it.
+ProcessResult _unzip(List<String> args) => Process.runSync(
+  'unzip',
+  args,
+  stdoutEncoding: latin1,
+  stderrEncoding: latin1,
+);
+
 void main() {
   final hasUnzip = _hasCommand('unzip', const ['-v']);
   final hasPython3 = _hasCommand('python3', const ['--version']);
@@ -868,7 +878,7 @@ void main() {
         );
 
         if (hasUnzip) {
-          final res = Process.runSync('unzip', ['-t', uploadZip.path]);
+          final res = _unzip(['-t', uploadZip.path]);
           expect(res.exitCode, 0, reason: '${res.stdout} ${res.stderr}');
         }
       },
@@ -894,7 +904,7 @@ void main() {
           'empty.txt': const [],
         });
 
-        final testRes = Process.runSync('unzip', ['-t', zipFile.path]);
+        final testRes = _unzip(['-t', zipFile.path]);
         expect(
           testRes.exitCode,
           0,
@@ -903,7 +913,7 @@ void main() {
 
         final extractDir = Directory(p.join(tmp.path, 'extracted'))
           ..createSync();
-        final extRes = Process.runSync('unzip', [
+        final extRes = _unzip([
           '-q',
           zipFile.path,
           '-d',
