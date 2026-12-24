@@ -9,7 +9,6 @@ import 'graph.dart';
 import 'outcome.dart';
 import 'primitives.dart';
 import 'report/describe.dart';
-import 'sets.dart';
 import 'unchanged.dart';
 
 /// Prints [plan] and everything in it, and runs nothing.
@@ -34,20 +33,17 @@ Future<int> dryRun({
   // wants to see the order, and printing it afterwards would print nothing.
   log('plan: ${plan.names.join(', ')}');
 
-  // Where the run refuses it: before any step, by the same call and in the
+  // Where the run refuses it: before any step, by the same check and in the
   // same words. Not a continuation's 4 even for a task in a `then:`, because
   // the run that refuses it has run no body yet.
-  final expander = SetExpander(root: bodies.root);
-  for (final step in plan.steps) {
-    if (step.task.unchanged == null || !step.task.isFor(bodies.resolver.os)) {
-      continue;
-    }
-    try {
-      unchangedReach(expander, step.task, bodies.sets);
-    } on RunFailure catch (failure) {
-      log('error: ${failure.message}');
-      return failure.code;
-    }
+  final refused = UnchangedGuard(
+    root: bodies.root,
+    sets: bodies.sets,
+    os: bodies.resolver.os,
+  ).refusal(plan);
+  if (refused != null) {
+    log('error: ${refused.message}');
+    return refused.code;
   }
 
   for (final step in plan.steps) {

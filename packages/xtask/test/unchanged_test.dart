@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -428,6 +429,81 @@ void main() {
       );
       expect(code, ExitCode.invalidFile);
       expect(output(), contains('holds values'));
+    });
+  });
+
+  group('who is asked, and how many are named', () {
+    const two =
+        'version: 1\n'
+        'sets:\n  modes:\n    values: [dev]\n  kinds:\n    values: [apk]\n'
+        'tasks:\n'
+        '  a: {desc: x, do: gen, unchanged: modes}\n'
+        '  b: {desc: x, do: gen, unchanged: kinds}\n'
+        '  both: {desc: x, needs: [a, b]}\n';
+
+    Future<int> preview(String yaml, String name) {
+      final file = parseXtaskFile(yaml);
+      return dryRun(
+        plan: planRun(file, name),
+        bodies: bodiesFor(file, {'gen': writing({})}),
+        log: logged.add,
+      );
+    }
+
+    test('a run names every set it cannot compare, a dry run one', () async {
+      expect(
+        await run(two, 'both', verbs: {'gen': writing({})}),
+        ExitCode.invalidFile,
+      );
+      expect(output(), contains('set `modes` holds values'));
+      expect(output(), contains('set `kinds` holds values'));
+
+      logged.clear();
+      expect(await preview(two, 'both'), ExitCode.invalidFile);
+      expect(output(), contains('set `modes` holds values'));
+      expect(output(), isNot(contains('set `kinds` holds values')));
+    });
+
+    test('a task for another platform holds nothing', () async {
+      const elsewhere =
+          'version: 1\n'
+          'sets:\n  modes:\n    values: [dev]\n'
+          'tasks:\n'
+          '  a: {desc: x, do: gen, unchanged: modes, platforms: [windows]}\n';
+      expect(
+        await run(elsewhere, 'a', verbs: {'gen': writing({})}),
+        ExitCode.success,
+      );
+      expect(await preview(elsewhere, 'a'), ExitCode.success);
+    }, testOn: '!windows');
+
+    test('a run that has given up does not measure what is left', () async {
+      // Stopped part-way, a generator leaves half of what it writes: the
+      // failure that stopped the run is the answer, and no second one.
+      write('lib/a.g.dart', 'a');
+      final failed = Completer<void>();
+      final code = await run(
+        '${generated}tasks:\n'
+            '  codegen: {desc: x, do: gen, unchanged: generated}\n'
+            '  broken: {desc: x, do: broken}\n'
+            '  both: {desc: x, needs: [codegen, broken]}\n',
+        'both',
+        concurrency: 2,
+        verbs: {
+          'gen': (context) async {
+            await failed.future;
+            await pumpEventQueue();
+            write('lib/a.g.dart', 'half');
+            return ExitCode.success;
+          },
+          'broken': (context) async {
+            failed.complete();
+            return ExitCode.taskFailed;
+          },
+        },
+      );
+      expect(code, ExitCode.taskFailed);
+      expect(output(), isNot(contains('changed what set')));
     });
   });
 

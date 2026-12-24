@@ -25,7 +25,6 @@ import 'model.dart';
 import 'outcome.dart';
 import 'report/describe.dart';
 import 'report/summary.dart';
-import 'sets.dart';
 import 'style.dart';
 import 'unchanged.dart';
 import 'verb_host.dart';
@@ -248,19 +247,12 @@ final class Executor {
   /// The run's budget, spent by units of work rather than by tasks.
   late final _slots = Slots(concurrency);
 
-  /// What each `unchanged:` task's set held when the run began, by task.
-  final _found = <String, Holding>{};
-
-  /// Why a task's `unchanged:` could not be read when the run began, by task.
-  /// Said before anything runs: see [_refuseUnreadable].
-  final _unreadable = <String, RunFailure>{};
-
-  /// What an `unchanged:` set is expanded with, under the resolver's rules.
-  ///
-  /// Its own rather than the resolver's, because `--only` narrows what the
-  /// resolver hands a body and must not narrow this: a generator run for one
-  /// member can still rewrite another's files, and that is a change too.
-  late final _expander = SetExpander(root: bodies.root);
+  /// The `unchanged:` check, both halves of it.
+  late final _unchanged = UnchangedGuard(
+    root: bodies.root,
+    sets: bodies.sets,
+    os: bodies.resolver.os,
+  );
 
   /// Runs every step, and answers with the code the exit code table gives the
   /// outcome.
@@ -277,7 +269,7 @@ final class Executor {
       starting(plan.steps.length, concurrency).forEach(log);
     }
 
-    _holdUnchanged(plan);
+    _unchanged.hold(plan);
 
     // A signal ends the run as a failure does, before anything else hears of
     // it: [Interruption] completes synchronously, so a member asking whether
@@ -411,51 +403,6 @@ final class Executor {
     );
   }
 
-  /// Reads every `unchanged:` set in [plan], before anything has run.
-  ///
-  /// **When the run begins, not when the task is reached, and not when its
-  /// `needs:` begin.** A generation is often several steps — `gen-l10n`, then
-  /// `build_runner` — and the task that holds the set is the composite over
-  /// them, so the set has to be read before its `needs:`. And a `needs:` runs
-  /// once per invocation, for whichever branch of the graph reaches it first:
-  /// in a gate where `test` needs `build` and is listed ahead of `codegen`,
-  /// `build` has regenerated everything before `codegen`'s own steps would
-  /// begin, and a set read then compares the regenerated files with
-  /// themselves — stale committed code, passed. Before the walk is the one
-  /// moment that is before every step of every branch.
-  ///
-  /// The price is said in doc/reference.md: anything in the run that writes the
-  /// set before the task ends counts against it. That is the question asked —
-  /// whether the committed files are what this run leaves — and a task that is
-  /// to write them is not one to hold them unchanged.
-  void _holdUnchanged(Plan plan) {
-    // Per set, so two tasks holding one set read it once: both are read at
-    // the same moment, so they would read the same thing.
-    final read = <String, Holding>{};
-    for (final step in plan.steps) {
-      final task = step.task;
-      final name = task.unchanged;
-      // A task this machine will not run holds nothing: its set is not the
-      // question here, and one that cannot be read would be a refusal kept
-      // for a task that never reaches the point of saying it.
-      if (name == null || !task.isFor(bodies.resolver.os)) {
-        continue;
-      }
-      try {
-        final reach = unchangedReach(_expander, task, bodies.sets);
-        _found[task.name] = read[name] ??= holding(
-          _expander,
-          task,
-          name,
-          bodies.sets[name]!,
-          reach: reach,
-        );
-      } on RunFailure catch (failure) {
-        _unreadable[task.name] = failure;
-      }
-    }
-  }
-
   /// Refuses the run, before any task in it has started, where a task's
   /// `unchanged:` set could not be read when it began; null where every one
   /// could.
@@ -472,13 +419,14 @@ final class Executor {
   /// continuation's 4, even for a task in a `then:`: nothing has run, so
   /// nothing was published.
   int? _refuseUnreadable(Plan plan, _Outcomes outcomes) {
-    if (_unreadable.isEmpty) {
+    final unreadable = _unchanged.unreadable;
+    if (unreadable.isEmpty) {
       return null;
     }
     int? code;
     for (final step in plan.steps) {
       final name = step.task.name;
-      if (_unreadable[name] case final failure?) {
+      if (unreadable[name] case final failure?) {
         markers.open(name, style).forEach(log);
         markers.error(failure.message).forEach(log);
         outcomes.failed[name] = failure.code;
@@ -498,13 +446,10 @@ final class Executor {
   /// answered, and a run that has given up stopped generators part-way, whose
   /// half-written output is not the question.
   void _refuseChanged(Task task, _Outcomes outcomes) {
-    final before = _found[task.name];
-    if (before == null ||
-        _givenUp.already ||
-        outcomes.skipped.containsKey(task.name)) {
+    if (_givenUp.already || outcomes.skipped.containsKey(task.name)) {
       return;
     }
-    final failure = _changedSince(task, before);
+    final failure = _unchanged.changed(task);
     if (failure == null) {
       return;
     }
@@ -515,28 +460,6 @@ final class Executor {
       _givenUp.now();
     }
     throw failure;
-  }
-
-  /// Why [task] fails, measured against what its set held [before], or null.
-  RunFailure? _changedSince(Task task, Holding before) {
-    final name = task.unchanged!;
-    final Holding after;
-    try {
-      after = holding(_expander, task, name, bodies.sets[name]!);
-    } on RunFailure catch (failure) {
-      return failure;
-    }
-    if ((before.empty, after.empty) case (_?, final empty?)) {
-      // Empty then and empty now: nothing was compared, and a check that
-      // compared nothing is the green result nobody checked. A set the run
-      // filled, or emptied, is a change and is said as one below.
-      return RunFailure(
-        ExitCode.invalidFile,
-        'task `${task.name}` has nothing to compare:\n$empty',
-      );
-    }
-    final changed = changes(before, after);
-    return changed.isEmpty ? null : changedASet(task, name, changed);
   }
 
   /// Whether [task]'s members may run together at this width.
