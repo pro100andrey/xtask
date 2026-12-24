@@ -288,13 +288,8 @@ String summarizeProcessOutput(
   return collapsed;
 }
 
-/// Checks that [executable] is available via [VerbContext.which] when lookup is
-/// wired on [context], returning the resolved path or throwing a
-/// [ShipException] with [ExitCode.missingTool].
-///
-/// When neither [VerbContext.locate] nor [VerbContext.locateWith] is wired (for
-/// example in minimal unit test contexts), returns [executable] directly so
-/// callers remain compatible with hand-built test contexts.
+/// Checks that [executable] is available via [VerbContext.which], returning the
+/// resolved path or throwing a [ShipException] with [ExitCode.missingTool].
 String ensureToolAvailable(
   VerbContext context,
   String executable, {
@@ -302,12 +297,11 @@ String ensureToolAvailable(
   Map<String, String>? env,
   String? installHint,
 }) {
-  if (context.locate == null && context.locateWith == null) {
-    return executable;
-  }
-  final resolved = context.locateWith != null
-      ? context.which(executable, workingDirectory: workingDirectory, env: env)
-      : context.which(executable, workingDirectory: workingDirectory);
+  final resolved = context.which(
+    executable,
+    workingDirectory: workingDirectory,
+    env: env,
+  );
   if (resolved == null || resolved.isEmpty) {
     final hint = installHint == null || installHint.trim().isEmpty
         ? ''

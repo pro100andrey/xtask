@@ -358,7 +358,7 @@ void main() {
     });
 
     test('uses --literal-pathspecs on POSIX, :(icase,literal) on Windows, '
-        'and passes LC_ALL=C when collectWith is wired', () async {
+        'and passes LC_ALL=C', () async {
       // Real git glob-bypass check: track `secret1.p8`, leave `secret[1].p8`
       // untracked; without `--literal-pathspecs`, git would match `secret1.p8`
       // as a glob! Also track `tracked[a].p8` and confirm it IS refused.
@@ -386,7 +386,7 @@ void main() {
         throwsA(isA<SecretException>()),
       );
 
-      // Verify exact argv & LC_ALL=C env on POSIX and Windows via collectWith.
+      // Verify exact argv & LC_ALL=C env on POSIX and Windows .
       final calls = <({List<String> argv, Map<String, String>? env})>[];
       final inspectCtx = testContext(
         root: root.path,
@@ -766,18 +766,7 @@ void main() {
         'fallback stdout',
       );
 
-      // Minimal test context (no locate/locateWith): returns executable as-is.
-      final bare = VerbContext(
-        args: const [],
-        env: const {},
-        root: root.path,
-        workingDirectory: root.path,
-        log: logs.add,
-        start: (_, {workingDirectory}) async => ExitCode.success,
-      );
-      expect(ensureToolAvailable(bare, 'openssl'), 'openssl');
-
-      // Wired locate: resolves or throws ExitCode.missingTool.
+      // Resolves, or throws ExitCode.missingTool.
       final wiredCtx = testContext(
         root: root.path,
         logs: logs,
@@ -796,6 +785,42 @@ void main() {
               .having((e) => e.message, 'hint', contains('install via brew')),
         ),
       );
+    });
+
+    test('ensureToolAvailable looks the program up with the directory and '
+        'environment of the call', () {
+      final lookups = <(String, String?, Map<String, String>?)>[];
+      final context = VerbContext(
+        args: const [],
+        env: const {},
+        root: root.path,
+        workingDirectory: root.path,
+        log: logs.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+        locateWith:
+            (
+              name, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) {
+              lookups.add((name, workingDirectory, env));
+              return '/sdk/bin/$name';
+            },
+      );
+
+      final found = ensureToolAvailable(
+        context,
+        'keytool',
+        workingDirectory: 'android',
+        env: const {'PATH': '/sdk/bin'},
+      );
+
+      expect(found, '/sdk/bin/keytool');
+      expect(lookups.single.$1, 'keytool');
+      expect(lookups.single.$2, 'android');
+      expect(lookups.single.$3, {'PATH': '/sdk/bin'});
     });
   });
 

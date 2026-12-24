@@ -422,8 +422,7 @@ Future<Uint8List> _readRawFilePath(
   if (!file.existsSync()) {
     throw SecretException('secret file referenced by $label does not exist');
   }
-  if (refuseGitTracked &&
-      (context.collect != null || context.collectWith != null)) {
+  if (refuseGitTracked) {
     await _refuseIfGitTracked(context, host, rawPath, resolvedPath);
   }
   try {
@@ -570,13 +569,11 @@ Future<void> _refuseIfGitTracked(
   }
 
   for (final (argv, _) in probes) {
-    final result = context.collectWith != null
-        ? await context.capture(
-            argv,
-            workingDirectory: context.root,
-            env: const {'LC_ALL': 'C'},
-          )
-        : await context.capture(argv, workingDirectory: context.root);
+    final result = await context.capture(
+      argv,
+      workingDirectory: context.root,
+      env: const {'LC_ALL': 'C'},
+    );
     if (context.isInterrupted) {
       throw SecretException(
         'interrupted while checking whether secret file `$originalPath` is '
