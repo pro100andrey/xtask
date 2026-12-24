@@ -76,6 +76,14 @@
 
 ### Deprecated
 
+- `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Bytes`,
+  `sha256Hex`, `FileSnapshot` and `SnapshotDiff`; the next minor version
+  removes them. Name the files in a set and give the task `unchanged: <set>`,
+  which the engine compares byte for byte. It differs: it compares from the
+  start of the run to the end of the task rather than around one call, neither
+  follows nor compares a symbolic link, and takes no `hint:`
+  ([doc/versions.md](doc/versions.md#files-a-task-must-leave-as-they-are)).
+
 Names that are the package's own workings are deprecated, and the next minor
 version removes them: `servedVersions`, `publishedFiles`, `uncommittedRefusal`
 and `untrackedRefusal` (`pubPublish` and `publishToPub` do this);

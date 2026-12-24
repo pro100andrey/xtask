@@ -33,15 +33,6 @@ export 'src/dart_cli.dart'
         ForeignRetired,
         Uninstalled;
 export 'src/deprecated.dart';
-export 'src/drift.dart'
-    show
-        FileSnapshot,
-        SnapshotDiff,
-        assertFilesUnchanged,
-        diffSnapshots,
-        sha256Bytes,
-        sha256Hex,
-        snapshotFiles;
 export 'src/home.dart' show dataHome, homeOf;
 export 'src/linux_app.dart'
     show

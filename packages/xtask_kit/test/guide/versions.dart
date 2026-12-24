@@ -14,11 +14,6 @@ Future<void> main(List<String> args) async {
     verbs: {
       'check-versions': checkVersions(packages: packages),
       'bump': bumpVersions(packages: packages, updateChangelog: true),
-      'no-drift': (context) => assertFilesUnchanged(
-        context,
-        const ['packages/my_pkg/pubspec.yaml'],
-        () => context.run(['dart', 'analyze', '--fatal-infos']),
-      ),
     },
   );
   // --- end

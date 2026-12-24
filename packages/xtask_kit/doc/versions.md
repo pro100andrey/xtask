@@ -1,7 +1,7 @@
-# Versions and file drift
+# Versions
 
-`checkVersions`, `bumpVersions`, and `assertFilesUnchanged` keep multi-package
-versions synchronized and catch unintended changes to checked-in files.
+`checkVersions` and `bumpVersions` keep the versions of a repository's packages
+synchronized.
 
 ```dart
 const packages = ['packages/my_pkg'];
@@ -11,11 +11,6 @@ exitCode = await runXtask(
   verbs: {
     'check-versions': checkVersions(packages: packages),
     'bump': bumpVersions(packages: packages, updateChangelog: true),
-    'no-drift': (context) => assertFilesUnchanged(
-      context,
-      const ['packages/my_pkg/pubspec.yaml'],
-      () => context.run(['dart', 'analyze', '--fatal-infos']),
-    ),
   },
 );
 ```
@@ -31,10 +26,6 @@ tasks:
   bump:
     desc: 'bump package versions: -- <major|minor|patch|x.y.z>'
     do: bump
-
-  no-drift:
-    desc: fail if analyze alters checked-in manifests
-    do: no-drift
 ```
 
 ## Checking versions
@@ -86,11 +77,35 @@ A bad argument, manifest or extra file, or a missing changelog, answers `2`
 with nothing written. A file that cannot be written answers `1`, after the
 files already written are put back.
 
-## Drift detection
+## Files a task must leave as they are
 
-`assertFilesUnchanged` hashes each path under `context.root` using
-`snapshotFiles` and streaming pure-Dart FIPS 180-4 SHA-256 (`sha256Bytes` /
-`sha256Hex`), runs the action, and reports added, modified, or removed files
-via `diffSnapshots` if anything changed. Symlinks are refused by default unless
-`followLinks: true` is passed, and symlinks resolving outside the repository
-root are always refused.
+That a step changed no checked-in file is the engine's own
+[`unchanged:`](https://github.com/pro100andrey/xtask/blob/main/packages/xtask/doc/reference.md#unchanged),
+which needs no verb: it names a set whose files the task must leave as the run
+found them, byte for byte.
+
+```yaml
+version: 1
+
+sets:
+  manifests: [packages/my_pkg/pubspec.yaml]
+
+tasks:
+  analyze:
+    desc: analyze, and fail if that changed a manifest
+    unchanged: manifests
+    run: [dart, analyze, --fatal-infos]
+```
+
+`assertFilesUnchanged`, with `snapshotFiles`, `diffSnapshots`, `sha256Bytes`,
+`sha256Hex`, `FileSnapshot` and `SnapshotDiff`, is deprecated in its favour.
+`unchanged:` differs from it in these ways:
+
+- it compares from the start of the run, the task's `needs:` included, to the
+  end of the task, not around one call inside a Dart verb;
+- a symbolic link in the set is neither followed nor compared, where
+  `assertFilesUnchanged` refuses one, or follows it with `followLinks: true`;
+- a file a list set names and that is absent before and after is not reported;
+- it takes no `hint:` for the failure message;
+- it holds the files whole in memory rather than their hashes, so keep the set
+  narrow.

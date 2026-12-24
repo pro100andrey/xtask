@@ -30,7 +30,10 @@ like any verb of the project's own.
 - `workspacePublishOrder`, `publishWorkspace`, `WorkspacePublishOptions` — dependency-ordered workspace publishing functions and configuration.
 - `checkPubReady`, `inspectPubPackage`, `PubReadyOptions`, `PubReadyIssue` — synchronous and verb-level pub release readiness checks.
 - `verifyVersions`, `applyVersionBump`, `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`, `VersionFile` — SemVer verification, comment-preserving pubspec edits, and synchronized version bumps.
-- `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Bytes`, `sha256Hex`, `FileSnapshot`, `SnapshotDiff` — pure-Dart streaming SHA-256 snapshot and drift detection around an action.
+
+That a task left checked-in files as they were needs no verb: it is the
+engine's `unchanged:`
+([doc/versions.md](doc/versions.md#files-a-task-must-leave-as-they-are)).
 
 ## Quick start
 

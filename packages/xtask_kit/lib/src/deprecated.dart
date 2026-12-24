@@ -1,14 +1,18 @@
 /// Names that were public and are no longer meant to be: each forwards to
-/// what the package itself uses. The next minor version deletes this file and
-/// its export.
+/// where it lives now. The next minor version deletes this file, its export,
+/// and `drift.dart`, which nothing else here uses.
 library;
 
 // The lint asks that these go in this release; they stay for one, so that a
 // project using them is told before it stops compiling.
 // ignore_for_file: remove_deprecations_in_breaking_versions
 
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:xtask/xtask.dart';
 
+import 'drift.dart' as drift;
 import 'linux_app.dart' as linux_app;
 import 'ownership.dart' as ownership;
 import 'publish.dart' as publish;
@@ -23,6 +27,49 @@ const _vsCode =
 const _install =
     'Not part of the API of xtask_kit: linuxAppInstall and cliInstall do '
     'this. It is removed in the next minor version.';
+const _drift =
+    'Name the files in `unchanged:` of the task, which the engine compares. It '
+    'is removed in the next minor version.';
+
+@Deprecated(_drift)
+typedef FileSnapshot = drift.FileSnapshot;
+
+@Deprecated(_drift)
+typedef SnapshotDiff = drift.SnapshotDiff;
+
+@Deprecated(_drift)
+Future<int> assertFilesUnchanged(
+  VerbContext context,
+  Iterable<String> paths,
+  Future<int> Function() action, {
+  String? hint,
+  bool followLinks = false,
+}) => drift.assertFilesUnchanged(
+  context,
+  paths,
+  action,
+  hint: hint,
+  followLinks: followLinks,
+);
+
+@Deprecated(_drift)
+drift.FileSnapshot snapshotFiles(
+  Directory root,
+  Iterable<String> paths, {
+  bool followLinks = false,
+}) => drift.snapshotFiles(root, paths, followLinks: followLinks);
+
+@Deprecated(_drift)
+drift.SnapshotDiff diffSnapshots(
+  drift.FileSnapshot before,
+  drift.FileSnapshot after,
+) => drift.diffSnapshots(before, after);
+
+@Deprecated(_drift)
+Uint8List sha256Bytes(List<int> bytes) => drift.sha256Bytes(bytes);
+
+@Deprecated(_drift)
+String sha256Hex(List<int> bytes) => drift.sha256Hex(bytes);
 
 @Deprecated(_publish)
 Set<String> servedVersions(String body) => publish.servedVersions(body);
