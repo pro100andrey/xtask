@@ -76,7 +76,6 @@ void main() {
         () => DartIoShipHttpClient(defaultTimeout: Duration.zero),
         throwsArgumentError,
       );
-      expect(() => DartIoShipHttpClient(maxRedirects: -1), throwsArgumentError);
     });
 
     test('normalizes headers and parses bodyText / jsonMap', () {
@@ -380,42 +379,6 @@ void main() {
         expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
       },
     );
-
-    test('does not follow redirects by default and honors opt-in '
-        'followRedirects: true', () async {
-      server.listen((req) async {
-        if (req.uri.path == '/start') {
-          req.response
-            ..statusCode = HttpStatus.found
-            ..headers.set('Location', '/final');
-          await req.response.close();
-        } else {
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..write('reached-final');
-          await req.response.close();
-        }
-      });
-
-      final base = Uri.parse('http://127.0.0.1:${server.port}');
-      expect(client.followRedirects, isFalse);
-      final noFollow = await client.send(
-        ShipHttpRequest(method: 'GET', uri: base.resolve('/start')),
-      );
-      expect(noFollow.statusCode, HttpStatus.found);
-      expect(noFollow.header('location'), '/final');
-
-      final followingClient = DartIoShipHttpClient(
-        defaultTimeout: const Duration(seconds: 5),
-        followRedirects: true,
-      );
-      addTearDown(() => followingClient.close(force: true));
-      final followed = await followingClient.send(
-        ShipHttpRequest(method: 'GET', uri: base.resolve('/start')),
-      );
-      expect(followed.statusCode, HttpStatus.ok);
-      expect(followed.bodyText, 'reached-final');
-    });
 
     test('cancels upload bodyStream subscription immediately on abort and '
         'handles errored cancel futures safely', () async {
@@ -943,70 +906,6 @@ void main() {
             (e) => e.message,
             'message',
             contains('maxResponseBytes'),
-          ),
-        ),
-      );
-    });
-
-    test('strips Authorization and Cookie on cross-origin redirect and '
-        'refuses 307 with non-replayable bodyStream', () async {
-      final dest = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final src = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() async {
-        await dest.close();
-        await src.close();
-      });
-      final destHeaders = <String, String>{};
-      dest.listen((req) async {
-        req.headers.forEach(
-          (k, v) => destHeaders[k.toLowerCase()] = v.join(','),
-        );
-        req.response.write('landed');
-        await req.response.close();
-      });
-      src.listen((req) async {
-        final code = req.uri.path == '/stream' ? 307 : 302;
-        req.response
-          ..statusCode = code
-          ..headers.set(
-            HttpHeaders.locationHeader,
-            'http://127.0.0.1:${dest.port}/target',
-          );
-        await req.response.close();
-      });
-      final client = DartIoShipHttpClient(followRedirects: true);
-      addTearDown(client.close);
-
-      final res = await client.send(
-        ShipHttpRequest(
-          method: 'GET',
-          uri: Uri.parse('http://127.0.0.1:${src.port}/hop'),
-          headers: const {
-            'Authorization': 'Bearer secret-token',
-            'Cookie': 'sid=abc',
-            'X-Custom': 'keep',
-          },
-        ),
-      );
-      expect(res.bodyText, 'landed');
-      expect(destHeaders.containsKey('authorization'), isFalse);
-      expect(destHeaders.containsKey('cookie'), isFalse);
-      expect(destHeaders['x-custom'], 'keep');
-
-      await expectLater(
-        client.send(
-          ShipHttpRequest(
-            method: 'POST',
-            uri: Uri.parse('http://127.0.0.1:${src.port}/stream'),
-            bodyStream: Stream<List<int>>.value(const [1, 2, 3]),
-            contentLength: 3,
-          ),
-        ),
-        throwsA(
-          isA<ShipHttpException>().having(
-            (e) => e.message,
-            'message',
-            contains('bodyStream'),
           ),
         ),
       );

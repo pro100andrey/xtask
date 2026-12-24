@@ -197,17 +197,11 @@ typedef ShipHttpTransport =
 final class DartIoShipHttpClient {
   /// Creates a client wrapping [client] (or a fresh [HttpClient] owned by this
   /// instance).
-  ///
-  /// Defaults [followRedirects] to `false` so authenticated requests never
-  /// silently follow cross-host or scheme-downgrading redirects unless opted
-  /// in explicitly.
   DartIoShipHttpClient({
     HttpClient? client,
     this.connectionTimeout = const Duration(seconds: 30),
     this.defaultTimeout = const Duration(minutes: 5),
     this.idleTimeout = const Duration(minutes: 5),
-    this.followRedirects = false,
-    this.maxRedirects = 5,
     this.maxResponseBytes = 64 * 1024 * 1024,
   }) : _ownsClient = client == null,
        _client = _initHttpClient(
@@ -215,7 +209,6 @@ final class DartIoShipHttpClient {
          connectionTimeout: connectionTimeout,
          defaultTimeout: defaultTimeout,
          idleTimeout: idleTimeout,
-         maxRedirects: maxRedirects,
          maxResponseBytes: maxResponseBytes,
        );
 
@@ -224,7 +217,6 @@ final class DartIoShipHttpClient {
     required Duration connectionTimeout,
     required Duration defaultTimeout,
     required Duration idleTimeout,
-    required int maxRedirects,
     required int maxResponseBytes,
   }) {
     if (connectionTimeout <= Duration.zero) {
@@ -243,13 +235,6 @@ final class DartIoShipHttpClient {
     }
     if (idleTimeout <= Duration.zero) {
       throw ArgumentError.value(idleTimeout, 'idleTimeout', 'must be positive');
-    }
-    if (maxRedirects < 0) {
-      throw ArgumentError.value(
-        maxRedirects,
-        'maxRedirects',
-        'must be non-negative',
-      );
     }
     if (maxResponseBytes <= 0) {
       throw ArgumentError.value(
@@ -276,12 +261,6 @@ final class DartIoShipHttpClient {
   /// it is abandoned.
   final Duration idleTimeout;
 
-  /// Whether redirects are followed automatically.
-  final bool followRedirects;
-
-  /// Maximum number of redirects to follow when [followRedirects] is `true`.
-  final int maxRedirects;
-
   /// Maximum number of response body bytes buffered in memory per request.
   final int maxResponseBytes;
 
@@ -293,461 +272,17 @@ final class DartIoShipHttpClient {
   /// its own timeout is abandoned only after [idleTimeout] without progress.
   /// Either way the socket is aborted immediately if [ShipHttpRequest.cancel]
   /// completes.
-  Future<ShipHttpResponse> send(ShipHttpRequest request) async {
-    final totalTimeout =
-        request.timeout ?? (request.bodyStream == null ? defaultTimeout : null);
-    final target = _redactedTarget(request.uri);
-    final outcome = Completer<ShipHttpResponse>();
-
-    HttpClientRequest? ioRequest;
-    StreamSubscription<List<int>>? uploadSub;
-    Completer<void>? uploadDone;
-    StreamSubscription<List<int>>? responseSub;
-    Completer<void>? bodyDone;
-    var aborted = false;
-
-    void cancelSubscriptions() {
-      if (uploadSub case final sub?) {
-        uploadSub = null;
-        unawaited(sub.cancel().catchError((Object _) {}));
-      }
-      if (responseSub case final sub?) {
-        responseSub = null;
-        unawaited(sub.cancel().catchError((Object _) {}));
-      }
-    }
-
-    void failOnce(ShipHttpException error) {
-      if (!aborted) {
-        aborted = true;
-        cancelSubscriptions();
-        if (uploadDone case final pending? when !pending.isCompleted) {
-          pending.complete();
-        }
-        if (bodyDone case final pending? when !pending.isCompleted) {
-          pending.complete();
-        }
-        _abortBestEffort(ioRequest);
-      }
-      if (!outcome.isCompleted) {
-        outcome.completeError(error);
-      }
-    }
-
-    Timer? timer;
-    var progress = _noop;
-    if (totalTimeout != null) {
-      timer = Timer(totalTimeout, () {
-        failOnce(
-          ShipHttpException(
-            'HTTP ${request.method} $target timed out after '
-            '${_formatDelay(totalTimeout)}',
-            isTransient: true,
-          ),
-        );
-      });
-    } else {
-      void armIdleTimer() {
-        timer?.cancel();
-        timer = Timer(idleTimeout, () {
-          failOnce(
-            ShipHttpException(
-              'HTTP ${request.method} $target made no progress for '
-              '${_formatDelay(idleTimeout)}',
-              isTransient: true,
-            ),
-          );
-        });
-      }
-
-      progress = armIdleTimer;
-      armIdleTimer();
-    }
-
-    CancelSlot? cancelSlot;
-    if (request.cancel case final cancelFuture?) {
-      cancelSlot = CancelSlot(() {
-        failOnce(ShipHttpException('HTTP ${request.method} $target cancelled'));
-      });
-      attachCancelListener(cancelFuture, cancelSlot);
-    }
-
-    Future<void> run() async {
-      var currentMethod = request.method;
-      var currentUri = request.uri;
-      var currentTarget = target;
-      final currentHeaders = Map<String, String>.of(request.headers);
-      var currentBodyBytes = request.bodyBytes;
-      var currentBodyStream = request.bodyStream;
-      var currentContentLength = request.resolvedContentLength;
-
-      try {
-        for (var redirectCount = 0; ; redirectCount++) {
-          final opened = await _client.openUrl(currentMethod, currentUri);
-          ioRequest = opened;
-          if (aborted) {
-            _abortBestEffort(opened);
-            return;
-          }
-          opened.followRedirects = false;
-          for (final MapEntry(:key, :value) in currentHeaders.entries) {
-            opened.headers.set(key, value);
-          }
-          if (currentContentLength case final length?) {
-            opened.contentLength = length;
-          }
-          if (currentBodyBytes case final bytes?) {
-            opened.add(bytes);
-          } else if (currentBodyStream case final stream?) {
-            final done = Completer<void>();
-            uploadDone = done;
-            final pendingChunks = <List<int>>[];
-            var flushing = false;
-            var streamEnded = false;
-            var needsPause = false;
-            var needsCancel = false;
-
-            void finishIfReady() {
-              if (streamEnded &&
-                  !flushing &&
-                  pendingChunks.isEmpty &&
-                  !done.isCompleted) {
-                done.complete();
-              }
-            }
-
-            void cancelUploadSubBestEffort() {
-              final current = uploadSub;
-              uploadSub = null;
-              if (current != null) {
-                unawaited(current.cancel().catchError((Object _) {}));
-              } else {
-                needsCancel = true;
-              }
-            }
-
-            void pump() {
-              if (flushing || aborted || needsCancel || done.isCompleted) {
-                return;
-              }
-              if (pendingChunks.isEmpty) {
-                finishIfReady();
-                return;
-              }
-              flushing = true;
-              final batch = List<List<int>>.of(pendingChunks);
-              pendingChunks.clear();
-              try {
-                for (final chunk in batch) {
-                  opened.add(chunk);
-                }
-              } on Object catch (error, stackTrace) {
-                flushing = false;
-                cancelUploadSubBestEffort();
-                if (!done.isCompleted) {
-                  done.completeError(error, stackTrace);
-                }
-                return;
-              }
-              unawaited(
-                opened.flush().then<void>(
-                  (_) {
-                    progress();
-                    flushing = false;
-                    needsPause = false;
-                    if (aborted || needsCancel || done.isCompleted) {
-                      return;
-                    }
-                    if (pendingChunks.isNotEmpty) {
-                      pump();
-                    } else {
-                      if (uploadSub case final current? when current.isPaused) {
-                        current.resume();
-                      }
-                      finishIfReady();
-                    }
-                  },
-                  onError: (Object error, StackTrace stackTrace) {
-                    flushing = false;
-                    needsPause = false;
-                    cancelUploadSubBestEffort();
-                    if (!done.isCompleted) {
-                      done.completeError(error, stackTrace);
-                    }
-                  },
-                ),
-              );
-            }
-
-            uploadSub = stream.listen(
-              (chunk) {
-                if (aborted || needsCancel) {
-                  return;
-                }
-                pendingChunks.add(chunk);
-                if (uploadSub case final current?) {
-                  if (!current.isPaused) {
-                    current.pause();
-                  }
-                } else {
-                  needsPause = true;
-                }
-                pump();
-              },
-              onDone: () {
-                streamEnded = true;
-                finishIfReady();
-              },
-              onError: (Object error, StackTrace stackTrace) {
-                if (!done.isCompleted) {
-                  done.completeError(error, stackTrace);
-                }
-              },
-              cancelOnError: true,
-            );
-            if (aborted) {
-              cancelSubscriptions();
-              _abortBestEffort(opened);
-              return;
-            }
-            if (needsCancel) {
-              cancelSubscriptions();
-            } else if (needsPause && !done.isCompleted) {
-              if (uploadSub case final current? when !current.isPaused) {
-                current.pause();
-              }
-            }
-            await done.future;
-            uploadSub = null;
-            uploadDone = null;
-            if (aborted) {
-              _abortBestEffort(opened);
-              return;
-            }
-          }
-
-          final ioResponse = await opened.close();
-          progress();
-          if (aborted) {
-            unawaited(
-              ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
-            );
-            _abortBestEffort(opened);
-            return;
-          }
-
-          final location = ioResponse.headers.value(HttpHeaders.locationHeader);
-          if (followRedirects &&
-              _isRedirectStatus(ioResponse.statusCode) &&
-              location != null) {
-            unawaited(
-              ioResponse.listen((_) {}).cancel().catchError((Object _) {}),
-            );
-            if (redirectCount >= maxRedirects) {
-              failOnce(
-                ShipHttpException(
-                  'HTTP $currentMethod $currentTarget exceeded maxRedirects '
-                  '($maxRedirects)',
-                ),
-              );
-              return;
-            }
-            final Uri nextUri;
-            try {
-              nextUri = currentUri.resolve(location);
-            } on FormatException catch (error) {
-              failOnce(
-                ShipHttpException(
-                  'HTTP $currentMethod $currentTarget returned invalid '
-                  'redirect Location: ${error.message}',
-                ),
-              );
-              return;
-            }
-            final nextScheme = nextUri.scheme.toLowerCase();
-            final prevScheme = currentUri.scheme.toLowerCase();
-            if (nextScheme != 'http' && nextScheme != 'https') {
-              failOnce(
-                ShipHttpException(
-                  'HTTP $currentMethod $currentTarget refused redirect to '
-                  'unsupported scheme `$nextScheme`',
-                ),
-              );
-              return;
-            }
-            if (prevScheme == 'https' && nextScheme == 'http') {
-              failOnce(
-                ShipHttpException(
-                  'HTTP $currentMethod $currentTarget refused insecure '
-                  'redirect from https to http',
-                ),
-              );
-              return;
-            }
-            final crossOrigin =
-                prevScheme != nextScheme ||
-                currentUri.host.toLowerCase() != nextUri.host.toLowerCase() ||
-                currentUri.port != nextUri.port;
-            if (crossOrigin) {
-              currentHeaders.removeWhere((key, _) {
-                final lower = key.toLowerCase();
-                return lower == 'authorization' ||
-                    lower == 'proxy-authorization' ||
-                    lower == 'cookie';
-              });
-            }
-            final status = ioResponse.statusCode;
-            final switchToGet =
-                status == 303 ||
-                ((status == 301 || status == 302) &&
-                    currentMethod.toUpperCase() == 'POST');
-            if (switchToGet) {
-              currentMethod = 'GET';
-              currentBodyBytes = null;
-              currentBodyStream = null;
-              currentContentLength = null;
-              currentHeaders.removeWhere((key, _) {
-                final lower = key.toLowerCase();
-                return lower == 'content-type' ||
-                    lower == 'content-length' ||
-                    lower == 'transfer-encoding' ||
-                    lower == 'content-encoding';
-              });
-            } else if (currentBodyStream != null) {
-              failOnce(
-                ShipHttpException(
-                  'HTTP $currentMethod $currentTarget cannot follow $status '
-                  'redirect with a non-replayable bodyStream',
-                ),
-              );
-              return;
-            }
-            currentUri = nextUri;
-            currentTarget = _redactedTarget(nextUri);
-            continue;
-          }
-
-          final builder = BytesBuilder(copy: false);
-          var receivedBytes = 0;
-          final done = Completer<void>();
-          bodyDone = done;
-          responseSub = ioResponse.listen(
-            (chunk) {
-              if (aborted) {
-                return;
-              }
-              if (chunk.length > maxResponseBytes - receivedBytes) {
-                failOnce(
-                  ShipHttpException(
-                    'HTTP $currentMethod $currentTarget response exceeded '
-                    'maxResponseBytes ($maxResponseBytes)',
-                  ),
-                );
-                return;
-              }
-              receivedBytes += chunk.length;
-              progress();
-              builder.add(chunk);
-            },
-            onDone: () {
-              if (!done.isCompleted) {
-                done.complete();
-              }
-            },
-            onError: (Object error, StackTrace stackTrace) {
-              if (!done.isCompleted) {
-                done.completeError(error, stackTrace);
-              }
-            },
-            cancelOnError: true,
-          );
-          if (aborted) {
-            cancelSubscriptions();
-            return;
-          }
-          await done.future;
-          responseSub = null;
-          bodyDone = null;
-          if (aborted) {
-            return;
-          }
-
-          final responseHeaders = <String, String>{};
-          ioResponse.headers.forEach((name, values) {
-            responseHeaders[name.toLowerCase()] = values.join(', ');
-          });
-          if (!outcome.isCompleted) {
-            outcome.complete(
-              ShipHttpResponse(
-                statusCode: ioResponse.statusCode,
-                headers: responseHeaders,
-                bodyBytes: builder.takeBytes(),
-              ),
-            );
-          }
-          return;
-        }
-      } on SocketException catch (error) {
-        failOnce(
-          ShipHttpException(
-            'HTTP $currentMethod $currentTarget failed: '
-            '${_sanitizeErrorMessage(error.message, currentUri)}',
-            isTransient: true,
-          ),
-        );
-      } on HttpException catch (error) {
-        failOnce(
-          ShipHttpException(
-            'HTTP $currentMethod $currentTarget failed: '
-            '${_sanitizeErrorMessage(error.message, currentUri)}',
-            isTransient: true,
-          ),
-        );
-      } on TlsException catch (error) {
-        failOnce(
-          ShipHttpException(
-            'TLS error for $currentTarget: '
-            '${_sanitizeErrorMessage(error.message, currentUri)}',
-          ),
-        );
-      } on FileSystemException catch (error) {
-        failOnce(
-          ShipHttpException(
-            'HTTP $currentMethod $currentTarget local file error '
-            '(${error.osError?.message ?? error.message})',
-          ),
-        );
-      } on IOException catch (error) {
-        failOnce(
-          ShipHttpException(
-            'HTTP $currentMethod $currentTarget I/O error '
-            '(${error.runtimeType})',
-            isTransient: true,
-          ),
-        );
-      } on Object catch (error, stackTrace) {
-        if (!aborted && !outcome.isCompleted) {
-          aborted = true;
-          cancelSubscriptions();
-          _abortBestEffort(ioRequest);
-          outcome.completeError(error, stackTrace);
-        }
-      }
-    }
-
-    unawaited(run());
-    try {
-      return await outcome.future;
-    } finally {
-      aborted = true;
-      timer?.cancel();
-      cancelSlot?.clear();
-      unawaited(uploadSub?.cancel().catchError((Object _) {}));
-      uploadSub = null;
-      unawaited(responseSub?.cancel().catchError((Object _) {}));
-      responseSub = null;
-    }
-  }
+  ///
+  /// A redirect is returned like any other response and never followed: the
+  /// request carries credentials meant for the host it names.
+  Future<ShipHttpResponse> send(ShipHttpRequest request) => _Exchange(
+    _client,
+    request,
+    totalTimeout:
+        request.timeout ?? (request.bodyStream == null ? defaultTimeout : null),
+    idleTimeout: idleTimeout,
+    maxResponseBytes: maxResponseBytes,
+  ).run();
 
   /// Callable alias for [send], matching [ShipHttpTransport].
   Future<ShipHttpResponse> call(ShipHttpRequest request) => send(request);
@@ -758,17 +293,395 @@ final class DartIoShipHttpClient {
       _client.close(force: force);
     }
   }
+}
 
-  void _abortBestEffort(HttpClientRequest? request) {
-    if (request == null) {
-      return;
+/// One request on its way: the deadline, the subscriptions and the socket that
+/// have to be let go however it ends.
+final class _Exchange {
+  _Exchange(
+    this._client,
+    this._request, {
+    required this.totalTimeout,
+    required this.idleTimeout,
+    required this.maxResponseBytes,
+  }) : _target = _redactedTarget(_request.uri);
+
+  final HttpClient _client;
+  final ShipHttpRequest _request;
+  final String _target;
+
+  /// The deadline for the whole exchange, or `null` to give up only after
+  /// [idleTimeout] without progress.
+  final Duration? totalTimeout;
+  final Duration idleTimeout;
+  final int maxResponseBytes;
+
+  final _outcome = Completer<ShipHttpResponse>();
+
+  /// Set once nothing more is wanted from the socket.
+  var _abandoned = false;
+
+  Timer? _timer;
+  HttpClientRequest? _ioRequest;
+  _UploadPump? _upload;
+  StreamSubscription<List<int>>? _responseSubscription;
+  Completer<void>? _responseDone;
+
+  Future<ShipHttpResponse> run() async {
+    if (totalTimeout case final total?) {
+      _timer = Timer(total, () => _timeOut('timed out after', total));
+    } else {
+      _armIdleTimer();
     }
+
+    CancelSlot? cancelSlot;
+    if (_request.cancel case final cancel?) {
+      cancelSlot = CancelSlot(
+        () => _fail(
+          ShipHttpException('HTTP ${_request.method} $_target cancelled'),
+        ),
+      );
+      attachCancelListener(cancel, cancelSlot);
+    }
+
+    unawaited(_converse());
     try {
-      request.abort();
+      return await _outcome.future;
+    } finally {
+      _abandoned = true;
+      _timer?.cancel();
+      cancelSlot?.clear();
+      _release();
+    }
+  }
+
+  void _armIdleTimer() {
+    _timer?.cancel();
+    _timer = Timer(
+      idleTimeout,
+      () => _timeOut('made no progress for', idleTimeout),
+    );
+  }
+
+  void _progress() {
+    if (totalTimeout == null) {
+      _armIdleTimer();
+    }
+  }
+
+  void _timeOut(String what, Duration limit) {
+    _fail(
+      ShipHttpException(
+        'HTTP ${_request.method} $_target $what ${_formatDelay(limit)}',
+        isTransient: true,
+      ),
+    );
+  }
+
+  /// Completes with [error] and drops whatever is still in flight.
+  void _fail(Object error, [StackTrace? stackTrace]) {
+    if (!_abandoned) {
+      _abandoned = true;
+      _release();
+      if (_responseDone case final pending? when !pending.isCompleted) {
+        pending.complete();
+      }
+      _abort();
+    }
+    if (!_outcome.isCompleted) {
+      _outcome.completeError(error, stackTrace);
+    }
+  }
+
+  void _release() {
+    _upload?.stop();
+    _upload = null;
+    unawaited(_responseSubscription?.cancel().catchError((Object _) {}));
+    _responseSubscription = null;
+  }
+
+  void _abort() {
+    try {
+      _ioRequest?.abort();
     } on Object {
       // Best-effort abort of an in-flight socket request.
     }
   }
+
+  Future<void> _converse() async {
+    try {
+      final opened = await _open();
+      if (opened == null) {
+        return;
+      }
+      final response = await opened.close();
+      _progress();
+      if (_abandoned) {
+        unawaited(
+          response.listen((_) {}).cancel().catchError((Object _) {}),
+        );
+        _abort();
+        return;
+      }
+      final body = await _readBody(response);
+      if (body == null || _outcome.isCompleted) {
+        return;
+      }
+      final headers = <String, String>{};
+      response.headers.forEach((name, values) {
+        headers[name.toLowerCase()] = values.join(', ');
+      });
+      _outcome.complete(
+        ShipHttpResponse(
+          statusCode: response.statusCode,
+          headers: headers,
+          bodyBytes: body,
+        ),
+      );
+    } on Object catch (error, stackTrace) {
+      final translated = _describeFailure(error, _request, _target);
+      if (translated == null) {
+        _fail(error, stackTrace);
+      } else {
+        _fail(translated);
+      }
+    }
+  }
+
+  /// Opens the connection and sends everything, or returns `null` if the
+  /// exchange was abandoned meanwhile.
+  Future<HttpClientRequest?> _open() async {
+    final opened = await _client.openUrl(_request.method, _request.uri);
+    _ioRequest = opened;
+    if (_abandoned) {
+      _abort();
+      return null;
+    }
+    opened.followRedirects = false;
+    for (final MapEntry(:key, :value) in _request.headers.entries) {
+      opened.headers.set(key, value);
+    }
+    if (_request.resolvedContentLength case final length?) {
+      opened.contentLength = length;
+    }
+    if (_request.bodyBytes case final bytes?) {
+      opened.add(bytes);
+    } else if (_request.bodyStream case final body?) {
+      final upload = _upload = _UploadPump(opened, onProgress: _progress);
+      await upload.send(body);
+      _upload = null;
+      if (_abandoned) {
+        _abort();
+        return null;
+      }
+    }
+    return opened;
+  }
+
+  /// The whole response body, or `null` if the exchange was abandoned while it
+  /// was read.
+  Future<Uint8List?> _readBody(HttpClientResponse response) async {
+    final builder = BytesBuilder(copy: false);
+    var received = 0;
+    final done = _responseDone = Completer<void>();
+    _responseSubscription = response.listen(
+      (chunk) {
+        if (_abandoned) {
+          return;
+        }
+        if (chunk.length > maxResponseBytes - received) {
+          _fail(
+            ShipHttpException(
+              'HTTP ${_request.method} $_target response exceeded '
+              'maxResponseBytes ($maxResponseBytes)',
+            ),
+          );
+          return;
+        }
+        received += chunk.length;
+        _progress();
+        builder.add(chunk);
+      },
+      onDone: () {
+        if (!done.isCompleted) {
+          done.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!done.isCompleted) {
+          done.completeError(error, stackTrace);
+        }
+      },
+      cancelOnError: true,
+    );
+    if (_abandoned) {
+      _release();
+      return null;
+    }
+    await done.future;
+    _responseSubscription = null;
+    _responseDone = null;
+    return _abandoned ? null : builder.takeBytes();
+  }
+}
+
+/// Writes a body stream into a request no faster than the socket takes it: the
+/// stream is paused until what it already gave has been flushed.
+final class _UploadPump {
+  _UploadPump(this._request, {required this.onProgress});
+
+  final HttpClientRequest _request;
+
+  /// Called after every flush.
+  final void Function() onProgress;
+
+  final _done = Completer<void>();
+  final _pending = <List<int>>[];
+  StreamSubscription<List<int>>? _subscription;
+  var _flushing = false;
+  var _ended = false;
+
+  /// Set by [stop]: nothing more is read or written.
+  var _stopped = false;
+
+  /// Set when the request refused a write.
+  var _broken = false;
+
+  /// Completes once [body] is written and flushed, or [stop] is called.
+  Future<void> send(Stream<List<int>> body) async {
+    _subscription = body.listen(
+      _take,
+      onDone: () {
+        _ended = true;
+        _finishIfDrained();
+      },
+      onError: _completeError,
+      cancelOnError: true,
+    );
+    // A synchronous stream may have delivered, or had its chunk refused,
+    // before `listen` returned the subscription to act on.
+    if (_broken) {
+      _cancel();
+    } else if (_flushing && !_done.isCompleted) {
+      _pause();
+    }
+    await _done.future;
+    _subscription = null;
+  }
+
+  void stop() {
+    _stopped = true;
+    _cancel();
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+  }
+
+  bool get _halted => _stopped || _broken;
+
+  void _take(List<int> chunk) {
+    if (_halted) {
+      return;
+    }
+    _pending.add(chunk);
+    _pause();
+    _write();
+  }
+
+  void _write() {
+    if (_flushing || _halted || _done.isCompleted) {
+      return;
+    }
+    if (_pending.isEmpty) {
+      _finishIfDrained();
+      return;
+    }
+    _flushing = true;
+    final batch = List<List<int>>.of(_pending);
+    _pending.clear();
+    try {
+      batch.forEach(_request.add);
+    } on Object catch (error, stackTrace) {
+      _refused(error, stackTrace);
+      return;
+    }
+    unawaited(_request.flush().then<void>(_flushed, onError: _refused));
+  }
+
+  void _flushed(void _) {
+    onProgress();
+    _flushing = false;
+    if (_halted || _done.isCompleted) {
+      return;
+    }
+    if (_pending.isNotEmpty) {
+      _write();
+      return;
+    }
+    if (_subscription case final subscription? when subscription.isPaused) {
+      subscription.resume();
+    }
+    _finishIfDrained();
+  }
+
+  void _refused(Object error, StackTrace stackTrace) {
+    _flushing = false;
+    _broken = true;
+    _cancel();
+    _completeError(error, stackTrace);
+  }
+
+  void _finishIfDrained() {
+    if (_ended && !_flushing && _pending.isEmpty && !_done.isCompleted) {
+      _done.complete();
+    }
+  }
+
+  void _completeError(Object error, StackTrace stackTrace) {
+    if (!_done.isCompleted) {
+      _done.completeError(error, stackTrace);
+    }
+  }
+
+  void _pause() {
+    if (_subscription case final subscription? when !subscription.isPaused) {
+      subscription.pause();
+    }
+  }
+
+  void _cancel() {
+    unawaited(_subscription?.cancel().catchError((Object _) {}));
+    _subscription = null;
+  }
+}
+
+/// What [error] from `dart:io` means for [request], or `null` for an error
+/// that is not a transport failure.
+ShipHttpException? _describeFailure(
+  Object error,
+  ShipHttpRequest request,
+  String target,
+) {
+  final what = 'HTTP ${request.method} $target';
+  String clean(String message) => _sanitizeErrorMessage(message, request.uri);
+  return switch (error) {
+    SocketException(:final message) ||
+    HttpException(:final message) => ShipHttpException(
+      '$what failed: ${clean(message)}',
+      isTransient: true,
+    ),
+    TlsException(:final message) => ShipHttpException(
+      'TLS error for $target: ${clean(message)}',
+    ),
+    FileSystemException(:final message, :final osError) => ShipHttpException(
+      '$what local file error (${osError?.message ?? message})',
+    ),
+    IOException() => ShipHttpException(
+      '$what I/O error (${error.runtimeType})',
+      isTransient: true,
+    ),
+    _ => null,
+  };
 }
 
 /// Parses an HTTP `Retry-After` header (either integer delta-seconds or an
@@ -856,150 +769,120 @@ Future<ShipHttpResponse> sendWithRetry(
     );
   }
 
-  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (var attempt = 1; ; attempt++) {
     if (context.isInterrupted) {
       throw const ShipHttpException('HTTP request cancelled (interrupted)');
     }
     final bound = _withInterruptionCancel(buildRequest(), context.interrupted);
     final request = bound.request;
-    final target = _redactedTarget(request.uri);
+    final what = '${request.method} ${_redactedTarget(request.uri)}';
     final repeatable =
         retryNonIdempotent ||
         idempotentHttpMethods.contains(request.method.toUpperCase());
     final lastAttempt = attempt == maxAttempts;
+    final backoff = _clampDelay(
+      _exponentialBackoff(initialBackoff, attempt),
+      maxBackoff,
+    );
+    Future<void> retryAfterFailure(String failure, Duration delay) =>
+        _retryAfterFailure(
+          context,
+          '$failure; retrying (attempt ${attempt + 1}/$maxAttempts)',
+          delay,
+          sleep: sleep,
+        );
 
+    final ShipHttpResponse response;
     try {
-      final response = await _raceTransportWithInterrupt(
+      response = await _raceTransportWithInterrupt(
         context,
         () => transport(request),
       );
-      bound.dispose();
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP request cancelled (interrupted)');
-      }
-      final status = response.statusCode;
-      if (!retryStatusCodes.contains(status) ||
-          lastAttempt ||
-          (status != 429 && !repeatable)) {
-        return response;
-      }
-
-      final retryAfter = parseRetryAfter(
-        response.header('retry-after'),
-        now: now?.call(),
-      );
-      if (retryAfter != null && retryAfter > maxRetryAfter) {
-        context.log(
-          'HTTP $status on ${request.method} $target asks to wait '
-          '${_formatDelay(retryAfter)}, longer than '
-          '${_formatDelay(maxRetryAfter)}; not retrying',
-        );
-        return response;
-      }
-      final delay =
-          retryAfter ??
-          _clampDelay(_exponentialBackoff(initialBackoff, attempt), maxBackoff);
-      context.log(
-        'HTTP ${response.statusCode} on ${request.method} $target; '
-        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
-        '${_formatDelay(delay)}',
-      );
-      await cancellableDelay(context, delay, sleep: sleep);
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
-      }
-    } on ShipHttpException catch (error) {
-      bound.dispose();
-      if (context.isInterrupted ||
-          !error.isTransient ||
-          lastAttempt ||
-          !repeatable) {
+    } on Exception catch (error) {
+      final failure = _transientFailure(error, request);
+      if (failure == null) {
         rethrow;
       }
-      final delay = _clampDelay(
-        _exponentialBackoff(initialBackoff, attempt),
-        maxBackoff,
-      );
-      context.log(
-        'transient HTTP error on ${request.method} $target (${error.message}); '
-        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
-        '${_formatDelay(delay)}',
-      );
-      await cancellableDelay(context, delay, sleep: sleep);
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
-      }
-    } on SocketException catch (error) {
-      bound.dispose();
       if (context.isInterrupted || lastAttempt || !repeatable) {
-        throw ShipHttpException(
-          'HTTP ${request.method} $target failed: '
-          '${_sanitizeErrorMessage(error.message, request.uri)}',
-          isTransient: true,
-        );
+        if (identical(failure.gaveUp, error)) {
+          rethrow;
+        }
+        throw failure.gaveUp;
       }
-      final delay = _clampDelay(
-        _exponentialBackoff(initialBackoff, attempt),
-        maxBackoff,
-      );
-      context.log(
-        'transient network error on ${request.method} $target; '
-        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
-        '${_formatDelay(delay)}',
-      );
-      await cancellableDelay(context, delay, sleep: sleep);
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
-      }
-    } on HttpException catch (error) {
-      bound.dispose();
-      if (context.isInterrupted || lastAttempt || !repeatable) {
-        throw ShipHttpException(
-          'HTTP ${request.method} $target failed: '
-          '${_sanitizeErrorMessage(error.message, request.uri)}',
-          isTransient: true,
-        );
-      }
-      final delay = _clampDelay(
-        _exponentialBackoff(initialBackoff, attempt),
-        maxBackoff,
-      );
-      context.log(
-        'transient HTTP error on ${request.method} $target; '
-        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
-        '${_formatDelay(delay)}',
-      );
-      await cancellableDelay(context, delay, sleep: sleep);
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
-      }
-    } on TimeoutException {
-      bound.dispose();
-      if (context.isInterrupted || lastAttempt || !repeatable) {
-        throw ShipHttpException(
-          'HTTP ${request.method} $target timed out',
-          isTransient: true,
-        );
-      }
-      final delay = _clampDelay(
-        _exponentialBackoff(initialBackoff, attempt),
-        maxBackoff,
-      );
-      context.log(
-        'HTTP timeout on ${request.method} $target; '
-        'retrying (attempt ${attempt + 1}/$maxAttempts) after '
-        '${_formatDelay(delay)}',
-      );
-      await cancellableDelay(context, delay, sleep: sleep);
-      if (context.isInterrupted) {
-        throw const ShipHttpException('HTTP retry cancelled (interrupted)');
-      }
+      await retryAfterFailure(failure.logged, backoff);
+      continue;
     } finally {
       bound.dispose();
     }
-  }
 
-  throw StateError('unreachable');
+    if (context.isInterrupted) {
+      throw const ShipHttpException('HTTP request cancelled (interrupted)');
+    }
+    final status = response.statusCode;
+    if (!retryStatusCodes.contains(status) ||
+        lastAttempt ||
+        (status != 429 && !repeatable)) {
+      return response;
+    }
+    final retryAfter = parseRetryAfter(
+      response.header('retry-after'),
+      now: now?.call(),
+    );
+    if (retryAfter != null && retryAfter > maxRetryAfter) {
+      context.log(
+        'HTTP $status on $what asks to wait ${_formatDelay(retryAfter)}, '
+        'longer than ${_formatDelay(maxRetryAfter)}; not retrying',
+      );
+      return response;
+    }
+    await retryAfterFailure('HTTP $status on $what', retryAfter ?? backoff);
+  }
+}
+
+/// What a transport [error] is reported as once [sendWithRetry] stops trying,
+/// and how the retry log names it; `null` for one that is never repeated.
+({ShipHttpException gaveUp, String logged})? _transientFailure(
+  Exception error,
+  ShipHttpRequest request,
+) {
+  final what = '${request.method} ${_redactedTarget(request.uri)}';
+  ShipHttpException failed(String message) => ShipHttpException(
+    'HTTP $what failed: ${_sanitizeErrorMessage(message, request.uri)}',
+    isTransient: true,
+  );
+  return switch (error) {
+    ShipHttpException(isTransient: true, :final message) => (
+      gaveUp: error,
+      logged: 'transient HTTP error on $what ($message)',
+    ),
+    SocketException(:final message) => (
+      gaveUp: failed(message),
+      logged: 'transient network error on $what',
+    ),
+    HttpException(:final message) => (
+      gaveUp: failed(message),
+      logged: 'transient HTTP error on $what',
+    ),
+    TimeoutException() => (
+      gaveUp: ShipHttpException('HTTP $what timed out', isTransient: true),
+      logged: 'HTTP timeout on $what',
+    ),
+    _ => null,
+  };
+}
+
+/// Logs [failure], waits [delay], and gives up if interrupted meanwhile.
+Future<void> _retryAfterFailure(
+  VerbContext context,
+  String failure,
+  Duration delay, {
+  Future<void> Function(Duration delay)? sleep,
+}) async {
+  context.log('$failure after ${_formatDelay(delay)}');
+  await cancellableDelay(context, delay, sleep: sleep);
+  if (context.isInterrupted) {
+    throw const ShipHttpException('HTTP retry cancelled (interrupted)');
+  }
 }
 
 Duration _exponentialBackoff(Duration initial, int attempt) {
@@ -1030,13 +913,6 @@ String _redactedTarget(Uri uri) {
   final path = uri.path.isEmpty ? '/' : uri.path;
   return '${uri.scheme}://$authority$path';
 }
-
-bool _isRedirectStatus(int statusCode) =>
-    statusCode == 301 ||
-    statusCode == 302 ||
-    statusCode == 303 ||
-    statusCode == 307 ||
-    statusCode == 308;
 
 String _sanitizeErrorMessage(String message, Uri uri) {
   var sanitized = message;
