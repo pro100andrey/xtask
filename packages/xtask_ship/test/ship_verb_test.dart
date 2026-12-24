@@ -93,7 +93,25 @@ void main() {
     );
     const android = AndroidApp(packageName: 'com.example.app');
 
+    const ascKey = AscApiKey.env();
+    final certs = CertSyncConfig.backend(
+      backend: MemoryVaultBackend(),
+      passphrase: const InlineSecret('pass'),
+    );
     final verbs = <String, Verb>{
+      'certsSync': certsSync(certs),
+      'certsCheck': certsCheck(
+        CertCheckConfig.backend(
+          backend: MemoryVaultBackend(),
+          passphrase: const InlineSecret('pass'),
+        ),
+      ),
+      'appStoreUpload': appStoreUpload(
+        ios,
+        artifactPath: 'app.ipa',
+        ascApiKey: ascKey,
+        host: mac,
+      ),
       'appleBuildIpa': appleBuildIpa(ios, host: mac),
       'appleBuildMacosPkg': appleBuildMacosPkg(
         macos,
@@ -170,5 +188,21 @@ void main() {
         expect(recording.calls, isEmpty);
       });
     }
+
+    test('is refused with 2 by appleDevicesRegister past its one', () async {
+      final recording = RecordingVerbContext(
+        root: root.path,
+        args: ['devices.txt', 'other.txt'],
+      );
+      final verb = appleDevicesRegister(
+        const AppleDevicesRegisterConfig(ascApiKey: ascKey),
+      );
+
+      expect(await verb(recording.context), ExitCode.invalidFile);
+      expect(recording.logged, [
+        'appleDevicesRegister takes at most 1 positional CLI argument, got 2',
+      ]);
+      expect(recording.calls, isEmpty);
+    });
   });
 }

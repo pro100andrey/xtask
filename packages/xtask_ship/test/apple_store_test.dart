@@ -1610,12 +1610,11 @@ void main() {
 
       // Off macOS
       expect(
-        await uploadToAppStore(
-          makeContext(),
+        await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           host: ShipHost.fake(isLinux: true),
-        ),
+        )(makeContext()),
         ExitCode.invalidFile,
       );
 
@@ -1624,20 +1623,18 @@ void main() {
         ..writeAsBytesSync(const [1, 2, 3]);
       final commands = <_RecordedCmd>[];
       expect(
-        await uploadToAppStore(
-          makeContext(commands: commands),
+        await appStoreUpload(
           iosApp,
           artifactPath: pkg.path,
           host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext(commands: commands)),
         ExitCode.invalidFile,
       );
       expect(commands, isEmpty);
 
       // Oversized TestFlight release notes rejected BEFORE altool upload
       expect(
-        await uploadToAppStore(
-          makeContext(commands: commands),
+        await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -1647,7 +1644,7 @@ void main() {
             }),
           ),
           host: ShipHost.fake(isMacOS: true),
-        ),
+        )(makeContext(commands: commands)),
         ExitCode.invalidFile,
       );
       expect(
@@ -1825,13 +1822,12 @@ void main() {
           appleId: '555555555',
           ascApiKey: apiKeySpec,
         );
-        final macCode = await uploadToAppStore(
-          makeContext(commands: macCommands),
+        final macCode = await appStoreUpload(
           macApp,
           artifactPath: pkg.path,
           version: const AppVersion(versionName: '3.0.0', buildNumber: 10),
           host: ShipHost.fake(isMacOS: true),
-        );
+        )(makeContext(commands: macCommands));
         expect(macCode, ExitCode.success);
         final macAltool = macCommands.singleWhere(
           (c) => c.argv.first == 'xcrun',
@@ -1869,13 +1865,12 @@ void main() {
       );
 
       expect(
-        await uploadToAppStore(
-          ctx,
+        await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
           host: ShipHost.fake(isMacOS: true),
-        ),
+        )(ctx),
         ExitCode.missingTool,
       );
     });
@@ -1893,8 +1888,7 @@ void main() {
       );
 
       final logs = <String>[];
-      final code = await uploadToAppStore(
-        makeContext(logs: logs),
+      final code = await appStoreUpload(
         iosApp,
         artifactPath: ipa.path,
         version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -1931,7 +1925,7 @@ void main() {
           jwtSigner: _FakeJwtSigner(),
           sleep: (_) async {},
         ),
-      );
+      )(makeContext(logs: logs));
 
       expect(code, ExitCode.continuationFailed);
       expect(logs.join('\n'), contains('upload succeeded'));
@@ -1954,13 +1948,12 @@ void main() {
 
         final uploadAppCmds = <_RecordedCmd>[];
         expect(
-          await uploadToAppStore(
-            makeContext(commands: uploadAppCmds),
+          await appStoreUpload(
             iosApp,
             artifactPath: ipa.path,
             useUploadApp: true,
             host: ShipHost.fake(isMacOS: true),
-          ),
+          )(makeContext(commands: uploadAppCmds)),
           ExitCode.success,
         );
         expect(
@@ -1985,8 +1978,7 @@ void main() {
         // CHANGELOG.md does not fail pre-flight).
         final validateCmds = <_RecordedCmd>[];
         expect(
-          await uploadToAppStore(
-            makeContext(commands: validateCmds),
+          await appStoreUpload(
             iosApp,
             artifactPath: ipa.path,
             version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -1995,7 +1987,7 @@ void main() {
             ),
             validateOnly: true,
             host: ShipHost.fake(isMacOS: true),
-          ),
+          )(makeContext(commands: validateCmds)),
           ExitCode.success,
         );
         final validateArgv = validateCmds
@@ -2097,8 +2089,7 @@ void main() {
             final commands = <_RecordedCmd>[];
             final logs = <String>[];
             var http = 0;
-            final code = await uploadToAppStore(
-              makeContext(commands: commands, logs: logs),
+            final code = await appStoreUpload(
               iosApp,
               artifactPath: ipa.path,
               version: version,
@@ -2116,7 +2107,7 @@ void main() {
                 },
                 jwtSigner: _FakeJwtSigner(),
               ),
-            );
+            )(makeContext(commands: commands, logs: logs));
             expect(code, ExitCode.invalidFile, reason: 'submit=$submit');
             expect(commands, isEmpty, reason: 'no altool');
             expect(http, 0);
@@ -2132,8 +2123,7 @@ void main() {
         final commands = <_RecordedCmd>[];
         final calls = <String>[];
         final patches = <String>[];
-        final code = await uploadToAppStore(
-          makeContext(commands: commands),
+        final code = await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: version,
@@ -2148,7 +2138,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext(commands: commands));
         expect(code, ExitCode.success);
         expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
         expect(patches, hasLength(1));
@@ -2165,8 +2155,7 @@ void main() {
           '<key>ITSAppUsesNonExemptEncryption</key><false/>',
         );
         final calls = <String>[];
-        final code = await uploadToAppStore(
-          makeContext(),
+        final code = await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: version,
@@ -2180,7 +2169,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext());
         expect(code, ExitCode.success);
         expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
       });
@@ -2193,8 +2182,7 @@ void main() {
             '<key>ITSAppUsesNonExemptEncryption</key><false/>',
           );
           final calls = <String>[];
-          final code = await uploadToAppStore(
-            makeContext(),
+          final code = await appStoreUpload(
             iosApp,
             artifactPath: ipa.path,
             version: version,
@@ -2208,7 +2196,7 @@ void main() {
               jwtSigner: _FakeJwtSigner(),
               sleep: (_) async {},
             ),
-          );
+          )(makeContext());
           expect(code, ExitCode.success);
           expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
         },
@@ -2218,8 +2206,7 @@ void main() {
           'not show it through the API', () async {
         final ipa = ipaWith('<key>ITSAppUsesNonExemptEncryption</key><true/>');
         final calls = <String>[];
-        final code = await uploadToAppStore(
-          makeContext(),
+        final code = await appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: version,
@@ -2233,7 +2220,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext());
         expect(code, ExitCode.success);
         expect(calls, isNot(contains('PATCH /v1/builds/build-42')));
       });
@@ -2251,8 +2238,7 @@ void main() {
         );
         final logs = <String>[];
         final calls = <String>[];
-        final code = await uploadToAppStore(
-          makeContext(logs: logs),
+        final code = await appStoreUpload(
           macApp,
           artifactPath: pkg.path,
           version: version,
@@ -2266,7 +2252,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext(logs: logs));
         expect(code, ExitCode.success);
         expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
         expect(
@@ -2288,8 +2274,7 @@ void main() {
         );
         final commands = <_RecordedCmd>[];
         final logs = <String>[];
-        final code = await uploadToAppStore(
-          makeContext(commands: commands, logs: logs),
+        final code = await appStoreUpload(
           macApp,
           artifactPath: pkg.path,
           version: version,
@@ -2303,7 +2288,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext(commands: commands, logs: logs));
         expect(code, ExitCode.continuationFailed);
         expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
         expect(logs.join('\n'), contains('ITSAppUsesNonExemptEncryption'));
@@ -2331,8 +2316,7 @@ void main() {
       }) {
         final ipa = File(p.join(tempRoot.path, 'app.ipa'));
         _writeValidIpa(ipa);
-        return uploadToAppStore(
-          makeContext(commands: commands, logs: logs),
+        return appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -2343,7 +2327,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: (_) async {},
           ),
-        );
+        )(makeContext(commands: commands, logs: logs));
       }
 
       test(
@@ -2443,8 +2427,7 @@ void main() {
       }) {
         final ipa = File(p.join(tempRoot.path, 'app.ipa'));
         _writeValidIpa(ipa);
-        return uploadToAppStore(
-          context,
+        return appStoreUpload(
           iosApp,
           artifactPath: ipa.path,
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -2458,7 +2441,7 @@ void main() {
             jwtSigner: _FakeJwtSigner(),
             sleep: sleep ?? (_) async {},
           ),
-        );
+        )(context);
       }
 
       test('waits for the build to show up, not for it to be VALID', () async {
@@ -2525,30 +2508,32 @@ void main() {
           _writeValidIpa(ipa);
           final logs = <String>[];
           var interrupted = false;
-          final code = await uploadToAppStore(
-            makeContext(
-              logs: logs,
-              isInterrupted: () => interrupted,
-              onRun: (argv, {env}) async {
-                if (argv.first != 'xcrun') {
-                  return ExitCode.success;
-                }
-                interrupted = true;
-                return altoolExit;
-              },
-            ),
-            const AppleApp(
-              bundleId: 'com.example.app',
-              teamId: 'TEAM123456',
-              platform: ApplePlatform.ios,
-              appleId: '123456789',
-              ascApiKey: apiKeySpec,
-            ),
-            artifactPath: ipa.path,
-            version: version,
-            validateOnly: validateOnly,
-            host: ShipHost.fake(isMacOS: true),
-          );
+          final code =
+              await appStoreUpload(
+                const AppleApp(
+                  bundleId: 'com.example.app',
+                  teamId: 'TEAM123456',
+                  platform: ApplePlatform.ios,
+                  appleId: '123456789',
+                  ascApiKey: apiKeySpec,
+                ),
+                artifactPath: ipa.path,
+                version: version,
+                validateOnly: validateOnly,
+                host: ShipHost.fake(isMacOS: true),
+              )(
+                makeContext(
+                  logs: logs,
+                  isInterrupted: () => interrupted,
+                  onRun: (argv, {env}) async {
+                    if (argv.first != 'xcrun') {
+                      return ExitCode.success;
+                    }
+                    interrupted = true;
+                    return altoolExit;
+                  },
+                ),
+              );
           expect(code, expected);
           final output = logs.join('\n');
           if (validateOnly) {
@@ -2691,13 +2676,12 @@ void main() {
                 return ExitCode.success;
               },
         );
-        final code = await uploadToAppStore(
-          ctx,
+        final code = await appStoreUpload(
           macApp,
           artifactPath: pkg.path,
           version: version,
           host: ShipHost.fake(isMacOS: true),
-        );
+        )(ctx);
         expect(code, ExitCode.continuationFailed);
 
         const badApp = AppleApp(
@@ -2708,13 +2692,12 @@ void main() {
           ascApiKey: apiKeySpec,
         );
         expect(
-          await uploadToAppStore(
-            makeContext(),
+          await appStoreUpload(
             badApp,
             artifactPath: pkg.path,
             version: version,
             host: ShipHost.fake(isMacOS: true),
-          ),
+          )(makeContext()),
           ExitCode.invalidFile,
         );
       });
@@ -3213,33 +3196,35 @@ void main() {
             : null;
       });
       final logs = <String>[];
-      final code = await uploadToAppStore(
-        makeContext(
-          logs: logs,
-          onRun: (argv, {env}) async {
-            if (argv.contains('altool')) {
-              changelog.deleteSync();
-            }
-            return ExitCode.success;
-          },
-        ),
-        uploadApp,
-        artifactPath: ipa.path,
-        version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
-        testFlight: const TestFlightOptions(
-          releaseNotes: ChangelogReleaseNotes(),
-          waits: [Duration.zero],
-        ),
-        appStoreRelease: const AppStoreReleaseOptions(
-          releaseNotes: ChangelogReleaseNotes(),
-        ),
-        host: ShipHost.fake(isMacOS: true),
-        connection: AscConnection(
-          transport: checkedAsc(f.transport),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
-        ),
-      );
+      final code =
+          await appStoreUpload(
+            uploadApp,
+            artifactPath: ipa.path,
+            version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+            testFlight: const TestFlightOptions(
+              releaseNotes: ChangelogReleaseNotes(),
+              waits: [Duration.zero],
+            ),
+            appStoreRelease: const AppStoreReleaseOptions(
+              releaseNotes: ChangelogReleaseNotes(),
+            ),
+            host: ShipHost.fake(isMacOS: true),
+            connection: AscConnection(
+              transport: checkedAsc(f.transport),
+              jwtSigner: _FakeJwtSigner(),
+              sleep: (_) async {},
+            ),
+          )(
+            makeContext(
+              logs: logs,
+              onRun: (argv, {env}) async {
+                if (argv.contains('altool')) {
+                  changelog.deleteSync();
+                }
+                return ExitCode.success;
+              },
+            ),
+          );
       expect(code, ExitCode.success, reason: logs.join('\n'));
       expect(
         [
@@ -3290,8 +3275,7 @@ void main() {
     }) {
       final ipa = File(p.join(tempRoot.path, 'app.ipa'));
       _writeValidIpa(ipa);
-      return uploadToAppStore(
-        context,
+      return appStoreUpload(
         app,
         artifactPath: ipa.path,
         version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -3302,7 +3286,7 @@ void main() {
           jwtSigner: _FakeJwtSigner(),
           sleep: (_) async {},
         ),
-      );
+      )(context);
     }
 
     /// Answers the build and its beta group, noting each request.
@@ -3460,8 +3444,7 @@ void main() {
         await request.response.close();
       });
       final logs = <String>[];
-      final code = await uploadToAppStore(
-        makeContext(logs: logs),
+      final code = await appStoreUpload(
         uploadApp,
         artifactPath: ipa.path,
         version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
@@ -3472,7 +3455,7 @@ void main() {
           jwtSigner: _FakeJwtSigner(),
           sleep: (_) async {},
         ),
-      );
+      )(makeContext(logs: logs));
       expect(code, ExitCode.success, reason: logs.join('\n'));
       expect(requests, ['GET /v1/builds']);
     });

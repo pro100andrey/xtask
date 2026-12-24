@@ -86,8 +86,7 @@ void main() {
           }) async => ExitCode.success,
     );
 
-    final code = await syncCertificates(
-      context,
+    final code = await certsSync(
       CertSyncConfig.backend(
         backend: backend,
         passphrase: const InlineSecret('passphrase'),
@@ -95,7 +94,7 @@ void main() {
         exportDirectory: guide.certSync.exportDirectory,
       ),
       now: () => DateTime.utc(2026, 12),
-    );
+    )(context);
 
     expect(code, ExitCode.success, reason: log.join('\n'));
     final signing = guide.iosApp.signing!;

@@ -11,11 +11,11 @@ import 'package:xtask/xtask.dart';
 import '../_internal.dart';
 import '../apple_provisioning.dart';
 import '../asc_auth.dart';
+import '../asc_connection.dart';
 import '../cert_vault.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
 import '../platform.dart';
 import '../secret.dart';
+import '../ship_verb.dart';
 import 'apple_sync.dart';
 import 'config.dart';
 import 'entries.dart';
@@ -24,21 +24,19 @@ import 'shared.dart';
 /// `do:` verb wrapping [syncCertificates].
 Verb certsSync(
   CertSyncConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
+  AscConnection connection = const AscConnection(),
   DateTime Function()? now,
   ShipHost? host,
-}) =>
-    (context) => syncCertificates(
-      context,
-      config,
-      transport: transport,
-      jwtSigner: jwtSigner,
-      ascBaseUri: ascBaseUri,
-      now: now,
-      host: host,
-    );
+}) => shipVerb(
+  'certsSync',
+  (context) => syncCertificates(
+    context,
+    config,
+    connection: connection,
+    now: now,
+    host: host,
+  ),
+);
 
 /// Synchronizes signing certificates and provisioning profiles against a
 /// [CertVault].
@@ -53,23 +51,28 @@ Verb certsSync(
 ///   CSR, creating the ASC certificate, building a `.p12` bundle, and creating
 ///   the provisioning profile), writes encrypted artifacts and [CertMetadata]
 ///   to [CertVault], and calls [VaultBackend.commitAndPush].
-Future<int> syncCertificates(
+///
+/// Saved entries expire against [now]; [connection] is how App Store Connect
+/// is reached.
+///
+/// Throws a [ShipException]. After the run has changed something at Apple or
+/// pushed to the vault its code is [ExitCode.continuationFailed], a missing
+/// tool apart.
+Future<void> syncCertificates(
   VerbContext context,
   CertSyncConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
+  AscConnection connection = const AscConnection(),
   DateTime Function()? now,
   ShipHost? host,
-  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
-    context.log('certificate sync interrupted before starting');
-    return ExitCode.taskFailed;
+    throw const ShipException('certificate sync interrupted before starting');
   }
   if (config.warnBeforeExpiry < Duration.zero) {
-    context.log('warnBeforeExpiry must not be negative');
-    return ExitCode.invalidFile;
+    throw const ShipException(
+      'warnBeforeExpiry must not be negative',
+      exitCode: ExitCode.invalidFile,
+    );
   }
 
   final effectiveHost = host ?? ShipHost.current();
@@ -81,22 +84,27 @@ Future<int> syncCertificates(
   AppleCertSync? apple;
   bool changed() => apple?.hasChanged ?? false;
 
-  // The exit code of a failure that would be [otherwise] had the run changed
-  // nothing; after a change it is 4, and the log says what was changed.
-  int afterChange(int otherwise) {
+  // [error] said as [message], with [otherwise] as its code had the run
+  // changed nothing; after a change the code is 4 and a note says what was
+  // changed.
+  ShipException failure(String message, int otherwise, Object error) {
     if (!changed()) {
-      return otherwise;
+      return ShipException(message, exitCode: otherwise, cause: error);
     }
-    context.log(
-      (apple?.vaultPushed ?? false)
-          ? 'note: vault changes were already committed and pushed before '
-                'this failure'
-          : 'note: App Store Connect resources were already mutated before '
-                'this failure',
+    final note = (apple?.vaultPushed ?? false)
+        ? 'note: vault changes were already committed and pushed before this '
+              'failure'
+        : 'note: App Store Connect resources were already mutated before this '
+              'failure';
+    return ShipException(
+      '$message\n$note',
+      exitCode: ExitCode.continuationFailed,
+      cause: error,
     );
-    return ExitCode.continuationFailed;
   }
 
+  // Why a readonly run failed, after the lines that led up to it.
+  final String? rejected;
   try {
     _validateCertSyncConfig(config);
 
@@ -125,7 +133,7 @@ Future<int> syncCertificates(
     );
     emitCiMask(context, passphrase, host: effectiveHost);
 
-    return await withVaultBackend(
+    rejected = await withVaultBackend<String?>(
       context,
       config.vault,
       readonly: config.readonly,
@@ -152,14 +160,14 @@ Future<int> syncCertificates(
 
         if (config.appleTargets.isEmpty) {
           context.log('no Apple targets configured; nothing to sync');
-          return ExitCode.success;
+          return null;
         }
 
         // Before App Store Connect is changed: a certificate that the vault
         // then refuses to store would have to be revoked.
         await vault.verifyPassphrase();
 
-        return withAscClient<int>(
+        await withAscClient<void>(
           context,
           config.ascApiKey!,
           (ascClient) async {
@@ -188,36 +196,48 @@ Future<int> syncCertificates(
                 host: effectiveHost,
               );
             }
-
-            return ExitCode.success;
           },
           host: effectiveHost,
-          transport: transport,
-          signer: jwtSigner,
-          baseUri: ascBaseUri,
-          now: clock,
-          sleep: sleep,
+          transport: connection.transport,
+          signer: connection.jwtSigner,
+          baseUri: connection.baseUri,
+          now: connection.now,
+          sleep: connection.sleep,
         );
+        return null;
       },
     );
   } on ShipException catch (error) {
-    context.log('certsSync error: ${error.message}');
+    final message = 'certsSync error: ${error.message}';
     if (error.exitCode == ExitCode.missingTool) {
-      return ExitCode.missingTool;
+      throw ShipException(
+        message,
+        exitCode: ExitCode.missingTool,
+        cause: error,
+      );
     }
-    return afterChange(error.exitCode);
+    throw failure(message, error.exitCode, error);
   } on FormatException catch (error) {
-    context.log('certsSync invalid input: ${error.message}');
-    return changed() ? ExitCode.continuationFailed : ExitCode.invalidFile;
-  } on FileSystemException catch (error) {
-    context.log(
-      'certsSync filesystem error: ${error.osError?.message ?? error.message}',
+    throw ShipException(
+      'certsSync invalid input: ${error.message}',
+      exitCode: changed() ? ExitCode.continuationFailed : ExitCode.invalidFile,
+      cause: error,
     );
-    return afterChange(ExitCode.taskFailed);
+  } on FileSystemException catch (error) {
+    throw failure(
+      'certsSync filesystem error: ${error.osError?.message ?? error.message}',
+      ExitCode.taskFailed,
+      error,
+    );
+  }
+
+  if (rejected != null) {
+    throw ShipException(rejected);
   }
 }
 
-Future<int> _syncReadonly(
+/// The readonly run: `null` when everything is there, else why not.
+Future<String?> _syncReadonly(
   VerbContext context,
   CertVault vault,
   CertSyncConfig config, {
@@ -232,8 +252,7 @@ Future<int> _syncReadonly(
       now: now,
     );
     if (report.findings.isEmpty) {
-      context.log('certificate vault is empty');
-      return ExitCode.taskFailed;
+      return 'certificate vault is empty';
     }
     for (final finding in report.expiringSoon) {
       context.log(
@@ -248,16 +267,13 @@ Future<int> _syncReadonly(
           '(${finding.metadata.expiresAt?.toIso8601String()})',
         );
       }
-      context.log(
-        'readonly sync failed: ${report.expired.length} expired vault '
-        'entry/entries found; run certsSync with `readonly: false` to repair',
-      );
-      return ExitCode.taskFailed;
+      return 'readonly sync failed: ${report.expired.length} expired vault '
+          'entry/entries found; run certsSync with `readonly: false` to repair';
     }
     context.log(
       'readonly sync verified ${report.findings.length} vault entry/entries',
     );
-    return ExitCode.success;
+    return null;
   }
 
   final appleMeta = await vault.listMetadata(platform: VaultPlatform.apple);
@@ -268,8 +284,7 @@ Future<int> _syncReadonly(
 
   for (final target in config.appleTargets) {
     if (context.isInterrupted) {
-      context.log('readonly certificate sync interrupted');
-      return ExitCode.taskFailed;
+      return 'readonly certificate sync interrupted';
     }
 
     final team = trimmedTeamId(target.teamId);
@@ -385,11 +400,8 @@ Future<int> _syncReadonly(
     for (final issue in issues) {
       context.log('certsSync (readonly): $issue');
     }
-    context.log(
-      'readonly sync failed with ${issues.length} issue(s); run with '
-      '`readonly: false` to create or repair entries',
-    );
-    return ExitCode.taskFailed;
+    return 'readonly sync failed with ${issues.length} issue(s); run with '
+        '`readonly: false` to create or repair entries';
   }
 
   if (exportDir != null) {
@@ -406,7 +418,7 @@ Future<int> _syncReadonly(
     'readonly sync verified ${config.appleTargets.length} Apple signing '
     'target(s)',
   );
-  return ExitCode.success;
+  return null;
 }
 
 void _validateCertSyncConfig(CertSyncConfig config) {

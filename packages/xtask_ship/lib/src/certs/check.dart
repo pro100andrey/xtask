@@ -5,11 +5,11 @@ import 'package:xtask/xtask.dart';
 
 import '../apple_provisioning.dart';
 import '../asc_auth.dart';
+import '../asc_connection.dart';
 import '../cert_vault.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
 import '../platform.dart';
 import '../secret.dart';
+import '../ship_verb.dart';
 import 'config.dart';
 import 'entries.dart';
 import 'shared.dart';
@@ -17,52 +17,55 @@ import 'shared.dart';
 /// `do:` verb wrapping [checkCertificates].
 Verb certsCheck(
   CertCheckConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
+  AscConnection connection = const AscConnection(),
   DateTime Function()? now,
   ShipHost? host,
-}) =>
-    (context) => checkCertificates(
-      context,
-      config,
-      transport: transport,
-      jwtSigner: jwtSigner,
-      ascBaseUri: ascBaseUri,
-      now: now,
-      host: host,
-    );
+}) => shipVerb(
+  'certsCheck',
+  (context) => checkCertificates(
+    context,
+    config,
+    connection: connection,
+    now: now,
+    host: host,
+  ),
+);
 
 /// Audits expiration health across all entries in [CertVault] (Apple, Android,
 /// and Windows) and optionally live App Store Connect portal certificates and
 /// provisioning profiles when [CertCheckConfig.ascApiKey] is supplied.
 ///
-/// Logs an aligned status table via [VerbContext.log] and returns
-/// [ExitCode.success] (`0`) when every entry is valid or
-/// [ExitCode.taskFailed] (`1`) if any entry is expired, invalid, or expiring
+/// Logs an aligned status table via [VerbContext.log] and returns the report
+/// when every entry is valid. Throws a [ShipException] with
+/// [ExitCode.taskFailed] (`1`), whose message is the summary and what the
+/// configured targets miss, if any entry is expired, invalid, or expiring
 /// within [CertCheckConfig.warnBeforeExpiry].
-Future<int> checkCertificates(
+///
+/// Entries expire against [now]; [connection] is how App Store Connect is
+/// reached.
+Future<CertAuditReport> checkCertificates(
   VerbContext context,
   CertCheckConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
+  AscConnection connection = const AscConnection(),
   DateTime Function()? now,
   ShipHost? host,
-  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
-    context.log('certificate check interrupted before starting');
-    return ExitCode.taskFailed;
+    throw const ShipException('certificate check interrupted before starting');
   }
   if (config.warnBeforeExpiry < Duration.zero) {
-    context.log('warnBeforeExpiry must not be negative');
-    return ExitCode.invalidFile;
+    throw const ShipException(
+      'warnBeforeExpiry must not be negative',
+      exitCode: ExitCode.invalidFile,
+    );
   }
 
   final effectiveHost = host ?? ShipHost.current();
   final clock = now ?? DateTime.now;
 
+  final CertAuditReport report;
+  final String summary;
+  final certificateIssues = <String>[];
   try {
     validateTargets(config.appleTargets);
 
@@ -73,7 +76,6 @@ Future<int> checkCertificates(
     );
     emitCiMask(context, passphrase, host: effectiveHost);
 
-    final certificateIssues = <String>[];
     final vaultFindings = await withVaultBackend(
       context,
       config.vault,
@@ -214,35 +216,44 @@ Future<int> checkCertificates(
           }
         },
         host: effectiveHost,
-        transport: transport,
-        signer: jwtSigner,
-        baseUri: ascBaseUri,
-        now: clock,
-        sleep: sleep,
+        transport: connection.transport,
+        signer: connection.jwtSigner,
+        baseUri: connection.baseUri,
+        now: connection.now,
+        sleep: connection.sleep,
       );
     }
 
-    final report = CertAuditReport(allFindings);
+    report = CertAuditReport(allFindings);
     for (final line in report.formatTable().split('\n')) {
       context.log(line);
     }
-    context.log(
-      'audit summary: ${report.valid.length} valid, '
-      '${report.expiringSoon.length} expiring soon, '
-      '${report.expired.length} expired, '
-      '${report.invalid.length} invalid',
-    );
-    for (final issue in certificateIssues) {
-      context.log('certsCheck: $issue');
-    }
-    return report.hasIssues || certificateIssues.isNotEmpty
-        ? ExitCode.taskFailed
-        : ExitCode.success;
+    summary =
+        'audit summary: ${report.valid.length} valid, '
+        '${report.expiringSoon.length} expiring soon, '
+        '${report.expired.length} expired, '
+        '${report.invalid.length} invalid';
   } on ShipException catch (error) {
-    context.log('certsCheck error: ${error.message}');
-    return error.exitCode;
+    throw ShipException(
+      'certsCheck error: ${error.message}',
+      exitCode: error.exitCode,
+      cause: error,
+    );
   } on FormatException catch (error) {
-    context.log('certsCheck invalid data: ${error.message}');
-    return ExitCode.invalidFile;
+    throw ShipException(
+      'certsCheck invalid data: ${error.message}',
+      exitCode: ExitCode.invalidFile,
+      cause: error,
+    );
   }
+
+  final verdict = [
+    summary,
+    for (final issue in certificateIssues) 'certsCheck: $issue',
+  ].join('\n');
+  if (report.hasIssues || certificateIssues.isNotEmpty) {
+    throw ShipException(verdict);
+  }
+  context.log(verdict);
+  return report;
 }

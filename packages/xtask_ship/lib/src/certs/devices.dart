@@ -8,10 +8,10 @@ import 'package:xtask/xtask.dart';
 
 import '../apple_provisioning.dart';
 import '../asc_auth.dart';
-import '../crypto.dart';
-import '../http_transport.dart';
+import '../asc_connection.dart';
 import '../platform.dart';
 import '../secret.dart';
+import '../ship_verb.dart';
 import 'shared.dart';
 
 final _appleUdidPattern = RegExp(
@@ -84,21 +84,18 @@ final class AppleDevicesRegisterConfig {
 /// `do:` verb wrapping [registerAppleDevices].
 Verb appleDevicesRegister(
   AppleDevicesRegisterConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
-  DateTime Function()? now,
+  AscConnection connection = const AscConnection(),
   ShipHost? host,
-}) =>
-    (context) => registerAppleDevices(
-      context,
-      config,
-      transport: transport,
-      jwtSigner: jwtSigner,
-      ascBaseUri: ascBaseUri,
-      now: now,
-      host: host,
-    );
+}) => shipVerb(
+  'appleDevicesRegister',
+  maxArguments: 1,
+  (context) => registerAppleDevices(
+    context,
+    config,
+    connection: connection,
+    host: host,
+  ),
+);
 
 /// Parses a Fastlane-compatible devices file in either tab-separated
 /// (`Device ID\tDevice Name[\tDevice Platform]`) or comma-separated
@@ -168,24 +165,28 @@ List<AppleDeviceEntry> parseDevicesFile(
 }
 
 /// Idempotently registers Apple test devices in App Store Connect, skipping
-/// UDIDs that are already registered.
-Future<int> registerAppleDevices(
+/// UDIDs that are already registered, and returns those it registered.
+///
+/// Throws a [ShipException] otherwise, with [ExitCode.continuationFailed] when
+/// some devices were registered before the failure.
+Future<List<AscDevice>> registerAppleDevices(
   VerbContext context,
   AppleDevicesRegisterConfig config, {
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
-  DateTime Function()? now,
+  AscConnection connection = const AscConnection(),
   ShipHost? host,
-  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
-    context.log('device registration interrupted before starting');
-    return ExitCode.taskFailed;
+    throw const ShipException(
+      'device registration interrupted before starting',
+    );
   }
 
   final effectiveHost = host ?? ShipHost.current();
-  var registeredCount = 0;
+  final registered = <AscDevice>[];
+  // Said after the client is closed, and in words of its own.
+  var interrupted = false;
+  int failureCode(int otherwise) =>
+      registered.isEmpty ? otherwise : ExitCode.continuationFailed;
 
   try {
     if (context.args.length > 1) {
@@ -230,7 +231,7 @@ Future<int> registerAppleDevices(
 
     if (entries.isEmpty) {
       context.log('devices file contains 0 devices; nothing to register');
-      return ExitCode.success;
+      return registered;
     }
 
     // Validate all entries (both file and programmatic config.devices) upfront
@@ -254,7 +255,7 @@ Future<int> registerAppleDevices(
       }
     }
 
-    return await withAscClient<int>(
+    await withAscClient<void>(
       context,
       config.ascApiKey,
       (ascClient) async {
@@ -270,13 +271,8 @@ Future<int> registerAppleDevices(
         var skippedCount = 0;
         for (final entry in entries) {
           if (context.isInterrupted) {
-            context.log(
-              'device registration interrupted after registering '
-              '$registeredCount device(s)',
-            );
-            return registeredCount > 0
-                ? ExitCode.continuationFailed
-                : ExitCode.taskFailed;
+            interrupted = true;
+            return;
           }
           final normalizedUdid = entry.udid.trim().toLowerCase();
           if (knownUdids.contains(normalizedUdid)) {
@@ -305,7 +301,7 @@ Future<int> registerAppleDevices(
             platform: entry.platform,
           );
           knownUdids.add(normalizedUdid);
-          registeredCount++;
+          registered.add(created);
           context.log(
             'registered device `${created.name}` (${created.udid}, '
             '${created.rawPlatform})',
@@ -313,42 +309,57 @@ Future<int> registerAppleDevices(
         }
 
         context.log(
-          'Apple devices summary: $registeredCount registered, '
+          'Apple devices summary: ${registered.length} registered, '
           '$skippedCount already present (${entries.length} total)',
         );
-        return ExitCode.success;
       },
       host: effectiveHost,
-      transport: transport,
-      signer: jwtSigner,
-      baseUri: ascBaseUri,
-      now: now,
-      sleep: sleep,
+      transport: connection.transport,
+      signer: connection.jwtSigner,
+      baseUri: connection.baseUri,
+      now: connection.now,
+      sleep: connection.sleep,
     );
   } on ShipException catch (error) {
-    context.log('appleDevicesRegister error: ${error.message}');
-    if (error.exitCode == ExitCode.missingTool) {
-      return ExitCode.missingTool;
-    }
-    return registeredCount > 0 ? ExitCode.continuationFailed : error.exitCode;
+    throw ShipException(
+      'appleDevicesRegister error: ${error.message}',
+      exitCode: error.exitCode == ExitCode.missingTool
+          ? ExitCode.missingTool
+          : failureCode(error.exitCode),
+      cause: error,
+    );
     // Convert programmatic invalid-argument failures (e.g. empty device name
-    // or bad field values) into ExitCode.invalidFile at the verb boundary.
+    // or bad field values) into ExitCode.invalidFile.
     // ignore: avoid_catching_errors
   } on ArgumentError catch (error) {
-    context.log('appleDevicesRegister invalid argument: ${error.message}');
-    return registeredCount > 0
-        ? ExitCode.continuationFailed
-        : ExitCode.invalidFile;
+    throw ShipException(
+      'appleDevicesRegister invalid argument: ${error.message}',
+      exitCode: failureCode(ExitCode.invalidFile),
+      cause: error,
+    );
   } on FormatException catch (error) {
-    context.log('appleDevicesRegister invalid devices file: ${error.message}');
-    return ExitCode.invalidFile;
+    throw ShipException(
+      'appleDevicesRegister invalid devices file: ${error.message}',
+      exitCode: ExitCode.invalidFile,
+      cause: error,
+    );
   } on FileSystemException catch (error) {
-    context.log(
+    throw ShipException(
       'appleDevicesRegister cannot read devices file: '
       '${error.osError?.message ?? error.message}',
+      exitCode: ExitCode.invalidFile,
+      cause: error,
     );
-    return ExitCode.invalidFile;
   }
+
+  if (interrupted) {
+    throw ShipException(
+      'device registration interrupted after registering '
+      '${registered.length} device(s)',
+      exitCode: failureCode(ExitCode.taskFailed),
+    );
+  }
+  return registered;
 }
 
 File _resolveSafeInputFile(VerbContext context, String rawPath) {

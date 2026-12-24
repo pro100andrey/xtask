@@ -12,7 +12,9 @@ import '../http_transport.dart';
 import '../platform.dart';
 import '../release_notes.dart';
 import '../secret.dart';
+import '../ship_verb.dart';
 import '../version.dart';
+import 'builds.dart';
 import 'client.dart';
 import 'localizations.dart';
 
@@ -34,11 +36,14 @@ import 'localizations.dart';
 ///   missing answer is found after processing and ends with exit 4.
 ///
 /// If the `xcrun altool` upload succeeds and ANY subsequent post-upload step
-/// fails (or is interrupted), returns [ExitCode.continuationFailed] (`4`) so
-/// pipelines know the binary is already uploaded to App Store Connect. An
+/// fails (or is interrupted), the code is [ExitCode.continuationFailed] (`4`)
+/// so pipelines know the binary is already uploaded to App Store Connect. An
 /// interrupted upload answers `4` as well, since the binary may have arrived.
-/// With [validateOnly], nothing is uploaded and `4` is never returned.
-Future<int> uploadToAppStore(
+/// With [validateOnly], nothing is uploaded and `4` is never answered.
+///
+/// Returns the processed build when [testFlight] or [appStoreRelease] had it
+/// waited for, and `null` otherwise. Throws a [ShipException] on failure.
+Future<AscBuild?> uploadToAppStore(
   VerbContext context,
   AppleApp app, {
   required String artifactPath,
@@ -67,17 +72,15 @@ Future<int> uploadToAppStore(
       clients: clients,
       host: host,
     );
-    final uploadCode = await _altoolUpload(
+    await _altoolUpload(
       context,
       app,
       upload,
       validateOnly: validateOnly,
       useUploadApp: useUploadApp,
     );
-    if (uploadCode != ExitCode.success ||
-        validateOnly ||
-        !upload.needsPostUpload) {
-      return uploadCode;
+    if (validateOnly || !upload.needsPostUpload) {
+      return null;
     }
     // Awaited: `finally` must not close the client while these steps use it.
     return await _postUpload(
@@ -89,9 +92,6 @@ Future<int> uploadToAppStore(
       connection: connection,
       clients: clients,
     );
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
   } finally {
     clients.close();
   }
@@ -301,7 +301,7 @@ Future<_Upload> _preflight(
 
 /// Runs `xcrun altool` with the key written to a scratch directory, and says
 /// what its exit and an interrupt mean for the run.
-Future<int> _altoolUpload(
+Future<void> _altoolUpload(
   VerbContext context,
   AppleApp app,
   _Upload upload, {
@@ -319,8 +319,7 @@ Future<int> _altoolUpload(
     useUploadApp: useUploadApp,
   );
   if (context.isInterrupted) {
-    context.log('interrupted before xcrun altool upload');
-    return ExitCode.taskFailed;
+    throw const ShipException('interrupted before xcrun altool upload');
   }
   final code = await context.run(
     altoolArgv,
@@ -329,47 +328,46 @@ Future<int> _altoolUpload(
   if (code == ExitCode.success) {
     if (context.isInterrupted) {
       if (validateOnly) {
-        context.log(
+        throw const ShipException(
           'interrupted right after `xcrun altool` validated the '
           'artifact; nothing was uploaded',
         );
-        return ExitCode.taskFailed;
       }
-      context.log(
+      throw const ShipException(
         'interrupted right after `xcrun altool` upload succeeded; '
         'post-upload steps did not run. Do not upload this build again: '
         'check App Store Connect and finish the setup there',
+        exitCode: ExitCode.continuationFailed,
       );
-      return ExitCode.continuationFailed;
     }
-    return ExitCode.success;
+    return;
   }
   if (code == ExitCode.missingTool) {
-    context.log('macOS `xcrun` CLI not found on PATH');
-    return ExitCode.missingTool;
+    throw const ShipException(
+      'macOS `xcrun` CLI not found on PATH',
+      exitCode: ExitCode.missingTool,
+    );
   }
   if (context.isInterrupted) {
     if (validateOnly) {
-      context.log(
+      throw const ShipException(
         'interrupted during `xcrun altool` validation; nothing was '
         'uploaded',
       );
-      return ExitCode.taskFailed;
     }
-    context.log(
+    throw const ShipException(
       'interrupted during `xcrun altool` upload; the build may or may not '
       'have reached App Store Connect, check App Store Connect for it '
       'before re-running',
+      exitCode: ExitCode.continuationFailed,
     );
-    return ExitCode.continuationFailed;
   }
-  context.log('`xcrun altool` failed (exit $code)');
-  return ExitCode.taskFailed;
+  throw ShipException('`xcrun altool` failed (exit $code)');
 }, prefix: 'xtask_altool_');
 
 /// The steps after an upload that happened. It cannot be repeated, so every
 /// failure from here on is [ExitCode.continuationFailed].
-Future<int> _postUpload(
+Future<AscBuild> _postUpload(
   VerbContext context,
   AppleApp app,
   _Upload upload, {
@@ -385,15 +383,16 @@ Future<int> _postUpload(
     '${version.iosBundleVersion})',
   );
 
-  try {
-    if (context.isInterrupted) {
-      context.log(
-        'App Store Connect upload succeeded, but post-upload configuration '
-        'was interrupted',
-      );
-      return ExitCode.continuationFailed;
-    }
+  if (context.isInterrupted) {
+    throw const ShipException(
+      'App Store Connect upload succeeded, but post-upload configuration '
+      'was interrupted',
+      exitCode: ExitCode.continuationFailed,
+    );
+  }
 
+  final AscBuild build;
+  try {
     final client = clients.open(upload.key);
     final appId = upload.appleId!;
     final shortVersion = version.iosShortVersion;
@@ -411,7 +410,7 @@ Future<int> _postUpload(
 
     // A build just uploaded is not listed yet, so it is always waited for;
     // `waitForProcessing` only says whether it also has to be `VALID`.
-    final build = await client.waitForBuildProcessing(
+    build = await client.waitForBuildProcessing(
       context,
       appId: appId,
       version: shortVersion,
@@ -455,23 +454,23 @@ Future<int> _postUpload(
         sleep: connection.sleep,
       );
     }
-
-    if (context.isInterrupted) {
-      context.log(
-        'App Store Connect upload succeeded, but post-upload step was '
-        'interrupted',
-      );
-      return ExitCode.continuationFailed;
-    }
-    return ExitCode.success;
   } on Object catch (error) {
     final sanitized = redactSecrets('$error', [upload.key.privateKeyPem]);
-    context.log(
+    throw ShipException(
       'App Store Connect upload succeeded, but post-upload step failed: '
       '$sanitized',
+      exitCode: ExitCode.continuationFailed,
     );
-    return ExitCode.continuationFailed;
   }
+
+  if (context.isInterrupted) {
+    throw const ShipException(
+      'App Store Connect upload succeeded, but post-upload step was '
+      'interrupted',
+      exitCode: ExitCode.continuationFailed,
+    );
+  }
+  return build;
 }
 
 /// The export-compliance answer configured on either option set, refusing
@@ -508,21 +507,23 @@ Verb appStoreUpload(
   bool useUploadApp = false,
   AscConnection connection = const AscConnection(),
   ShipHost? host,
-}) =>
-    (context) => uploadToAppStore(
-      context,
-      app,
-      artifactPath: artifactPath,
-      version: version,
-      buildNumber: buildNumber,
-      ascApiKey: ascApiKey,
-      testFlight: testFlight,
-      appStoreRelease: appStoreRelease,
-      validateOnly: validateOnly,
-      useUploadApp: useUploadApp,
-      connection: connection,
-      host: host,
-    );
+}) => shipVerb(
+  'appStoreUpload',
+  (context) => uploadToAppStore(
+    context,
+    app,
+    artifactPath: artifactPath,
+    version: version,
+    buildNumber: buildNumber,
+    ascApiKey: ascApiKey,
+    testFlight: testFlight,
+    appStoreRelease: appStoreRelease,
+    validateOnly: validateOnly,
+    useUploadApp: useUploadApp,
+    connection: connection,
+    host: host,
+  ),
+);
 
 List<String> _buildAltoolArgv({
   required AppleApp app,

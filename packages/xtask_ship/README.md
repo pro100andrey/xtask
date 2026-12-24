@@ -32,6 +32,7 @@ Each verb also exists as a plain function (`buildIosIpa`, `uploadToGooglePlay`,
 …) for a project that composes its own verb from several steps. `shipVerb`
 makes such steps a verb: it refuses command-line arguments the verb does not
 take, and logs a `ShipException` thrown by a step and answers its exit code.
+The functions report failure by throwing one.
 
 ## Quick start
 
