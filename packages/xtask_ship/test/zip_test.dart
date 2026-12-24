@@ -15,6 +15,18 @@ bool _hasCommand(String executable, List<String> args) {
   }
 }
 
+List<int> _hex(String text) {
+  final digits = text.replaceAll(' ', '');
+  return [
+    for (var i = 0; i < digits.length; i += 2)
+      int.parse(digits.substring(i, i + 2), radix: 16),
+  ];
+}
+
+Matcher _zipError(String reason) => throwsA(
+  isA<ZipException>().having((e) => e.message, 'message', contains(reason)),
+);
+
 /// [bytes] with every occurrence of the entry name [from] replaced by [to] of
 /// the same length, for archives [ZipWriter] refuses to produce. Entry CRCs do
 /// not cover names, so the result stays well formed.
@@ -1191,10 +1203,6 @@ void main() {
       return dir;
     }
 
-    Matcher zipError(String reason) => throwsA(
-      isA<ZipException>().having((e) => e.message, 'message', contains(reason)),
-    );
-
     test('writeStreamedFiles refuses a source that is a symbolic link', () {
       final tmp = scratch();
       final target = File(p.join(tmp.path, 'id_rsa'))
@@ -1206,7 +1214,7 @@ void main() {
         () => ZipWriter.writeStreamedFiles(out, [
           (name: 'a.so', file: File(link.path), lastModified: null),
         ]),
-        zipError('symbolic link'),
+        _zipError('symbolic link'),
       );
       expect(out.existsSync(), isFalse);
     }, testOn: '!windows');
@@ -1221,9 +1229,187 @@ void main() {
         () => ZipWriter.writeStreamedFiles(File(source.path), [
           (name: 'a.so', file: source, lastModified: null),
         ]),
-        zipError('must not overwrite source'),
+        _zipError('must not overwrite source'),
       );
       expect(source.readAsStringSync(), 'keep me');
     });
+  });
+
+  // These archives are uploaded to the stores, so the writers' output is held
+  // byte for byte: every header field spelled out, little-endian.
+  group('the bytes the writers produce', () {
+    final stamp = DateTime.utc(2026, 8, 20, 12, 34, 56);
+    const dosStamp = '5c64 145d';
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('xtask_zip_bytes_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    File source(String name, String content) =>
+        File(p.join(tmp.path, name))..writeAsStringSync(content);
+
+    test('writeStreamedFiles: deflate, no data descriptor, no extra field, '
+        'the UTF-8 flag on every name', () {
+      final out = File(p.join(tmp.path, 'out.zip'));
+      ZipWriter.writeStreamedFiles(out, [
+        (name: 'a.so', file: source('a', 'abc'), lastModified: stamp),
+        (name: 'lib/é.so', file: source('e', ''), lastModified: stamp),
+      ]);
+
+      expect(out.readAsBytesSync(), [
+        // local header 'a.so' at 0
+        ..._hex('504b0304 1400 0008 0800 $dosStamp c2412435'),
+        ..._hex('05000000 03000000 0400 0000'),
+        ...utf8.encode('a.so'),
+        ..._hex('4b4c4a0600'),
+        // local header 'lib/é.so' at 39
+        ..._hex('504b0304 1400 0008 0800 $dosStamp 00000000'),
+        ..._hex('02000000 00000000 0900 0000'),
+        ...utf8.encode('lib/é.so'),
+        ..._hex('0300'),
+        // central directory at 80
+        ..._hex('504b0102 1403 1400 0008 0800 $dosStamp c2412435'),
+        ..._hex('05000000 03000000 0400 0000 0000 0000 0000'),
+        ..._hex('0000a481 00000000'),
+        ...utf8.encode('a.so'),
+        ..._hex('504b0102 1403 1400 0008 0800 $dosStamp 00000000'),
+        ..._hex('02000000 00000000 0900 0000 0000 0000 0000'),
+        ..._hex('0000a481 27000000'),
+        ...utf8.encode('lib/é.so'),
+        // end of central directory
+        ..._hex('504b0506 0000 0000 0200 0200 69000000 50000000 0000'),
+      ]);
+    });
+
+    test('writeSingleStoredFile: store, no data descriptor, no extra '
+        'field', () {
+      final out = File(p.join(tmp.path, 'out.msixupload'));
+      ZipWriter.writeSingleStoredFile(
+        source('app', 'abc'),
+        'é.msix',
+        out,
+        lastModified: stamp,
+      );
+
+      expect(out.readAsBytesSync(), [
+        ..._hex('504b0304 1400 0008 0000 $dosStamp c2412435'),
+        ..._hex('03000000 03000000 0700 0000'),
+        ...utf8.encode('é.msix'),
+        ...utf8.encode('abc'),
+        ..._hex('504b0102 1403 1400 0008 0000 $dosStamp c2412435'),
+        ..._hex('03000000 03000000 0700 0000 0000 0000 0000'),
+        ..._hex('0000a481 00000000'),
+        ...utf8.encode('é.msix'),
+        ..._hex('504b0506 0000 0000 0100 0100 35000000 28000000 0000'),
+      ]);
+    });
+
+    test('both writers clamp a time outside the DOS range by its year and '
+        'take the file time when none is given', () {
+      final file = source('a', 'abc')..setLastModifiedSync(stamp);
+      // Where each writer puts the time of its first entry's local header.
+      List<int> timeOf(DateTime? lastModified, {required bool stored}) {
+        final out = File(p.join(tmp.path, 'out.zip'));
+        if (stored) {
+          ZipWriter.writeSingleStoredFile(
+            file,
+            'a',
+            out,
+            lastModified: lastModified,
+          );
+        } else {
+          ZipWriter.writeStreamedFiles(out, [
+            (name: 'a', file: file, lastModified: lastModified),
+          ]);
+        }
+        return out.readAsBytesSync().sublist(10, 14);
+      }
+
+      for (final stored in [false, true]) {
+        expect(
+          timeOf(DateTime.utc(1970, 8, 20, 12, 34, 56), stored: stored),
+          _hex('5c64 1401'),
+        );
+        expect(
+          timeOf(DateTime.utc(2200, 8, 20, 12, 34, 56), stored: stored),
+          _hex('5c64 14ff'),
+        );
+        expect(timeOf(null, stored: stored), _hex(dosStamp));
+      }
+    });
+
+    test('writeStreamedFiles refuses more entries than a ZIP without ZIP64 '
+        'holds, and leaves no output', () {
+      final out = File(p.join(tmp.path, 'out.zip'));
+      final file = source('a', 'abc');
+      expect(
+        () => ZipWriter.writeStreamedFiles(
+          out,
+          List.filled(65535, (name: 'a', file: file, lastModified: null)),
+        ),
+        _zipError('at most 65534 entries'),
+      );
+      expect(out.existsSync(), isFalse);
+    });
+
+    test('both writers refuse a name longer than its length field, and leave '
+        'no output', () {
+      final out = File(p.join(tmp.path, 'out.zip'));
+      final file = source('a', 'abc');
+      final name = 'n' * 65536;
+      expect(
+        () => ZipWriter.writeStreamedFiles(out, [
+          (name: name, file: file, lastModified: null),
+        ]),
+        _zipError('exceeds 65535 bytes'),
+      );
+      expect(out.existsSync(), isFalse);
+      expect(
+        () => ZipWriter.writeSingleStoredFile(file, name, out),
+        _zipError('exceeds 65535 bytes'),
+      );
+      expect(out.existsSync(), isFalse);
+    });
+
+    test('writeStreamedFiles refuses a directory entry and two names that '
+        'differ at most in letter case', () {
+      final out = File(p.join(tmp.path, 'out.zip'));
+      final file = source('a', 'abc');
+      expect(
+        () => ZipWriter.writeStreamedFiles(out, [
+          (name: 'dir/', file: file, lastModified: null),
+        ]),
+        _zipError('must not be a directory'),
+      );
+      for (final second in ['dup.txt', 'Dup.txt']) {
+        expect(
+          () => ZipWriter.writeStreamedFiles(out, [
+            (name: 'dup.txt', file: file, lastModified: null),
+            (name: second, file: file, lastModified: null),
+          ]),
+          _zipError('Duplicate ZIP entry name'),
+        );
+      }
+      expect(out.existsSync(), isFalse);
+    });
+
+    test('both writers refuse an output that is a symbolic link', () {
+      final victim = source('victim', 'keep');
+      final link = Link(p.join(tmp.path, 'link.zip'))..createSync(victim.path);
+      final file = source('a', 'abc');
+      expect(
+        () => ZipWriter.writeStreamedFiles(File(link.path), [
+          (name: 'a', file: file, lastModified: null),
+        ]),
+        _zipError('must not be a symbolic link'),
+      );
+      expect(
+        () => ZipWriter.writeSingleStoredFile(file, 'a', File(link.path)),
+        _zipError('must not be a symbolic link'),
+      );
+      expect(victim.readAsStringSync(), 'keep');
+    }, testOn: '!windows');
   });
 }
