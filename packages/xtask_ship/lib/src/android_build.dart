@@ -301,7 +301,6 @@ Future<AndroidBuildResult> _build(
   }
 
   Future<AndroidBuildResult> runBuild(AndroidSigningSession? session) async {
-    final childEnv = _buildChildEnv(session);
     final List<String> argv;
 
     if (useGradle) {
@@ -337,7 +336,7 @@ Future<AndroidBuildResult> _build(
     final exitCode = await context.run(
       argv,
       workingDirectory: runDir,
-      env: childEnv,
+      env: session?.env,
     );
     _checkBuildExit(context, argv.first, exitCode);
 
@@ -476,19 +475,6 @@ AppVersion? _validateAndroidVersion(AppVersion? version) {
     );
   }
   return version;
-}
-
-Map<String, String>? _buildChildEnv(AndroidSigningSession? session) {
-  if (session == null) {
-    return null;
-  }
-  return <String, String>{
-    ...session.env,
-    if (session.keyPropertiesFile case final keyProps?) ...{
-      androidKeyPropertiesPathEnvVar: keyProps.path,
-      gradleKeyPropertiesProjectEnvVar: keyProps.path,
-    },
-  };
 }
 
 String _resolveGradleWorkingDir(Directory projectDir, ShipHost host) {
