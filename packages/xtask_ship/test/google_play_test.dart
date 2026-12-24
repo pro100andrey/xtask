@@ -1511,6 +1511,7 @@ void main() {
       Future<ShipHttpResponse> Function() commitAnswer, {
       List<String> liveVersionCodes = const [],
       List<Uri>? commitUris,
+      int trackStatus = 200,
       bool checkContract = true,
     }) {
       Future<ShipHttpResponse> answer(ShipHttpRequest request) async {
@@ -1535,7 +1536,7 @@ void main() {
           return _jsonResponse(200, {});
         }
         if (request.method == 'GET' && path.contains('/tracks/')) {
-          return _jsonResponse(200, {
+          return _jsonResponse(trackStatus, {
             'track': 'internal',
             'releases': [
               {'versionCodes': liveVersionCodes, 'status': 'completed'},
@@ -1684,6 +1685,36 @@ void main() {
         expect(deletes, hasLength(1));
         expect(deletes.single, isNot(endsWith('/edits/edit-1')));
       }
+    });
+
+    test('answers 4 and keeps the edit when the commit got no answer and '
+        'the track cannot be read', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final calls = <String>[];
+      final client = commitClient(
+        calls,
+        () async => ShipHttpResponse(statusCode: 503),
+        trackStatus: 403,
+      );
+      await expectLater(
+        client.upload(makeContext(), target: target, bundlePath: aab.path),
+        throwsA(
+          isA<ShipException>()
+              .having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.continuationFailed,
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                contains('could not be read to tell whether it landed'),
+              ),
+        ),
+      );
+      final deletes = calls.where((c) => c.startsWith('DELETE'));
+      expect(deletes.single, isNot(endsWith('/edits/edit-1')));
     });
 
     test('answers 1 when the commit failed and the versionCode is not on '

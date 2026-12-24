@@ -1747,6 +1747,28 @@ void main() {
       );
     });
 
+    test('answers 4 and keeps the submission when Ctrl-C meets the wait '
+        'between two status reads', () async {
+      final store = fakeStore();
+      var interrupted = false;
+      final result = await uploadToMicrosoftStore(
+        makeContext(isInterrupted: () => interrupted),
+        target: const MicrosoftStoreTarget(
+          applicationId: '9APP',
+          auth: testAuth,
+          waitForCertification: true,
+          waits: [Duration(seconds: 1)],
+        ),
+        packagePath: writeSampleMsix('app.msix').path,
+        transport: checked(store.transport),
+        sleep: (_) async => interrupted = true,
+      ).then<Object>((r) => r, onError: (Object e) => e);
+      final error = result as ShipException;
+      expect(error.exitCode, ExitCode.continuationFailed);
+      expect(error.message, contains('certification polling was interrupted'));
+      expect(store.calls, isNot(contains(deleteCall)));
+    });
+
     test('refuses a version already in the cloned packages before upload, '
         'exit 2', () async {
       final store = fakeStore(
