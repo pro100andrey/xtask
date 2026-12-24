@@ -52,6 +52,15 @@ export 'src/linux_app.dart'
         linuxAppUninstall,
         missingFromBundle;
 export 'src/on_path.dart' show onPathLine;
+export 'src/ownership.dart'
+    show
+        EarlierInstall,
+        markDirectory,
+        notALink,
+        notOurDirectory,
+        notOurLink,
+        ownerMark,
+        pointLink;
 export 'src/package_tests.dart' show packageTests, runPackageTests, usesFlutter;
 export 'src/pub_ready.dart'
     show
@@ -85,16 +94,7 @@ export 'src/publish_workspace.dart'
 export 'src/pubspec.dart' show manifestField;
 export 'src/release_tag.dart'
     show pubTagRelease, releaseTag, releaseTagPattern, tagRelease;
-export 'src/replace.dart'
-    show
-        EarlierInstall,
-        markDirectory,
-        notALink,
-        notOurDirectory,
-        notOurLink,
-        ownerMark,
-        pointLink,
-        replaceDirectory;
+export 'src/replace.dart' show replaceDirectory;
 export 'src/versions.dart'
     show
         VersionBump,

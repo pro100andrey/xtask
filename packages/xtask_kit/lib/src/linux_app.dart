@@ -9,6 +9,7 @@ import 'package:xtask/xtask.dart';
 
 import 'home.dart';
 import 'on_path.dart';
+import 'ownership.dart';
 import 'replace.dart';
 
 /// A built Linux app, and what [linuxAppInstall] needs to know to install it.

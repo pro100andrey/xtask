@@ -1,5 +1,7 @@
 /// Installing command-line tools built by `dart build cli` for whoever runs
 /// the verb: under `~/.local`, and onto `PATH`.
+///
+/// @docImport 'replace.dart';
 library;
 
 import 'dart:io';
@@ -9,7 +11,7 @@ import 'package:xtask/xtask.dart';
 
 import 'home.dart';
 import 'on_path.dart';
-import 'replace.dart';
+import 'ownership.dart';
 
 /// Command-line tools built by `dart build cli`, and what [cliInstall] needs
 /// to know to install them.
