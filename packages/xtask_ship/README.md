@@ -28,11 +28,55 @@ the verb runs and put on disk only inside the task's scratch directory.
 | `directReleaseUpload` | Release assets and a `SHA256SUMS.txt` published to a GitHub release with `gh`. | [doc/windows.md](doc/windows.md#github-releases) |
 | `certsSync`, `certsCheck`, `appleDevicesRegister` | Signing certificates and profiles kept in an encrypted git repository, checked for expiry, and test devices registered with Apple. | [doc/signing-and-certs.md](doc/signing-and-certs.md) |
 
-Each verb also exists as a plain function (`buildIosIpa`, `uploadToGooglePlay`,
-…) for a project that composes its own verb from several steps. `shipVerb`
-makes such steps a verb: it refuses command-line arguments the verb does not
-take, and logs a `ShipException` thrown by a step and answers its exit code.
-The functions report failure by throwing one.
+## As functions
+
+Behind each verb is a plain function, for a verb of your own that does several
+steps or uses what a step returns:
+
+| Verb | Function | Returns |
+| --- | --- | --- |
+| `appleBuildIpa` | `buildIosIpa` | |
+| `appleBuildMacosPkg` | `buildMacosMasPkg` | the `.pkg` file |
+| `appleBuildMacosArchive` | `buildMacosArchive` | the `.dmg` or `.zip` file |
+| `appleNotarize` | `notarizeMacos` | |
+| `appStoreUpload` | `uploadToAppStore` | `AscBuild?` |
+| `androidBuildBundle`, `androidBuildApk` | `buildAndroidBundle`, `buildAndroidApk` | `AndroidBuildResult` |
+| `googlePlayUpload` | `uploadToGooglePlay` | `GooglePlayUploadResult` |
+| `windowsBuildMsix` | `buildWindowsMsix` | the `.msix` file |
+| `windowsBuildInstaller` | `buildWindowsInstaller` | the installer file |
+| `microsoftStoreUpload` | `uploadToMicrosoftStore` | `MicrosoftStoreUploadResult` |
+| `microsoftStoreCliUpload` | `uploadWithMsstoreCli` | |
+| `directReleaseUpload` | `uploadDirectRelease` | `DirectReleaseResult` |
+| `certsSync` | `syncCertificates` | |
+| `certsCheck` | `checkCertificates` | `CertAuditReport` |
+| `appleDevicesRegister` | `registerAppleDevices` | `List<AscDevice>` |
+
+A function reports failure by throwing a `ShipException`, which carries the exit
+code a verb answers with:
+
+```dart
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+Verb uploadAndReport(GooglePlayTarget target, String bundlePath) =>
+    (context) async {
+      try {
+        final result = await uploadToGooglePlay(
+          context,
+          target: target,
+          bundlePath: bundlePath,
+        );
+        context.log('version code ${result.versionCode} is uploaded');
+        return ExitCode.success;
+      } on ShipException catch (error) {
+        context.log(error.message);
+        return error.exitCode;
+      }
+    };
+```
+
+`shipVerb` does that catching for you, and refuses command-line arguments the
+verb does not take.
 
 ## Quick start
 

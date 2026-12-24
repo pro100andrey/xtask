@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/cert_vault.dart' show MemoryVaultBackend;
 import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/zip.dart';
 import 'package:xtask_ship/xtask_ship.dart';

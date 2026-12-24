@@ -43,8 +43,8 @@ final class AndroidSigningSession {
   final File keystoreFile;
 
   /// Per-call environment variables (`storePathEnv`, `storePasswordEnv`,
-  /// `keyAliasEnv`, `keyPasswordEnv`, plus [androidKeyPropertiesPathEnvVar] and
-  /// [gradleKeyPropertiesProjectEnvVar] when
+  /// `keyAliasEnv`, `keyPasswordEnv`, plus `ANDROID_KEY_PROPERTIES_PATH` and
+  /// `ORG_GRADLE_PROJECT_keyPropertiesPath` when
   /// [AndroidKeystoreConfig.writeScratchKeyProperties] is `true`) safe to pass
   /// to `flutter` or `gradlew`.
   final Map<String, String> env;

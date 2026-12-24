@@ -190,7 +190,7 @@ final class CertSyncConfig {
   /// Whether vault and App Store Connect mutations are forbidden (`true` by
   /// default for safe CI runs).
   ///
-  /// For [GitCertVaultSource], this value governs whether the git vault is
+  /// For a git vault (`CertSyncConfig.git`), this value governs whether it is
   /// opened read-only or writable.
   final bool readonly;
 

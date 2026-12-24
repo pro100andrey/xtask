@@ -5,7 +5,11 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/cert_vault.dart' show MemoryVaultBackend;
+import 'package:xtask_ship/src/release_notes.dart';
+import 'package:xtask_ship/src/version.dart' show resolveAppVersion;
 import 'package:xtask_ship/src/windows_build.dart' show generateAppxManifestXml;
+import 'package:xtask_ship/src/windows_build.dart' show verifyWindowsArtifact;
 import 'package:xtask_ship/src/zip.dart' show ZipEntry;
 import 'package:xtask_ship/xtask_ship.dart';
 

@@ -125,7 +125,7 @@ final class ShipHttpRequest {
 
   /// Optional per-request total deadline.
   ///
-  /// When omitted, [DartIoShipHttpClient] gives a request with an in-memory
+  /// When omitted, the package's own client gives a request with an in-memory
   /// body its `defaultTimeout`, and a [bodyStream] upload its `idleTimeout`
   /// instead: how long a multi-hundred-megabyte upload takes depends on the
   /// uplink, so the only deadline that does not cut off a healthy one is
