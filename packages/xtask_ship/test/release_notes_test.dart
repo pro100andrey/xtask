@@ -6,6 +6,8 @@ import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'support/verb_context.dart';
+
 void main() {
   late Directory root;
   late List<String> logs;
@@ -21,14 +23,7 @@ void main() {
     }
   });
 
-  VerbContext makeContext() => VerbContext(
-    args: const [],
-    env: const {},
-    root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    start: (_, {workingDirectory}) async => ExitCode.success,
-  );
+  VerbContext makeContext() => testContext(root: root.path, logs: logs);
 
   void writeFile(String relPath, String content) {
     File(p.join(root.path, relPath))

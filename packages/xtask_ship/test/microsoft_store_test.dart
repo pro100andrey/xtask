@@ -17,6 +17,7 @@ import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/msstore/msstore_contract.dart';
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 Future<Uint8List> _readRequestBody(ShipHttpRequest request) async {
@@ -179,37 +180,21 @@ void main() {
     Future<int> Function(List<String> argv, String? workingDirectory)? onRun,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          if (onRun != null) {
-            return onRun(List<String>.from(argv), workingDirectory);
-          }
-          return ExitCode.success;
-        },
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => tools[name],
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
     interrupted: interrupted,
+    which: (name) => tools[name],
+    script: onRun == null
+        ? null
+        : (call) async => answer(
+            exitCode: await onRun(
+              List<String>.from(call.argv),
+              call.workingDirectory,
+            ),
+          ),
   );
 
   /// A file that does exist, beside the repository, and the relative path

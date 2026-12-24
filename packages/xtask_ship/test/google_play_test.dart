@@ -15,6 +15,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/play/play_contract.dart';
+import 'support/jwt_signer.dart';
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 /// Builds a real 2049-bit RSA PKCS#8 PEM key deterministically in pure Dart
@@ -66,19 +68,6 @@ import 'support/zip_writer.dart';
       '${base64.encode(pkcs8)}\n'
       '-----END PRIVATE KEY-----\n';
   return (pem: pem, modulus: n, publicExponent: e);
-}
-
-final class _FakeRs256Signer implements JwtSigner {
-  var signCount = 0;
-
-  @override
-  String get algorithm => 'RS256';
-
-  @override
-  Uint8List sign(Uint8List data) {
-    signCount++;
-    return Uint8List.fromList(List<int>.filled(64, signCount));
-  }
 }
 
 Future<Uint8List> _drainRequest(ShipHttpRequest request) async {
@@ -144,13 +133,11 @@ void main() {
     List<String> args = const [],
     Map<String, String> env = const {},
     bool Function()? isInterrupted,
-  }) => VerbContext(
+  }) => testContext(
+    root: root.path,
     args: args,
     env: env,
-    root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    start: (_, {workingDirectory}) async => ExitCode.success,
+    logs: logs,
     isInterrupted: isInterrupted,
   );
 
@@ -328,7 +315,7 @@ void main() {
 
     test('supports injectable signerFactory and OIDC OAuthTokenPlayAuth '
         'without static JSON keys', () async {
-      final fakeSigner = _FakeRs256Signer();
+      final fakeSigner = FakeJwtSigner(algorithm: 'RS256');
       var httpCalls = 0;
 
       final client = GooglePlayClient(
@@ -450,7 +437,7 @@ void main() {
           'ya29.has\x00nul',
         ]) {
           final badTokenClient = GooglePlayClient(
-            signerFactory: (_) => _FakeRs256Signer(),
+            signerFactory: (_) => FakeJwtSigner(algorithm: 'RS256'),
             // The token is malformed on purpose: Google never sends one.
             transport: contract.wrap(
               (_) async => _jsonResponse(200, {
@@ -913,7 +900,7 @@ void main() {
 
       final client = GooglePlayClient(
         now: () => clock,
-        signerFactory: (_) => _FakeRs256Signer(),
+        signerFactory: (_) => FakeJwtSigner(algorithm: 'RS256'),
         transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path == '/token') {
@@ -1003,7 +990,7 @@ void main() {
       String? deleteAuthHeader;
       final failAfterUploadClient = GooglePlayClient(
         now: () => clock,
-        signerFactory: (_) => _FakeRs256Signer(),
+        signerFactory: (_) => FakeJwtSigner(algorithm: 'RS256'),
         transport: contract.wrap((request) async {
           final path = request.uri.path;
           if (request.method == 'POST' && path == '/token') {
@@ -2139,7 +2126,7 @@ void main() {
       var tokenCalls = 0;
       final client = GooglePlayClient(
         sleep: (_) async {},
-        signerFactory: (_) => _FakeRs256Signer(),
+        signerFactory: (_) => FakeJwtSigner(algorithm: 'RS256'),
         transport: contract.wrap((request) async {
           tokenCalls++;
           return tokenCalls == 1
