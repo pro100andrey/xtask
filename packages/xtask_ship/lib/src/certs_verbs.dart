@@ -81,7 +81,12 @@ final class AppleCertSyncTarget {
   /// Optional OpenSSL CSR email address when creating a new certificate.
   final String? email;
 
-  /// Optional Apple Developer Team ID recorded in [CertMetadata.teamId].
+  /// Apple Developer Team ID of this target.
+  ///
+  /// [syncCertificates] neither reuses, replaces nor deletes a vault entry of
+  /// another team. Where the certificate itself names its team, that is what
+  /// is recorded in [CertMetadata.teamId], and a sync with `readonly: false`
+  /// is refused when this differs from it.
   final String? teamId;
 }
 
@@ -432,6 +437,8 @@ Future<int> syncCertificates(
   var vaultCommitted = false;
 
   try {
+    _validateCertSyncConfig(config);
+
     if (!config.readonly &&
         config.appleTargets.isNotEmpty &&
         config.ascApiKey == null) {
@@ -623,6 +630,8 @@ Future<int> _syncReadonly(
   final appleMeta = await vault.listMetadata(platform: VaultPlatform.apple);
   final issues = <String>[];
   final resolvedTargets = <_ResolvedAppleTarget>[];
+  final certEntries = await _loadVaultCertificates(vault, appleMeta);
+  final reportedPaths = <String>{};
 
   for (final target in config.appleTargets) {
     if (context.isInterrupted) {
@@ -630,8 +639,34 @@ Future<int> _syncReadonly(
       return ExitCode.taskFailed;
     }
 
-    final certMatch = _findVaultCertificate(appleMeta, target.certificateType);
-    if (certMatch == null) {
+    final team = _teamId(target.teamId);
+    final ofType = _certificatesOfType(certEntries, target.certificateType);
+    final (:candidates, :ambiguous) = _readonlyCandidates(ofType, team);
+    final certMatch = candidates.firstOrNull;
+    if (team != null && !ambiguous) {
+      for (final entry in ofType) {
+        if (!candidates.contains(entry) && reportedPaths.add(entry.path)) {
+          context.log(
+            _leftEntry(
+              entry,
+              team,
+              unproven: 'nothing shows that it is of team `$team`',
+            ),
+          );
+        }
+      }
+    }
+    if (ambiguous) {
+      final remedy = team == null
+          ? 'set `teamId` on the target'
+          : 'run with `readonly: false` to settle it against App Store '
+                'Connect';
+      issues.add(
+        'cannot tell which ${target.certificateType.apiValue} certificate is '
+        'of the team of `${target.bundleId}`: '
+        '${ofType.map(_describeCandidate).join(', ')}; $remedy',
+      );
+    } else if (certMatch == null) {
       issues.add(
         'missing ${target.certificateType.apiValue} certificate for '
         '`${target.bundleId}`',
@@ -693,13 +728,26 @@ Future<int> _syncReadonly(
       }
     }
 
-    final profileMatch = _findVaultProfile(appleMeta, target);
+    final profileTeam = team ?? certMatch?.teamId;
+    final profileMatch = _findVaultProfile(
+      appleMeta,
+      target,
+      isForeign: (meta) =>
+          _isOtherTeam(_profileTeam(meta, certEntries), profileTeam),
+    );
     if (profileMatch == null) {
       issues.add(
         'missing ${target.profileType.apiValue} profile for '
         '`${target.bundleId}` (`${target.profileName}`)',
       );
     } else {
+      final savedName = profileMatch.metadata.displayName;
+      if (savedName != target.profileName) {
+        issues.add(
+          'the profile saved for `${target.bundleId}` is named `$savedName`, '
+          'the target wants `${target.profileName}`',
+        );
+      }
       final profileBytes = await vault.readBytes(profileMatch.path);
       if (profileBytes == null || profileBytes.isEmpty) {
         issues.add(
@@ -801,6 +849,7 @@ _syncMutableApple(
   final bundleIdsByIdentifier = <String, AscBundleId>{};
   final reusableCertByType = <AppleCertificateType, _VaultEntry?>{};
   final activeCertByType = <AppleCertificateType, _VaultEntry>{};
+  final certEntries = await _loadVaultCertificates(vault, appleMeta);
   final resolvedTargets = <_ResolvedAppleTarget>[];
   var mutatedVault = false;
 
@@ -810,6 +859,73 @@ _syncMutableApple(
   final healthyProfileByIndex = <int, _VaultEntry>{};
   final targetsNeedingProfile = <AppleCertSyncTarget>[];
 
+  for (final target in config.appleTargets) {
+    liveCertsByType[target.certificateType] ??= await provisioning
+        .listCertificates(context, type: target.certificateType);
+  }
+
+  // The key is of one team, which its certificates name.
+  final configuredTeam = config.appleTargets
+      .map((target) => _teamId(target.teamId))
+      .nonNulls
+      .firstOrNull;
+  final keyTeams = {
+    for (final certs in liveCertsByType.values)
+      for (final cert in certs)
+        if (cert.certificateBytes case final der?) ?_certificateTeamId(der),
+  };
+  if (configuredTeam != null &&
+      keyTeams.any((team) => team != configuredTeam)) {
+    throw ShipException(
+      'targets name `teamId` `$configuredTeam`, but the certificates of this '
+      'App Store Connect API key are of team '
+      '${keyTeams.map((team) => '`$team`').join(', ')}; fix `teamId` or use '
+      "that team's key",
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final runTeam =
+      configuredTeam ?? (keyTeams.length == 1 ? keyTeams.single : null);
+
+  // Whether [entry] may be reused, replaced and deleted by this run.
+  bool isOwn(_VaultEntry entry, String? team) {
+    if (entry.teamId != null && team != null) {
+      return entry.teamId == team;
+    }
+    return liveCertsByType.values.any(
+      (certs) => certs.any((cert) => cert.id == entry.metadata.id),
+    );
+  }
+
+  List<_VaultEntry> ownCertificates(
+    AppleCertificateType type,
+    String? team,
+  ) => [
+    for (final entry in _certificatesOfType(certEntries, type))
+      if (isOwn(entry, team)) entry,
+  ];
+
+  bool isForeignProfile(CertMetadata profile, String? team) =>
+      _isOtherTeam(_profileTeam(profile, certEntries), team) &&
+      !liveProfilesByType.values.any(
+        (profiles) => profiles.any((live) => live.id == profile.id),
+      );
+
+  // Teams share a profile path, so one must not write over the other's.
+  void refuseForeignProfilePath(AppleCertSyncTarget target, String? team) {
+    final path = _profilePath(target);
+    final saved = appleMeta[path];
+    if (saved != null && isForeignProfile(saved, team)) {
+      throw ShipException(
+        '`$path` holds a profile of team '
+        '`${_profileTeam(saved, certEntries)}`, and this sync is for team '
+        '`$team`; keep each team in its own vault or vault branch, or delete '
+        'that entry from the vault if it is stale',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+  }
+
   for (var i = 0; i < config.appleTargets.length; i++) {
     if (context.isInterrupted) {
       throw const ShipException('certificate sync interrupted');
@@ -817,16 +933,14 @@ _syncMutableApple(
     final target = config.appleTargets[i];
 
     if (!reusableCertByType.containsKey(target.certificateType)) {
-      final liveCerts = liveCertsByType[target.certificateType] ??=
-          await provisioning.listCertificates(
-            context,
-            type: target.certificateType,
-          );
-      final liveCertById = {for (final cert in liveCerts) cert.id: cert};
-      final existingVaultCert = _findVaultCertificate(
-        appleMeta,
+      final liveCertById = {
+        for (final cert in liveCertsByType[target.certificateType]!)
+          cert.id: cert,
+      };
+      final existingVaultCert = ownCertificates(
         target.certificateType,
-      );
+        runTeam,
+      ).firstOrNull;
       _VaultEntry? reusableCert;
       final liveCert = existingVaultCert == null
           ? null
@@ -878,7 +992,13 @@ _syncMutableApple(
     };
 
     final reusableCert = reusableCertByType[target.certificateType];
-    final existingProfile = _findVaultProfile(appleMeta, target);
+    final team = reusableCert?.teamId ?? runTeam;
+    refuseForeignProfilePath(target, team);
+    final existingProfile = _findVaultProfile(
+      appleMeta,
+      target,
+      isForeign: (meta) => isForeignProfile(meta, team),
+    );
     var profileHealthy = false;
     if (reusableCert != null && existingProfile != null) {
       final liveMatch = liveProfilesById[existingProfile.metadata.id];
@@ -886,6 +1006,8 @@ _syncMutableApple(
       final profileBytes = await vault.readBytes(existingProfile.path);
       if (liveMatch != null &&
           liveMatch.isActive &&
+          liveMatch.name == target.profileName &&
+          existingProfile.metadata.displayName == target.profileName &&
           boundCertId == reusableCert.metadata.id &&
           profileBytes != null &&
           profileBytes.isNotEmpty &&
@@ -944,10 +1066,6 @@ _syncMutableApple(
           '`${reusableCert.metadata.id}`',
         );
       } else {
-        final staleVaultCerts = _findAllVaultCertificates(
-          appleMeta,
-          target.certificateType,
-        );
         context.log(
           'creating new ${target.certificateType.apiValue} certificate via '
           'App Store Connect',
@@ -958,11 +1076,14 @@ _syncMutableApple(
           provisioning,
           target,
           p12ExportPassword: config.p12ExportPassword,
+          configuredTeam: configuredTeam,
+          runTeam: runTeam,
           host: host,
           onRemoteAscMutated: onRemoteAscMutated,
           onRemoteAscReverted: onRemoteAscReverted,
           persist: (entry) async {
-            for (final stale in staleVaultCerts) {
+            final team = entry.teamId ?? runTeam;
+            for (final stale in ownCertificates(target.certificateType, team)) {
               if (stale.path != entry.path) {
                 await _deleteStaleCertificateEntry(vault, stale);
                 appleMeta.remove(stale.path);
@@ -972,7 +1093,27 @@ _syncMutableApple(
           },
         );
         appleMeta[activeCert.path] = activeCert.metadata;
+        certEntries.add(activeCert);
         mutatedVault = true;
+      }
+      // Said here, once the team of the run is as known as it gets.
+      final team = activeCert.teamId ?? runTeam;
+      for (final entry in _certificatesOfType(
+        certEntries,
+        target.certificateType,
+      )) {
+        if (entry.path != activeCert.path && !isOwn(entry, team)) {
+          context.log(
+            _leftEntry(
+              entry,
+              team,
+              unproven:
+                  'App Store Connect does not list certificate '
+                  '`${entry.metadata.id}` under this API key, and nothing else '
+                  'shows that it is of this team',
+            ),
+          );
+        }
       }
       activeCertByType[target.certificateType] = activeCert;
     }
@@ -985,7 +1126,13 @@ _syncMutableApple(
         '`${activeProfile.metadata.displayName}`',
       );
     } else {
-      final staleProfile = _findVaultProfile(appleMeta, target);
+      final team = activeCert.teamId ?? runTeam;
+      refuseForeignProfilePath(target, team);
+      final staleProfile = _findVaultProfile(
+        appleMeta,
+        target,
+        isForeign: (meta) => isForeignProfile(meta, team),
+      );
       context.log(
         'creating/repairing ${target.profileType.apiValue} profile '
         '`${target.profileName}` for `${target.bundleId}`',
@@ -1052,11 +1199,7 @@ _syncMutableApple(
           );
         }
 
-        final profilePath = CertVault.appleProfilePath(
-          target.profileType.apiValue.toLowerCase(),
-          target.bundleId,
-          extension: target.profileType.fileExtension,
-        );
+        final profilePath = _profilePath(target);
         final profileMeta = CertMetadata(
           id: createdProfile.id,
           platform: VaultPlatform.apple,
@@ -1065,7 +1208,7 @@ _syncMutableApple(
           displayName: createdProfile.name,
           sha256Fingerprint: crypto.sha256.convert(profileBytes).toString(),
           expiresAt: createdProfile.expirationDate,
-          teamId: target.teamId,
+          teamId: team,
           extra: {
             'profileType': target.profileType.apiValue,
             'profileState': createdProfile.profileState,
@@ -1079,7 +1222,11 @@ _syncMutableApple(
           await vault.deleteEntry(staleProfile.path);
           appleMeta.remove(staleProfile.path);
         }
-        activeProfile = _VaultEntry(path: profilePath, metadata: profileMeta);
+        activeProfile = _VaultEntry(
+          path: profilePath,
+          metadata: profileMeta,
+          teamId: team,
+        );
         appleMeta[profilePath] = profileMeta;
         mutatedVault = true;
         await pushVault('profile `${createdProfile.id}`');
@@ -1139,6 +1286,8 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
   AppleProvisioningClient provisioning,
   AppleCertSyncTarget target, {
   required SecretSource? p12ExportPassword,
+  required String? configuredTeam,
+  required String? runTeam,
   required ShipHost host,
   required void Function() onRemoteAscMutated,
   required void Function() onRemoteAscReverted,
@@ -1173,6 +1322,9 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
     '`${createdCert.id}`',
   );
 
+  final typeKey = target.certificateType.apiValue.toLowerCase();
+  final certPath = CertVault.appleCertPath(typeKey, createdCert.id);
+
   // The key exists only in this process until persist() has pushed it; any
   // failure before that leaves a certificate in ASC nobody can use, and Apple
   // caps certificates per team, so take it back.
@@ -1182,6 +1334,17 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       throw ShipException(
         'App Store Connect returned empty certificateContent for created '
         'certificate `${createdCert.id}`',
+      );
+    }
+
+    // Before anything of the other team could be taken for this one's.
+    final issuedTo = _certificateTeamId(certDer);
+    if (issuedTo != null &&
+        configuredTeam != null &&
+        issuedTo != configuredTeam) {
+      throw ShipException(
+        'App Store Connect issued the certificate to team `$issuedTo`, but the '
+        "target names `$configuredTeam`; fix `teamId` or use that team's key",
       );
     }
 
@@ -1195,8 +1358,6 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       host: host,
     );
 
-    final typeKey = target.certificateType.apiValue.toLowerCase();
-    final certPath = CertVault.appleCertPath(typeKey, createdCert.id);
     final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
     final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
     final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
@@ -1214,6 +1375,7 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       );
     }
 
+    final teamId = issuedTo ?? configuredTeam ?? runTeam;
     final metadata = CertMetadata(
       id: createdCert.id,
       platform: VaultPlatform.apple,
@@ -1225,7 +1387,7 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
           : createdCert.serialNumber,
       sha256Fingerprint: crypto.sha256.convert(certDer).toString(),
       expiresAt: createdCert.expirationDate,
-      teamId: target.teamId,
+      teamId: teamId,
       extra: {
         'certificateType': target.certificateType.apiValue,
         'keyPath': keyPath,
@@ -1234,7 +1396,11 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       },
     );
     await vault.writeMetadata(certPath, metadata);
-    final entry = _VaultEntry(path: certPath, metadata: metadata);
+    final entry = _VaultEntry(
+      path: certPath,
+      metadata: metadata,
+      teamId: teamId,
+    );
     await persist(entry);
     return entry;
   } on Object catch (error) {
@@ -1242,6 +1408,16 @@ Future<_VaultEntry> _createAndStoreAppleCertificate(
       error is ShipException ? error.message : '$error',
       secretsToRedact,
     );
+    // Revoking would break a certificate that did reach the vault.
+    if (error is VaultPushOutcomeUnknownException) {
+      throw ShipException(
+        'certificate `${createdCert.id}`: $reason. Look for `$certPath` in the '
+        'vault, and only if it is not there revoke the certificate in App '
+        'Store Connect by hand',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
     try {
       await provisioning.revokeCertificate(context, createdCert.id);
     } on Object catch (revokeError) {
@@ -1755,10 +1931,17 @@ Future<int> registerAppleDevices(
 // ---------------------------------------------------------------------------
 
 final class _VaultEntry {
-  const _VaultEntry({required this.path, required this.metadata});
+  const _VaultEntry({
+    required this.path,
+    required this.metadata,
+    required this.teamId,
+  });
 
   final String path;
   final CertMetadata metadata;
+
+  /// The Apple team this entry is of, or `null` when nothing says.
+  final String? teamId;
 }
 
 final class _ResolvedAppleTarget {
@@ -1793,32 +1976,146 @@ Future<T> _withVaultBackend<T>(
   BackendCertVaultSource(:final backend) => body(backend),
 };
 
-List<_VaultEntry> _findAllVaultCertificates(
+void _validateCertSyncConfig(CertSyncConfig config) {
+  Never refuse(String message) =>
+      throw ShipException(message, exitCode: ExitCode.invalidFile);
+
+  final targets = config.appleTargets;
+  if (targets.isEmpty && config.exportDirectory != null) {
+    refuse(
+      '`exportDirectory` is set and `appleTargets` is empty, so nothing would '
+      'be exported; name the targets to export or remove `exportDirectory`',
+    );
+  }
+
+  String describe(int i) =>
+      'target ${i + 1} (`${targets[i].bundleId}`, '
+      '`${targets[i].profileName}`)';
+
+  for (var j = 1; j < targets.length; j++) {
+    for (var i = 0; i < j; i++) {
+      final a = targets[i];
+      final b = targets[j];
+      if (a.profileType != b.profileType) {
+        continue;
+      }
+      // Case-insensitive, as Apple's bundle ids and macOS file names are.
+      if (a.bundleId.toLowerCase() == b.bundleId.toLowerCase()) {
+        refuse(
+          '${describe(i)} and ${describe(j)} are both the '
+          '${a.profileType.apiValue} profile of one bundle id, saved to one '
+          'vault path; keep one of them',
+        );
+      }
+      if (a.profileName == b.profileName) {
+        refuse(
+          '${describe(i)} and ${describe(j)} share a '
+          '${a.profileType.apiValue} profile name, so creating one would '
+          'delete the other; give each its own `profileName`',
+        );
+      }
+    }
+  }
+
+  final teams = targets.map((target) => _teamId(target.teamId)).nonNulls;
+  if (!config.readonly && teams.toSet().length > 1) {
+    refuse(
+      'targets name the teams ${teams.toSet().map((t) => '`$t`').join(', ')}, '
+      'and one `ascApiKey` is of one team; sync each team with its own key',
+    );
+  }
+}
+
+String? _teamId(String? value) {
+  final trimmed = value?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
+bool _isOtherTeam(String? entryTeam, String? team) =>
+    entryTeam != null && team != null && entryTeam != team;
+
+final _teamIdPattern = RegExp(r'^[A-Z0-9]{10}$');
+
+/// The team id Apple puts in the organizational unit of a signing
+/// certificate's subject, or `null` if [der] holds none.
+String? _certificateTeamId(Uint8List der) {
+  try {
+    final certificate = parseDerSequence(parseDer(der).value);
+    if (certificate.isEmpty) {
+      return null;
+    }
+    final fields = parseDerSequence(certificate.first.value);
+    // Serial, signature algorithm, issuer and validity precede the subject,
+    // after the version when there is one.
+    final subject = fields.isNotEmpty && fields.first.tag == 0xa0 ? 5 : 4;
+    if (fields.length <= subject) {
+      return null;
+    }
+    for (final name in parseDerSequence(fields[subject].value)) {
+      for (final attribute in parseDerSequence(name.value)) {
+        final parts = parseDerSequence(attribute.value);
+        if (parts.length == 2 && derElementToOid(parts.first) == '2.5.4.11') {
+          final unit = utf8.decode(parts.last.value, allowMalformed: true);
+          if (_teamIdPattern.hasMatch(unit)) {
+            return unit;
+          }
+        }
+      }
+    }
+  } on CryptoException {
+    return null;
+  }
+  return null;
+}
+
+/// Every certificate entry, with the team its certificate names or, failing
+/// that, the one recorded when it was saved.
+Future<List<_VaultEntry>> _loadVaultCertificates(
+  CertVault vault,
   Map<String, CertMetadata> entries,
+) async {
+  final result = <_VaultEntry>[];
+  for (final MapEntry(key: path, value: meta) in entries.entries) {
+    if (meta.kind != VaultEntryKind.appleCertificate) {
+      continue;
+    }
+    Uint8List? der;
+    try {
+      der = await vault.readBytes(path);
+    } on CryptoException {
+      // An entry that cannot be read may be another team's; whoever needs it
+      // fails when reading it.
+      der = null;
+    } on ShipException {
+      der = null;
+    }
+    result.add(
+      _VaultEntry(
+        path: path,
+        metadata: meta,
+        teamId:
+            (der == null ? null : _certificateTeamId(der)) ??
+            _teamId(meta.teamId),
+      ),
+    );
+  }
+  return result;
+}
+
+/// Entries of [type], the furthest known expiration first, so that renewed
+/// certificates take precedence over older or undated ones.
+List<_VaultEntry> _certificatesOfType(
+  List<_VaultEntry> entries,
   AppleCertificateType type,
 ) {
   final expectedPrefix = 'apple/certs/${type.apiValue.toLowerCase()}/';
   return [
-    for (final MapEntry(key: path, value: meta) in entries.entries)
-      if (meta.kind == VaultEntryKind.appleCertificate &&
-          (meta.extra['certificateType'] == type.apiValue ||
-              (meta.extra['certificateType'] == null &&
-                  path.startsWith(expectedPrefix))))
-        _VaultEntry(path: path, metadata: meta),
-  ];
-}
-
-_VaultEntry? _findVaultCertificate(
-  Map<String, CertMetadata> entries,
-  AppleCertificateType type,
-) {
-  final candidates = _findAllVaultCertificates(entries, type);
-  if (candidates.isEmpty) {
-    return null;
-  }
-  // Prefer the entry with the furthest known expiration date so renewed
-  // certificates naturally take precedence over older or undated entries.
-  candidates.sort((a, b) {
+    for (final entry in entries)
+      if (entry.metadata.extra['certificateType'] == type.apiValue ||
+          (entry.metadata.extra['certificateType'] == null &&
+              entry.path.startsWith(expectedPrefix)))
+        entry,
+  ]..sort((a, b) {
     final aExp = a.metadata.expiresAt;
     final bExp = b.metadata.expiresAt;
     if (aExp == null && bExp == null) {
@@ -1833,28 +2130,84 @@ _VaultEntry? _findVaultCertificate(
     final cmp = bExp.compareTo(aExp);
     return cmp != 0 ? cmp : a.path.compareTo(b.path);
   });
-  return candidates.first;
 }
+
+/// What a sync without App Store Connect may take for [team] out of [ofType];
+/// ambiguous when taking any would be a guess.
+({List<_VaultEntry> candidates, bool ambiguous}) _readonlyCandidates(
+  List<_VaultEntry> ofType,
+  String? team,
+) {
+  if (team == null) {
+    return ofType.map((entry) => entry.teamId).toSet().length > 1
+        ? (candidates: const [], ambiguous: true)
+        : (candidates: ofType, ambiguous: false);
+  }
+  final same = [
+    for (final entry in ofType)
+      if (entry.teamId == team) entry,
+  ];
+  if (same.isNotEmpty) {
+    return (candidates: same, ambiguous: false);
+  }
+  final unknown = [
+    for (final entry in ofType)
+      if (entry.teamId == null) entry,
+  ];
+  return unknown.isNotEmpty && unknown.length < ofType.length
+      ? (candidates: const [], ambiguous: true)
+      : (candidates: unknown, ambiguous: false);
+}
+
+String _describeCandidate(_VaultEntry entry) =>
+    '`${entry.path}` (team ${entry.teamId ?? 'unknown'})';
+
+String _leftEntry(
+  _VaultEntry entry,
+  String? team, {
+  required String unproven,
+}) {
+  final why = entry.teamId != null && team != null && entry.teamId != team
+      ? 'it is of team `${entry.teamId}`, not `$team`'
+      : unproven;
+  return 'leaving `${entry.path}` in the vault: $why';
+}
+
+/// The team of a saved profile: the certificate it names says it best.
+String? _profileTeam(CertMetadata profile, List<_VaultEntry> certificates) {
+  final boundId = profile.extra['certificateId'];
+  for (final entry in certificates) {
+    if (entry.metadata.id == boundId && entry.teamId != null) {
+      return entry.teamId;
+    }
+  }
+  return _teamId(profile.teamId);
+}
+
+String _profilePath(AppleCertSyncTarget target) => CertVault.appleProfilePath(
+  target.profileType.apiValue.toLowerCase(),
+  target.bundleId,
+  extension: target.profileType.fileExtension,
+);
 
 _VaultEntry? _findVaultProfile(
   Map<String, CertMetadata> entries,
-  AppleCertSyncTarget target,
-) {
-  final expectedPath = CertVault.appleProfilePath(
-    target.profileType.apiValue.toLowerCase(),
-    target.bundleId,
-    extension: target.profileType.fileExtension,
-  );
-  if (entries[expectedPath] case final direct?) {
-    return _VaultEntry(path: expectedPath, metadata: direct);
+  AppleCertSyncTarget target, {
+  required bool Function(CertMetadata profile) isForeign,
+}) {
+  _VaultEntry found(String path, CertMetadata meta) =>
+      _VaultEntry(path: path, metadata: meta, teamId: _teamId(meta.teamId));
+
+  final expectedPath = _profilePath(target);
+  if (entries[expectedPath] case final direct? when !isForeign(direct)) {
+    return found(expectedPath, direct);
   }
   for (final MapEntry(key: path, value: meta) in entries.entries) {
-    if (meta.kind != VaultEntryKind.appleProfile) {
-      continue;
-    }
-    if (meta.identifier == target.bundleId &&
-        meta.extra['profileType'] == target.profileType.apiValue) {
-      return _VaultEntry(path: path, metadata: meta);
+    if (meta.kind == VaultEntryKind.appleProfile &&
+        meta.identifier == target.bundleId &&
+        meta.extra['profileType'] == target.profileType.apiValue &&
+        !isForeign(meta)) {
+      return found(path, meta);
     }
   }
   return null;

@@ -118,6 +118,13 @@ every target has a certificate and a profile, that neither has expired, and
 that the profile names the certificate, and can export the decrypted files to
 `exportDirectory` for the build to use. This is the mode for CI.
 
+Targets are checked before anything is read. Two of one profile type with
+one bundle identifier would be saved to one vault path, and two of one profile
+type with one `profileName` would delete each other's profile: both are
+refused with `2`, as is `exportDirectory` with no `appleTargets`, which would
+export nothing. A saved profile whose name is not the target's `profileName`
+is not taken as the target's.
+
 With `readonly: false` and an `ascApiKey`, it also repairs: a missing or
 expired certificate is created in App Store Connect (the key and signing
 request are made with `openssl`), and a missing or stale profile is created
@@ -133,6 +140,28 @@ until then the new private key exists only on this machine:
   app without a profile.
 - Once App Store Connect was changed or the vault pushed, any later failure
   answers `4`.
+- If Ctrl-C stops a push before it says how it ended, the new certificate is
+  not revoked, since it may be in the vault. The run answers `4` and names the
+  file to look for.
+
+### One vault, several Apple teams
+
+A sync never reuses, replaces or deletes a certificate or private key of
+another team. The team of a saved certificate is the one its subject names,
+or else the `teamId` saved beside it; the team of the run is the targets'
+`teamId`, or else the one the certificates of the API key name. When either
+is unknown, an entry counts as this team's only if App Store Connect lists its
+certificate under the key in use. Everything else stays where it is, with a
+line in the log saying why.
+
+An `ascApiKey` is of one team, so a sync with `readonly: false` takes targets
+of one team, and refuses with `2` a `teamId` that is not the key's. A readonly
+sync takes the certificate of the target's team; when it cannot tell which
+that is, it fails and names the candidates.
+
+Profiles are saved by profile type and bundle identifier alone. If that path
+holds another team's profile, the sync refuses with `2` rather than write over
+it: keep such teams in separate vaults or branches.
 
 ## `certsCheck`
 

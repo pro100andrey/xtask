@@ -94,6 +94,115 @@ const _testAscKey = AscApiKey(
   ),
 );
 
+// Self-signed certificates whose subject OU is a team id, as Apple's are:
+// openssl req -x509 -subj "/UID=<team>/CN=.../OU=<team>/O=Example/C=US".
+const _teamA = 'AAAAAAAAAA';
+const _teamB = 'BBBBBBBBBB';
+final Uint8List _certOfTeamA = base64.decode(
+  'MIICPDCCAeKgAwIBAgIUMltr5pjhMUFQf0OrUNix38MX7vAwCgYIKoZIzj0EAwIwgYMxGjAY'
+  'BgoJkiaJk/IsZAEBDApBQUFBQUFBQUFBMTEwLwYDVQQDDChBcHBsZSBEaXN0cmlidXRpb246'
+  'IEV4YW1wbGUgKEFBQUFBQUFBQUEpMRMwEQYDVQQLDApBQUFBQUFBQUFBMRAwDgYDVQQKDAdF'
+  'eGFtcGxlMQswCQYDVQQGEwJVUzAeFw0yNjEyMjQxNjExMzRaFw0yNzAxMjMxNjExMzRaMIGD'
+  'MRowGAYKCZImiZPyLGQBAQwKQUFBQUFBQUFBQTExMC8GA1UEAwwoQXBwbGUgRGlzdHJpYnV0'
+  'aW9uOiBFeGFtcGxlIChBQUFBQUFBQUFBKTETMBEGA1UECwwKQUFBQUFBQUFBQTEQMA4GA1UE'
+  'CgwHRXhhbXBsZTELMAkGA1UEBhMCVVMwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQObKbI'
+  'vr6sIDDQk2il2bgE14ItRWYEOaMkzjdTaguX309t6AJGCX84SZdHETqKap0+On8ETW2wx/EQ'
+  'm6VcPP3sozIwMDAdBgNVHQ4EFgQULZAW5B4IY/k3b/H/qrquH106148wDwYDVR0TAQH/BAUw'
+  'AwEB/zAKBggqhkjOPQQDAgNIADBFAiA+/+5RrWzigamMZsr76lC62adVI7Z5gdbtKF3JBjJv'
+  'FQIhAMe7efVRqN/LrWckq7+gDwJiq2BWZOOLnKAHZy7gsEXm',
+);
+final Uint8List _certOfTeamB = base64.decode(
+  'MIICPTCCAeKgAwIBAgIUffvNLvlUelPeAT1h/e9i1CmeOhYwCgYIKoZIzj0EAwIwgYMxGjAY'
+  'BgoJkiaJk/IsZAEBDApCQkJCQkJCQkJCMTEwLwYDVQQDDChBcHBsZSBEaXN0cmlidXRpb246'
+  'IEV4YW1wbGUgKEJCQkJCQkJCQkIpMRMwEQYDVQQLDApCQkJCQkJCQkJCMRAwDgYDVQQKDAdF'
+  'eGFtcGxlMQswCQYDVQQGEwJVUzAeFw0yNjEyMjQxNjExMzRaFw0yNzAxMjMxNjExMzRaMIGD'
+  'MRowGAYKCZImiZPyLGQBAQwKQkJCQkJCQkJCQjExMC8GA1UEAwwoQXBwbGUgRGlzdHJpYnV0'
+  'aW9uOiBFeGFtcGxlIChCQkJCQkJCQkJCKTETMBEGA1UECwwKQkJCQkJCQkJCQjEQMA4GA1UE'
+  'CgwHRXhhbXBsZTELMAkGA1UEBhMCVVMwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQKuUWL'
+  '9FILdE2kWb9Cb+1EtGQLT9gxJGLR2Fvab7BIdJWt6M+GcEN7LL8PIFkC0JkDlQiiGmVXwlU4'
+  'ddqqfwpNozIwMDAdBgNVHQ4EFgQU6X+nX1tsHJvQD7zAnMSKl8Fj0UowDwYDVR0TAQH/BAUw'
+  'AwEB/zAKBggqhkjOPQQDAgNJADBGAiEA5Df4YAUhO/ecm8rf4pQ7kIVCDBPGhYin0eO1xwP9'
+  'q/oCIQC4D86EgRFGzLYaFwoPQQFMlfT7hN3LXOW0/7c4YxTzBA==',
+);
+
+/// App Store Connect holding [certs] and [profiles] (id to name), which issues
+/// `NEW_CERT` with [newCert] as its content and `NEW_PROF`.
+ShipHttpTransport _fakeAsc(
+  List<String> mutations, {
+  Map<String, List<int>> certs = const {},
+  Map<String, String> profiles = const {},
+  List<int> newCert = const [1, 2, 3],
+}) => checkedAsc((request) async {
+  final path = request.uri.path;
+  Map<String, Object?> cert(String id, List<int> der) => {
+    'id': id,
+    'type': 'certificates',
+    'attributes': {
+      'name': 'Dist',
+      'certificateType': 'DISTRIBUTION',
+      'serialNumber': 'SN',
+      'expirationDate': '2027-12-01T00:00:00Z',
+      'certificateContent': base64.encode(der),
+    },
+  };
+  Map<String, Object?> profile(String id, String name) => {
+    'id': id,
+    'type': 'profiles',
+    'attributes': {
+      'name': name,
+      'profileType': 'IOS_APP_STORE',
+      'profileState': 'ACTIVE',
+      'uuid': 'uuid-$id',
+      'expirationDate': '2027-12-01T00:00:00Z',
+      'profileContent': base64.encode([7, 7]),
+    },
+  };
+  if (request.method != 'GET') {
+    mutations.add('${request.method} ${path.split('/').skip(2).join('/')}');
+  }
+  if (request.method == 'DELETE') {
+    return ShipHttpResponse(statusCode: 204);
+  }
+  if (path.endsWith('/certificates')) {
+    return request.method == 'POST'
+        ? _jsonResponse({
+            'data': cert('NEW_CERT', newCert),
+          }, statusCode: 201)
+        : _jsonResponse({
+            'data': [
+              for (final e in certs.entries) cert(e.key, e.value),
+            ],
+          });
+  }
+  if (path.endsWith('/profiles')) {
+    if (request.method == 'POST') {
+      final body =
+          jsonDecode(utf8.decode(request.bodyBytes!)) as Map<String, Object?>;
+      final data = body['data']! as Map<String, Object?>;
+      final attributes = data['attributes']! as Map<String, Object?>;
+      return _jsonResponse({
+        'data': profile('NEW_PROF', attributes['name']! as String),
+      }, statusCode: 201);
+    }
+    return _jsonResponse({
+      'data': [for (final e in profiles.entries) profile(e.key, e.value)],
+    });
+  }
+  if (path.endsWith('/bundleIds')) {
+    final id = request.uri.queryParameters['filter[identifier]']!;
+    return _jsonResponse({
+      'data': [
+        {
+          'id': 'BID',
+          'type': 'bundleIds',
+          'attributes': {'identifier': id, 'name': id, 'platform': 'IOS'},
+        },
+      ],
+    });
+  }
+  fail('unexpected request: ${request.method} ${request.uri}');
+});
+
 void main() {
   registerAscContractCheck();
 
@@ -734,6 +843,7 @@ void main() {
         CertSyncConfig.backend(
           backend: MemoryVaultBackend(readonly: true),
           passphrase: const InlineSecret('vault-passphrase'),
+          appleTargets: targets,
           exportDirectory: externalExportDir,
           cipher: fastCipher,
         ),
@@ -750,6 +860,7 @@ void main() {
         CertSyncConfig.backend(
           backend: MemoryVaultBackend(readonly: true),
           passphrase: const InlineSecret('vault-passphrase'),
+          appleTargets: targets,
           exportDirectory: externalExportDir,
           cipher: fastCipher,
         ),
@@ -1032,6 +1143,7 @@ void main() {
           identifier: 'com.example.app',
           displayName: 'Expired Cert',
           expiresAt: DateTime.utc(2026, 11),
+          teamId: _teamA,
           extra: {
             'certificateType': 'DISTRIBUTION',
             'keyPath': oldKeyPath,
@@ -1073,6 +1185,7 @@ void main() {
               certificateType: AppleCertificateType.distribution,
               profileType: AppleProfileType.iosAppStore,
               profileName: 'AppStore com.example.app',
+              teamId: _teamA,
             ),
           ],
           cipher: fastCipher,
@@ -2153,6 +2266,423 @@ void main() {
     });
   });
 
+  group('certsSync between Apple teams', () {
+    const passphrase = InlineSecret('team-pass');
+
+    CertVault vaultOn(VaultBackend backend) => CertVault(
+      backend: backend,
+      passphrase: 'team-pass',
+      cipher: fastCipher,
+    );
+
+    String certPathOf(String id) => CertVault.appleCertPath('distribution', id);
+    String keyPathOf(String id) => CertVault.appleKeyPath('distribution', id);
+    final profilePath = CertVault.appleProfilePath(
+      'ios_app_store',
+      'com.example.b',
+    );
+
+    Future<void> seedCert(
+      CertVault vault,
+      String id, {
+      String? teamId,
+      List<int> der = const [1],
+    }) async {
+      await vault.writeBytes(certPathOf(id), Uint8List.fromList(der));
+      await vault.writeBytes(keyPathOf(id), Uint8List.fromList([2]));
+      await vault.writeMetadata(
+        certPathOf(id),
+        CertMetadata(
+          id: id,
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.a',
+          displayName: id,
+          expiresAt: DateTime.utc(2027, 6),
+          teamId: teamId,
+          extra: {'certificateType': 'DISTRIBUTION', 'keyPath': keyPathOf(id)},
+        ),
+      );
+    }
+
+    Future<void> seedProfile(
+      CertVault vault, {
+      required String certificateId,
+      String id = 'PROF',
+      String name = 'B AppStore',
+      String? teamId,
+    }) async {
+      await vault.writeBytes(profilePath, Uint8List.fromList([4]));
+      await vault.writeMetadata(
+        profilePath,
+        CertMetadata(
+          id: id,
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.b',
+          displayName: name,
+          expiresAt: DateTime.utc(2027, 6),
+          teamId: teamId,
+          extra: {
+            'profileType': 'IOS_APP_STORE',
+            'certificateId': certificateId,
+          },
+        ),
+      );
+    }
+
+    AppleCertSyncTarget target({
+      String? teamId,
+      String bundleId = 'com.example.b',
+      String profileName = 'B AppStore',
+    }) => AppleCertSyncTarget(
+      bundleId: bundleId,
+      certificateType: AppleCertificateType.distribution,
+      profileType: AppleProfileType.iosAppStore,
+      profileName: profileName,
+      teamId: teamId,
+    );
+
+    Future<int> sync(
+      VaultBackend backend,
+      List<AppleCertSyncTarget> targets, {
+      ShipHttpTransport? asc,
+      String? exportDirectory,
+    }) => syncCertificates(
+      makeContext(collectWith: fakeOpenSsl(calls: [])),
+      CertSyncConfig.backend(
+        backend: backend,
+        passphrase: passphrase,
+        readonly: asc == null,
+        ascApiKey: asc == null ? null : _testAscKey,
+        appleTargets: targets,
+        exportDirectory: exportDirectory,
+        cipher: fastCipher,
+      ),
+      transport: asc,
+      jwtSigner: _FakeEs256Signer(),
+      now: () => fixedNow,
+      host: ShipHost.fake(isLinux: true),
+    );
+
+    Future<void> expectKept(CertVault vault, String id) async {
+      expect(await vault.readBytes(certPathOf(id)), isNotNull, reason: id);
+      expect(await vault.readBytes(keyPathOf(id)), [2], reason: id);
+      expect(await vault.readMetadata(certPathOf(id)), isNotNull, reason: id);
+    }
+
+    test('keeps the certificate and key of another team', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_A', teamId: _teamA);
+
+      final code = await sync(backend, [
+        target(teamId: _teamB),
+      ], asc: _fakeAsc([]));
+
+      expect(code, ExitCode.success);
+      await expectKept(vault, 'CERT_A');
+      final created = await vault.readMetadata(certPathOf('NEW_CERT'));
+      expect(created?.teamId, _teamB);
+      expect(
+        logs.where((l) => l.contains(certPathOf('CERT_A'))),
+        hasLength(1),
+      );
+    });
+
+    test('keeps an entry of unknown team that App Store Connect does not '
+        'list', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'OLD');
+
+      final code = await sync(backend, [
+        target(teamId: _teamB),
+      ], asc: _fakeAsc([]));
+
+      expect(code, ExitCode.success);
+      await expectKept(vault, 'OLD');
+      expect(logs.where((l) => l.contains(certPathOf('OLD'))), hasLength(1));
+    });
+
+    test('takes the team from the certificate itself and records it', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_A', der: _certOfTeamA);
+
+      final code = await sync(
+        backend,
+        [target()],
+        asc: _fakeAsc([], newCert: _certOfTeamB),
+      );
+
+      expect(code, ExitCode.success);
+      await expectKept(vault, 'CERT_A');
+      final created = await vault.readMetadata(certPathOf('NEW_CERT'));
+      expect(created?.teamId, _teamB);
+    });
+
+    test('replaces a certificate that provably is of the same team', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'REVOKED', der: _certOfTeamB);
+
+      final code = await sync(
+        backend,
+        [target()],
+        asc: _fakeAsc([], newCert: _certOfTeamB),
+      );
+
+      expect(code, ExitCode.success);
+      expect(await vault.readBytes(keyPathOf('REVOKED')), isNull);
+    });
+
+    test('refuses a teamId that is not the team of the API key before '
+        'touching anything', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_B', teamId: _teamB);
+      final mutations = <String>[];
+
+      final code = await sync(
+        backend,
+        [target(teamId: _teamB)],
+        asc: _fakeAsc(mutations, certs: {'LIVE_A': _certOfTeamA}),
+      );
+
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+      await expectKept(vault, 'CERT_B');
+      expect(logs.join('\n'), contains(_teamA));
+    });
+
+    test('revokes a new certificate that is of another team than the '
+        'target, deleting nothing', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_B', teamId: _teamB);
+      final mutations = <String>[];
+
+      final code = await sync(
+        backend,
+        [target(teamId: _teamB)],
+        asc: _fakeAsc(mutations, newCert: _certOfTeamA),
+      );
+
+      expect(code, ExitCode.taskFailed);
+      expect(mutations, ['POST certificates', 'DELETE certificates/NEW_CERT']);
+      await expectKept(vault, 'CERT_B');
+      expect(await vault.readBytes(certPathOf('NEW_CERT')), isNull);
+    });
+
+    test('refuses before any change when the profile path holds the profile '
+        'of another team', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_A', teamId: _teamA);
+      await seedProfile(vault, certificateId: 'CERT_A', teamId: _teamA);
+      final mutations = <String>[];
+
+      final code = await sync(
+        backend,
+        [target(teamId: _teamB)],
+        asc: _fakeAsc(mutations),
+      );
+
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+      expect(await vault.readBytes(profilePath), [4]);
+      expect(logs.join('\n'), contains(profilePath));
+    });
+
+    test('readonly takes the certificate of the target team', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      // The other team's certificate would win by path order.
+      await seedCert(vault, 'AAA', teamId: _teamA);
+      await seedCert(vault, 'BBB', teamId: _teamB);
+      await seedProfile(vault, certificateId: 'BBB', teamId: _teamB);
+
+      final code = await sync(
+        backend,
+        [target(teamId: _teamB)],
+        exportDirectory: 'out',
+      );
+
+      expect(code, ExitCode.success);
+      expect(File(p.join(root.path, 'out', 'BBB.cer')).existsSync(), isTrue);
+      expect(File(p.join(root.path, 'out', 'AAA.cer')).existsSync(), isFalse);
+    });
+
+    test('readonly refuses to choose between two teams', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'AAA', teamId: _teamA);
+      await seedCert(vault, 'BBB', teamId: _teamB);
+      await seedProfile(vault, certificateId: 'AAA');
+
+      final code = await sync(backend, [target()]);
+
+      expect(code, ExitCode.taskFailed);
+      final output = logs.join('\n');
+      expect(output, contains(certPathOf('AAA')));
+      expect(output, contains(certPathOf('BBB')));
+      expect(output, contains('teamId'));
+    });
+
+    test('refuses two targets for one profile path', () async {
+      final code = await sync(MemoryVaultBackend(), [
+        target(),
+        target(bundleId: 'com.example.B', profileName: 'Other'),
+      ]);
+
+      expect(code, ExitCode.invalidFile);
+      final output = logs.join('\n');
+      expect(output, contains('`B AppStore`'));
+      expect(output, contains('`Other`'));
+    });
+
+    test('refuses two targets with one profile name and type', () async {
+      final code = await sync(MemoryVaultBackend(), [
+        target(),
+        target(bundleId: 'com.example.c'),
+      ]);
+
+      expect(code, ExitCode.invalidFile);
+      final output = logs.join('\n');
+      expect(output, contains('`com.example.b`'));
+      expect(output, contains('`com.example.c`'));
+    });
+
+    test('refuses two teams in one mutable sync', () async {
+      final mutations = <String>[];
+      final code = await sync(MemoryVaultBackend(), [
+        target(teamId: _teamA),
+        target(teamId: _teamB, bundleId: 'com.example.c', profileName: 'C'),
+      ], asc: _fakeAsc(mutations));
+
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+    });
+
+    test('refuses exportDirectory with nothing to export', () async {
+      final backend = MemoryVaultBackend();
+      await seedCert(vaultOn(backend), 'CERT_A');
+
+      final code = await sync(backend, const [], exportDirectory: 'out');
+
+      expect(code, ExitCode.invalidFile);
+      expect(logs.join('\n'), contains('appleTargets'));
+    });
+
+    test('readonly reports a profile saved under another name', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT');
+      await seedProfile(vault, certificateId: 'CERT', name: 'Old name');
+
+      final code = await sync(backend, [target()]);
+
+      expect(code, ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('`Old name`'));
+    });
+
+    test('creates a new profile after profileName changed', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT');
+      await seedProfile(vault, certificateId: 'CERT', name: 'Old name');
+      final mutations = <String>[];
+
+      final code = await sync(
+        backend,
+        [target()],
+        asc: _fakeAsc(
+          mutations,
+          certs: {
+            'CERT': const [1],
+          },
+          profiles: {'PROF': 'Old name'},
+        ),
+      );
+
+      expect(code, ExitCode.success);
+      expect(mutations, ['POST profiles']);
+      final saved = await vault.readMetadata(profilePath);
+      expect(saved?.displayName, 'B AppStore');
+    });
+
+    Future<(int, List<String>)> interruptedPush({required int pushExit}) async {
+      var interrupted = false;
+      final openSsl = fakeOpenSsl(calls: []);
+      final mutations = <String>[];
+      final code = await syncCertificates(
+        makeContext(
+          isInterrupted: () => interrupted,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                if (argv[0] != 'git') {
+                  return openSsl(argv);
+                }
+                if (argv.contains('push')) {
+                  interrupted = true;
+                  return (exitCode: pushExit, stdout: '', stderr: '');
+                }
+                return (
+                  exitCode: ExitCode.success,
+                  stdout: argv.contains('status') ? 'A  x\n' : '',
+                  stderr: '',
+                );
+              },
+        ),
+        CertSyncConfig.git(
+          gitVault: const GitVaultConfig(
+            repositoryUrl: 'https://example.invalid/vault.git',
+          ),
+          passphrase: passphrase,
+          readonly: false,
+          ascApiKey: _testAscKey,
+          appleTargets: [target()],
+          cipher: fastCipher,
+        ),
+        transport: _fakeAsc(mutations),
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+      return (code, mutations);
+    }
+
+    test('does not revoke a certificate when Ctrl-C arrives during a push '
+        'that succeeded', () async {
+      final (code, mutations) = await interruptedPush(pushExit: 0);
+
+      expect(code, ExitCode.continuationFailed);
+      expect(mutations, ['POST certificates']);
+      expect(logs.join('\n'), isNot(contains('by hand')));
+      expect(logs.join('\n'), contains('committed and pushed certificate'));
+    });
+
+    test('does not revoke when an interrupted push has an unknown '
+        'outcome, and says what to check', () async {
+      final (code, mutations) = await interruptedPush(pushExit: 130);
+
+      expect(code, ExitCode.continuationFailed);
+      expect(mutations, ['POST certificates']);
+      final output = logs.join('\n');
+      expect(output, contains(certPathOf('NEW_CERT')));
+      expect(output, contains('only if it is not there'));
+    });
+  });
+
   group('certsCheck', () {
     test('audits Apple/Android/Windows entries, returns 0 when valid and 1 '
         'when expiring or expired', () async {
@@ -2928,6 +3458,7 @@ udid,name,platform
               displayName: id,
               sha256Fingerprint: 'fp-$id',
               expiresAt: exp,
+              teamId: _teamA,
               extra: const {'certificateType': 'DISTRIBUTION'},
             ),
           );
@@ -2946,6 +3477,7 @@ udid,name,platform
                 certificateType: AppleCertificateType.distribution,
                 profileType: AppleProfileType.iosAppStore,
                 profileName: 'AppStore com.example.app',
+                teamId: _teamA,
               ),
             ],
             cipher: fastCipher,

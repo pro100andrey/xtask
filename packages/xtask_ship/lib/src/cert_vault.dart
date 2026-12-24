@@ -720,6 +720,12 @@ final class GitVaultConfig {
       'branch: $branch, readonly: $readonly)';
 }
 
+/// A vault push whose result is not known: the changes may be in the remote.
+final class VaultPushOutcomeUnknownException extends ShipException {
+  /// Creates a [VaultPushOutcomeUnknownException].
+  const VaultPushOutcomeUnknownException(super.message);
+}
+
 /// Git-backed [VaultBackend] operating inside a temporary scratch clone managed
 /// by [withGitVault].
 ///
@@ -843,17 +849,32 @@ final class GitVaultBackend implements VaultBackend {
       message,
     ], action: 'commit vault changes');
 
-    final pushResult = await _captureGit([
-      'push',
-      '-u',
-      'origin',
-      'HEAD:refs/heads/${_config.branch}',
-    ], action: 'push vault changes to `${_config.branch}`');
+    // The exit code is read before the interruption flag: a push that returned
+    // success reached the remote, whenever Ctrl-C arrived.
+    final pushResult = await _captureGit(
+      [
+        'push',
+        '-u',
+        'origin',
+        'HEAD:refs/heads/${_config.branch}',
+      ],
+      action: 'push vault changes to `${_config.branch}`',
+      checkAfter: false,
+    );
     if (pushResult.exitCode != ExitCode.success) {
       final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
       final lower = stderr.toLowerCase();
       final isConcurrentConflict =
           lower.contains('non-fast-forward') || lower.contains('fetch first');
+      // A killed `git push` may have been accepted before it could say so.
+      if (_context.isInterrupted &&
+          !isConcurrentConflict &&
+          !lower.contains('rejected')) {
+        throw VaultPushOutcomeUnknownException(
+          'interrupted while pushing vault changes to `${_config.branch}`; the '
+          'push may or may not have arrived',
+        );
+      }
       if (isConcurrentConflict) {
         final detail = stderr.isEmpty ? '' : ' ($stderr)';
         throw ShipException(
@@ -941,6 +962,7 @@ final class GitVaultBackend implements VaultBackend {
   Future<Captured> _captureGit(
     List<String> args, {
     required String action,
+    bool checkAfter = true,
   }) async {
     if (_context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
@@ -950,7 +972,7 @@ final class GitVaultBackend implements VaultBackend {
       workingDirectory: _repoDir.path,
       env: _gitEnv,
     );
-    if (_context.isInterrupted) {
+    if (checkAfter && _context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
     }
     return result;

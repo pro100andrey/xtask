@@ -1430,6 +1430,55 @@ void main() {
       );
     });
 
+    for (final (pushExit, outcome) in [
+      (ExitCode.success, 'returns normally'),
+      (130, 'reports an unknown outcome'),
+    ]) {
+      test('commitAndPush interrupted during a push that exits $pushExit '
+          '$outcome', () async {
+        var interrupted = false;
+        final ctx = makeContext(
+          isInterrupted: () => interrupted,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                final push = argv.contains('push');
+                interrupted = interrupted || push;
+                return (
+                  exitCode: push ? pushExit : ExitCode.success,
+                  stdout: argv.contains('status') ? 'A  x\n' : '',
+                  stderr: '',
+                );
+              },
+        );
+        await withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://example.invalid/vault.git',
+            readonly: false,
+          ),
+          (backend) async {
+            if (pushExit == ExitCode.success) {
+              await backend.commitAndPush('certs');
+            } else {
+              await expectLater(
+                backend.commitAndPush('certs'),
+                throwsA(isA<VaultPushOutcomeUnknownException>()),
+              );
+            }
+          },
+          host: ShipHost.fake(isLinux: true),
+        );
+      });
+    }
+
     test(
       'bootstraps empty git repo or missing remote branch when writable '
       'and surfaces clear concurrent-push conflict on rejected push',
