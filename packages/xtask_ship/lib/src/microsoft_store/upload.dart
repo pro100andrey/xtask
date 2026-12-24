@@ -74,6 +74,10 @@ final class MicrosoftStoreUploadResult {
 /// interrupted or its outcome cannot be read, and when a post-commit
 /// certification poll fails, times out, or is interrupted: the submission has
 /// been committed, or may have been, and is not deleted.
+///
+/// [transport], [host] and [now] build the client of this call, so passing one
+/// of them with [client] throws an [ArgumentError]. [sleep] does too, and also
+/// waits between the reads of the submission status, so it goes with either.
 Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   VerbContext context, {
   required MicrosoftStoreTarget target,
@@ -85,6 +89,17 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   DateTime Function()? now,
   Future<void> Function(Duration delay)? sleep,
 }) async {
+  if (client != null) {
+    for (final (name, value) in [
+      ('transport', transport),
+      ('host', host),
+      ('now', now),
+    ]) {
+      if (value != null) {
+        throw ArgumentError('cannot specify both `client` and `$name`');
+      }
+    }
+  }
   final effectiveHost = host ?? ShipHost.current();
   final plan = await _planSubmission(
     context,

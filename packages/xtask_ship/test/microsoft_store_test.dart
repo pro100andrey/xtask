@@ -1774,6 +1774,55 @@ void main() {
       expect(store.calls, isEmpty);
     });
 
+    test('refuses `client` with what only a client of its own would take, '
+        'and keeps `sleep`, which the certification wait uses', () async {
+      final store = fakeStore();
+      final client = MicrosoftStoreClient(
+        auth: testAuth,
+        transport: checked(store.transport),
+      );
+      var waited = 0;
+      Future<Object?> run({
+        ShipHttpTransport? transport,
+        ShipHost? host,
+        DateTime Function()? now,
+      }) => uploadToMicrosoftStore(
+        makeContext(),
+        target: const MicrosoftStoreTarget(
+          applicationId: '9APP',
+          auth: testAuth,
+          waits: [Duration(seconds: 1)],
+        ),
+        packagePath: writeSampleMsix('app.msix').path,
+        client: client,
+        transport: transport,
+        host: host,
+        now: now,
+        sleep: (_) async => waited++,
+      );
+
+      for (final (name, call) in [
+        ('transport', () => run(transport: store.transport)),
+        ('host', () => run(host: ShipHost.fake(isLinux: true))),
+        ('now', () => run(now: DateTime.now)),
+      ]) {
+        await expectLater(
+          call(),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              'cannot specify both `client` and `$name`',
+            ),
+          ),
+        );
+      }
+      expect(store.calls, isEmpty);
+
+      await run();
+      expect(waited, 1);
+    });
+
     test('answers 4 and keeps the submission when Ctrl-C meets the wait '
         'between two status reads', () async {
       final store = fakeStore();
