@@ -179,7 +179,8 @@ final certSync = CertSyncConfig.git(
 By default (`readonly: true`) it only reads: it clones the vault, checks that
 every target has a certificate and a profile, that neither has expired, and
 that the profile names the certificate, and can export the decrypted files to
-`exportDirectory` for the build to use. This is the mode for CI.
+`exportDirectory` for the build to use ([under names known in
+advance](#exported-files)). This is the mode for CI.
 
 Targets are checked before anything is read. Two of one profile type with
 one bundle identifier would be saved to one vault path, and two of one profile
@@ -210,6 +211,117 @@ until then the new private key exists only on this machine:
   it ended, neither the new certificate nor the new profile is taken back,
   since it may be in the vault. The run answers `4` and names the file to look
   for.
+
+### Exported files
+
+The names come from what a target says, never from an id App Store Connect
+gives, so they are known before the first sync and stay the same when a
+certificate or profile is renewed:
+
+| File | Name |
+| --- | --- |
+| Certificate | `<certificate type>-<teamId>.cer` |
+| Certificate with its private key | `<certificate type>-<teamId>.p12` |
+| Its password | `<certificate type>-<teamId>.p12.pass` |
+| Provisioning profile | `<profile type>_<bundleId>.mobileprovision`, or `.provisionprofile` on macOS |
+
+The types are Apple's names in lower case, as in
+`distribution-ABCDE12345.p12` and
+`ios_app_store_com.example.myapp.mobileprovision`; a target without a
+`teamId` leaves out `-<teamId>`. Do not spell them out:
+`AppleCertSyncTarget.exportedFiles(directory)` gives the four paths, as in the
+example below. Targets of one certificate type and team share the certificate
+files. A `teamId` other than letters and digits, or one team written in two
+letter cases, is refused with `2`.
+
+`.p12.pass` is written for the password `certsSync` generated. With
+`p12ExportPassword` set the vault keeps none, so give the build that same
+`SecretSource` as `certificatePassword`.
+
+A sync writes over the files it wrote before, and removes a `.p12` or
+`.p12.pass` that the certificate it now exports has none of. It deletes
+nothing else: the files of a target you took out of the configuration stay
+until you delete them. The directory holds a private key and its password, so
+keep it out of git, as `build/` usually is; `FileSecret` refuses a tracked
+file. Two configurations that export into one directory write over each
+other's files of the same name.
+
+### Sync, then build
+
+The sync and the build take the names from the same target and directory:
+
+```dart
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const teamId = 'ABCDE12345';
+
+/// Where the sync writes and the build reads.
+const signingDirectory = 'build/signing';
+
+const appStore = AppleCertSyncTarget(
+  bundleId: 'com.example.myapp',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.iosAppStore,
+  profileName: 'com.example.myapp AppStore',
+  teamId: teamId,
+);
+
+final certSync = CertSyncConfig.git(
+  gitVault: const GitVaultConfig(
+    repositoryUrl: 'git@github.com:example/signing-vault.git',
+  ),
+  passphrase: const EnvSecret('MATCH_PASSWORD'),
+  appleTargets: [appStore],
+  exportDirectory: signingDirectory,
+);
+
+final AppleExportedFiles signingFiles = appStore.exportedFiles(
+  signingDirectory,
+);
+
+final iosApp = AppleApp(
+  bundleId: appStore.bundleId,
+  teamId: teamId,
+  platform: ApplePlatform.ios,
+  ascApiKey: const AscApiKey.env(),
+  signing: AppleSigningConfig(
+    certificateP12: FileSecret(signingFiles.certificateP12),
+    certificatePassword: FileSecret(signingFiles.certificateP12Password),
+    provisioningProfiles: [FileSecret(signingFiles.provisioningProfile)],
+  ),
+);
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'certs-sync': certsSync(certSync),
+      'build-ipa': appleBuildIpa(iosApp),
+    },
+  );
+}
+```
+
+```yaml
+version: 1
+
+secret-env:
+  - MATCH_PASSWORD
+  - ASC_KEY_P8_BASE64
+
+tasks:
+  certs-sync:
+    desc: fetch the signing certificate and profile into build/signing
+    do: certs-sync
+
+  build-ipa:
+    desc: build a signed .ipa
+    needs: [certs-sync]
+    do: build-ipa
+```
 
 ### One vault, several Apple teams
 

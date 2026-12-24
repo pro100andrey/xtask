@@ -121,6 +121,7 @@ export 'src/certs_verbs.dart'
         AppleCertSyncTarget,
         AppleDeviceEntry,
         AppleDevicesRegisterConfig,
+        AppleExportedFiles,
         BackendCertVaultSource,
         CertCheckConfig,
         CertSyncConfig,

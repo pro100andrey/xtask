@@ -30,7 +30,8 @@ certificate verbs all sign in with one API key.
 password, and the provisioning profiles. Export the certificate from Keychain
 Access (**My Certificates**, right-click, **Export**), download the profile
 from the developer portal, and store both base64-encoded. Or let `certsSync`
-keep them, see [signing-and-certs.md](signing-and-certs.md).
+keep them and export them for the build, see
+[signing-and-certs.md](signing-and-certs.md#sync-then-build).
 
 ```dart
 const iosApp = AppleApp(

@@ -424,15 +424,15 @@ void main() {
       // Exported artifacts exist and match decrypted contents.
       final outDir = p.join(root.path, 'build', 'certs_out');
       expect(
-        File(p.join(outDir, 'CERT1.cer')).readAsBytesSync(),
+        File(p.join(outDir, 'distribution.cer')).readAsBytesSync(),
         [1, 2, 3],
       );
       expect(
-        File(p.join(outDir, 'CERT1.p12')).readAsBytesSync(),
+        File(p.join(outDir, 'distribution.p12')).readAsBytesSync(),
         [4, 5, 6],
       );
       expect(
-        File(p.join(outDir, 'CERT1.p12.pass')).readAsStringSync(),
+        File(p.join(outDir, 'distribution.p12.pass')).readAsStringSync(),
         'ExportedP12SecretPass',
       );
       expect(
@@ -448,7 +448,7 @@ void main() {
               a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2].endsWith('CERT1.p12'),
+              a[2].endsWith('distribution.p12'),
         ),
         isTrue,
       );
@@ -458,7 +458,7 @@ void main() {
               a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2].endsWith('CERT1.p12.pass'),
+              a[2].endsWith('distribution.p12.pass'),
         ),
         isTrue,
       );
@@ -922,11 +922,13 @@ void main() {
       );
       expect(okCode, ExitCode.success);
       expect(
-        File(p.join(runnerExportDir, 'ZZZ_DATED.cer')).readAsBytesSync(),
+        File(p.join(runnerExportDir, 'distribution.cer')).readAsBytesSync(),
         [1, 2],
       );
       expect(
-        File(p.join(runnerExportDir, 'ZZZ_DATED.p12.pass')).readAsStringSync(),
+        File(
+          p.join(runnerExportDir, 'distribution.p12.pass'),
+        ).readAsStringSync(),
         'RunnerTempPass99',
       );
     });
@@ -2292,7 +2294,7 @@ void main() {
       expect(certPosts, 1);
       final outDir = p.join(root.path, 'build', 'mutable_out');
       final exportedPass = File(
-        p.join(outDir, 'REBUILT_CERT.p12.pass'),
+        p.join(outDir, 'distribution.p12.pass'),
       ).readAsStringSync();
       expect(exportedPass.length, 32);
       expect(logs, contains('::add-mask::$exportedPass'));
@@ -2302,7 +2304,7 @@ void main() {
               a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2].endsWith('REBUILT_CERT.p12.pass'),
+              a[2].endsWith('distribution.p12.pass'),
         ),
         isTrue,
       );
@@ -2572,8 +2574,15 @@ void main() {
       );
 
       expect(code, ExitCode.success);
-      expect(File(p.join(root.path, 'out', 'BBB.cer')).existsSync(), isTrue);
-      expect(File(p.join(root.path, 'out', 'AAA.cer')).existsSync(), isFalse);
+      expect(
+        Directory(
+          p.join(root.path, 'out'),
+        ).listSync().map((file) => p.basename(file.path)),
+        unorderedEquals([
+          'distribution-$_teamB.cer',
+          'ios_app_store_com.example.b.mobileprovision',
+        ]),
+      );
     });
 
     test('readonly refuses to choose between two teams', () async {
@@ -2590,6 +2599,210 @@ void main() {
       expect(output, contains(certPathOf('AAA')));
       expect(output, contains(certPathOf('BBB')));
       expect(output, contains('teamId'));
+    });
+
+    Future<void> seedP12(
+      CertVault vault,
+      String id, {
+      required String? password,
+    }) async {
+      final p12Path = CertVault.appleP12Path('distribution', id);
+      await vault.writeBytes(p12Path, Uint8List.fromList([5]));
+      if (password != null) {
+        await vault.writeBytes('$p12Path.pass', utf8.encode(password));
+      }
+      final metadata = (await vault.readMetadata(certPathOf(id)))!;
+      await vault.writeMetadata(
+        certPathOf(id),
+        CertMetadata(
+          id: id,
+          platform: metadata.platform,
+          kind: metadata.kind,
+          identifier: metadata.identifier,
+          displayName: metadata.displayName,
+          expiresAt: metadata.expiresAt,
+          teamId: metadata.teamId,
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'p12Path': p12Path,
+            if (password != null) 'p12PassPath': '$p12Path.pass',
+          },
+        ),
+      );
+    }
+
+    List<String> exported() => [
+      for (final file in Directory(p.join(root.path, 'out')).listSync())
+        p.basename(file.path),
+    ]..sort();
+
+    test('names the exported certificate by its type and the team of the '
+        'target, one set for targets that share both', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_B', teamId: _teamB);
+      await seedP12(vault, 'CERT_B', password: 'p12-pass');
+      await seedProfile(vault, certificateId: 'CERT_B', teamId: _teamB);
+      final otherProfile = CertVault.appleProfilePath(
+        'ios_app_adhoc',
+        'com.example.b',
+      );
+      await vault.writeBytes(otherProfile, Uint8List.fromList([6]));
+      await vault.writeMetadata(
+        otherProfile,
+        CertMetadata(
+          id: 'PROF2',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.b',
+          displayName: 'B AdHoc',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: const {
+            'profileType': 'IOS_APP_ADHOC',
+            'certificateId': 'CERT_B',
+          },
+        ),
+      );
+      const adhoc = AppleCertSyncTarget(
+        bundleId: 'com.example.b',
+        certificateType: AppleCertificateType.distribution,
+        profileType: AppleProfileType.iosAppAdhoc,
+        profileName: 'B AdHoc',
+        teamId: _teamB,
+      );
+
+      final code = await sync(backend, [
+        target(teamId: _teamB),
+        adhoc,
+      ], exportDirectory: 'out');
+
+      expect(code, ExitCode.success);
+      expect(exported(), [
+        'distribution-$_teamB.cer',
+        'distribution-$_teamB.p12',
+        'distribution-$_teamB.p12.pass',
+        'ios_app_adhoc_com.example.b.mobileprovision',
+        'ios_app_store_com.example.b.mobileprovision',
+      ]);
+    });
+
+    test('writes both names for one certificate that one target asks for '
+        'with a team and another without', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_B', teamId: _teamB);
+      await seedProfile(vault, certificateId: 'CERT_B', teamId: _teamB);
+      final direct = CertVault.appleProfilePath(
+        'ios_app_adhoc',
+        'com.example.b',
+      );
+      await vault.writeBytes(direct, Uint8List.fromList([6]));
+      await vault.writeMetadata(
+        direct,
+        CertMetadata(
+          id: 'PROF2',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.b',
+          displayName: 'B AdHoc',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: const {
+            'profileType': 'IOS_APP_ADHOC',
+            'certificateId': 'CERT_B',
+          },
+        ),
+      );
+
+      final code = await sync(backend, [
+        target(teamId: _teamB),
+        const AppleCertSyncTarget(
+          bundleId: 'com.example.b',
+          certificateType: AppleCertificateType.distribution,
+          profileType: AppleProfileType.iosAppAdhoc,
+          profileName: 'B AdHoc',
+        ),
+      ], exportDirectory: 'out');
+
+      expect(code, ExitCode.success);
+      expect(
+        exported(),
+        containsAll(['distribution-$_teamB.cer', 'distribution.cer']),
+      );
+    });
+
+    test('a rerun removes the password file that no longer belongs to the '
+        'bundle, and leaves the files of a removed target', () async {
+      final backend = MemoryVaultBackend();
+      final vault = vaultOn(backend);
+      await seedCert(vault, 'CERT_B');
+      await seedP12(vault, 'CERT_B', password: 'old-pass');
+      await seedProfile(vault, certificateId: 'CERT_B');
+      expect(
+        await sync(backend, [target()], exportDirectory: 'out'),
+        ExitCode.success,
+      );
+      final removedTarget = File(
+        p.join(root.path, 'out', 'developer_id_application.p12'),
+      )..writeAsBytesSync([9]);
+
+      // Renewed under a configured password, which the vault does not keep.
+      await seedP12(vault, 'CERT_B', password: null);
+      final code = await sync(backend, [target()], exportDirectory: 'out');
+
+      expect(code, ExitCode.success);
+      expect(exported(), [
+        'developer_id_application.p12',
+        'distribution.cer',
+        'distribution.p12',
+        'ios_app_store_com.example.b.mobileprovision',
+      ]);
+      expect(removedTarget.readAsBytesSync(), [9]);
+    });
+
+    for (final (name, targets, named) in [
+      (
+        'a teamId that is not a file name',
+        () => [target(teamId: '../x')],
+        '../x',
+      ),
+      (
+        'a bundle id that is not a file name',
+        () => [target(bundleId: 'com/example')],
+        'com/example',
+      ),
+    ]) {
+      test('refuses $name before anything is changed', () async {
+        final backend = MemoryVaultBackend();
+        final mutations = <String>[];
+
+        final code = await sync(
+          backend,
+          targets(),
+          asc: _fakeAsc(mutations),
+          exportDirectory: 'out',
+        );
+
+        expect(code, ExitCode.invalidFile, reason: logs.join('\n'));
+        expect(mutations, isEmpty);
+        expect(backend.commits, isEmpty);
+        expect(logs.join('\n'), contains(named));
+      });
+    }
+
+    // A readonly sync takes several teams, so this is where two spellings of
+    // one team would reach the export directory.
+    test('refuses teams that differ only in case', () async {
+      final code = await sync(MemoryVaultBackend(), [
+        target(teamId: _teamB),
+        target(
+          teamId: _teamB.toLowerCase(),
+          bundleId: 'com.example.c',
+          profileName: 'C AppStore',
+        ),
+      ], exportDirectory: 'out');
+
+      expect(code, ExitCode.invalidFile, reason: logs.join('\n'));
+      expect(logs.join('\n'), contains(_teamB.toLowerCase()));
     });
 
     test('refuses two targets for one profile path', () async {

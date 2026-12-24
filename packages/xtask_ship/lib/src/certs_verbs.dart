@@ -88,6 +88,58 @@ final class AppleCertSyncTarget {
   /// is recorded in [CertMetadata.teamId], and a sync with `readonly: false`
   /// is refused when this differs from it.
   final String? teamId;
+
+  /// The files [syncCertificates] writes for this target into
+  /// `exportDirectory`, known before anything was synced, so that an
+  /// `AppleSigningConfig` can name them.
+  ///
+  /// The certificate files are named by [certificateType] and [teamId],
+  /// `distribution-ABCDE12345.p12`, so targets that share both share them.
+  /// The profile is named by [profileType] and [bundleId].
+  AppleExportedFiles exportedFiles(String exportDirectory) {
+    final team = _teamId(teamId);
+    final certificate = p.join(
+      exportDirectory.trim(),
+      '${certificateType.apiValue.toLowerCase()}'
+      '${team == null ? '' : '-$team'}',
+    );
+    return AppleExportedFiles._(
+      certificate: '$certificate.cer',
+      certificateP12: '$certificate.p12',
+      certificateP12Password: '$certificate.p12.pass',
+      provisioningProfile: p.join(
+        exportDirectory.trim(),
+        '${profileType.apiValue.toLowerCase()}_$bundleId.'
+        '${profileType.fileExtension}',
+      ),
+    );
+  }
+}
+
+/// The paths of one target's files in an export directory, relative where the
+/// directory is. See [AppleCertSyncTarget.exportedFiles].
+final class AppleExportedFiles {
+  const AppleExportedFiles._({
+    required this.certificate,
+    required this.certificateP12,
+    required this.certificateP12Password,
+    required this.provisioningProfile,
+  });
+
+  /// The DER certificate (`.cer`).
+  final String certificate;
+
+  /// The certificate with its private key (`.p12`).
+  final String certificateP12;
+
+  /// The password of [certificateP12] (`.p12.pass`).
+  ///
+  /// Written only for a generated password: with
+  /// [CertSyncConfig.p12ExportPassword] the password stays where that reads it.
+  final String certificateP12Password;
+
+  /// The provisioning profile (`.mobileprovision` or `.provisionprofile`).
+  final String provisioningProfile;
 }
 
 /// Configuration for [syncCertificates] and the [certsSync] verb.
@@ -170,7 +222,7 @@ final class CertSyncConfig {
 
   /// Optional directory (inside [VerbContext.root] or system temp scratch)
   /// into which decrypted certificates, `.p12` bundles, and profiles are
-  /// exported.
+  /// exported, under the names [AppleCertSyncTarget.exportedFiles] gives.
   final String? exportDirectory;
 
   /// Optional explicit password used when exporting newly created `.p12`
@@ -2012,7 +2064,10 @@ void _validateCertSyncConfig(CertSyncConfig config) {
   }
 }
 
-/// Refuses targets that would write over or delete one another.
+final _fileNameTeam = RegExp(r'^[A-Za-z0-9]+$');
+
+/// Refuses targets whose names cannot be file names, and targets that would
+/// write over or delete one another.
 void _validateTargets(List<AppleCertSyncTarget> targets) {
   Never refuse(String message) =>
       throw ShipException(message, exitCode: ExitCode.invalidFile);
@@ -2021,10 +2076,34 @@ void _validateTargets(List<AppleCertSyncTarget> targets) {
       'target ${i + 1} (`${targets[i].bundleId}`, '
       '`${targets[i].profileName}`)';
 
+  for (var i = 0; i < targets.length; i++) {
+    // Refuses a bundle id that is not one segment of a path.
+    _profilePath(targets[i]);
+    final team = _teamId(targets[i].teamId);
+    if (team != null && !_fileNameTeam.hasMatch(team)) {
+      refuse(
+        '${describe(i)} has `teamId` `$team`; a team id is letters and digits',
+      );
+    }
+  }
+
   for (var j = 1; j < targets.length; j++) {
     for (var i = 0; i < j; i++) {
       final a = targets[i];
       final b = targets[j];
+      final teamA = _teamId(a.teamId);
+      final teamB = _teamId(b.teamId);
+      // Two spellings are two teams to the vault and one file name to a file
+      // system that ignores case.
+      if (a.certificateType == b.certificateType &&
+          teamA != teamB &&
+          teamA?.toLowerCase() == teamB?.toLowerCase()) {
+        refuse(
+          '${describe(i)} and ${describe(j)} name the teams `$teamA` and '
+          '`$teamB`, whose certificate files would be one; write the team id '
+          'the same way in both',
+        );
+      }
       if (a.profileType != b.profileType) {
         continue;
       }
@@ -2450,47 +2529,53 @@ Future<void> _exportResolvedTargets(
   required ShipHost host,
 }) async {
   exportDir.createSync(recursive: true);
-  final exportedCertPaths = <String>{};
+  // By name, not by vault path: one certificate has two names when one target
+  // names its team and another does not.
+  final exported = <String>{};
 
   for (final item in targets) {
-    if (exportedCertPaths.add(item.certPath)) {
+    final files = item.target.exportedFiles(exportDir.path);
+    if (exported.add(files.certificate)) {
       final certBytes = await vault.readBytes(item.certPath);
       if (certBytes != null) {
         await _writeExportFile(
           context,
           exportDir,
-          p.basename(item.certPath),
+          p.basename(files.certificate),
           certBytes,
           secret: false,
           host: host,
         );
       }
-      if (item.p12Path case final p12Path?) {
-        final p12Bytes = await vault.readBytes(p12Path);
-        if (p12Bytes != null) {
-          await _writeExportFile(
-            context,
-            exportDir,
-            p.basename(p12Path),
-            p12Bytes,
-            secret: true,
-            host: host,
-          );
-        }
+      final p12Bytes = switch (item.p12Path) {
+        final path? => await vault.readBytes(path),
+        null => null,
+      };
+      final p12PassBytes = switch (item.p12PassPath) {
+        final path? => await vault.readBytes(path),
+        null => null,
+      };
+      if (p12PassBytes != null && p12PassBytes.isNotEmpty) {
+        emitCiMask(
+          context,
+          utf8.decode(p12PassBytes, allowMalformed: true),
+          host: host,
+        );
       }
-      if (item.p12PassPath case final p12PassPath?) {
-        final p12PassBytes = await vault.readBytes(p12PassPath);
-        if (p12PassBytes != null && p12PassBytes.isNotEmpty) {
-          emitCiMask(
-            context,
-            utf8.decode(p12PassBytes, allowMalformed: true),
-            host: host,
-          );
+      for (final (path, bytes) in [
+        (files.certificateP12, p12Bytes),
+        (files.certificateP12Password, p12PassBytes),
+      ]) {
+        if (bytes == null || bytes.isEmpty) {
+          // A file an earlier run left under this name belongs to another
+          // certificate or password, and a build would pair it with this one.
+          _removeExportFile(exportDir, p.basename(path));
+        } else {
           await _writeExportFile(
             context,
             exportDir,
-            p.basename(p12PassPath),
-            p12PassBytes,
+            p.basename(path),
+            bytes,
             secret: true,
             host: host,
           );
@@ -2500,17 +2585,28 @@ Future<void> _exportResolvedTargets(
 
     final profileBytes = await vault.readBytes(item.profilePath);
     if (profileBytes != null) {
-      final profileTypePrefix = item.target.profileType.apiValue.toLowerCase();
-      final exportName = '${profileTypePrefix}_${p.basename(item.profilePath)}';
       await _writeExportFile(
         context,
         exportDir,
-        exportName,
+        p.basename(files.provisioningProfile),
         profileBytes,
         secret: false,
         host: host,
       );
     }
+  }
+}
+
+void _removeExportFile(Directory exportDir, String fileName) {
+  final target = File(p.join(exportDir.path, fileName));
+  if (FileSystemEntity.isLinkSync(target.path)) {
+    throw ShipException(
+      'refusing to remove symbolic link `$fileName` from the export directory',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (target.existsSync()) {
+    target.deleteSync();
   }
 }
 

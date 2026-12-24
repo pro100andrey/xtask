@@ -1,14 +1,20 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart' show changelogNames, manifestField;
+import 'package:xtask_ship/xtask_ship.dart';
 import 'package:yaml/yaml.dart';
+
+import 'guide/sync_then_build.dart' as guide;
 
 /// Documentation integrity checks for `packages/xtask_ship`:
 /// - Every `xtask.yaml` block in `README.md` and `doc/*.md` passes
 ///   `runXtask(['--validate'])`.
+/// - The "Sync, then build" example is the code in `test/guide/`, and what its
+///   sync exports is what its build reads.
 /// - Every local relative markdown link (and `#anchor` when present) resolves.
 /// - `pubspec.yaml` metadata, `LICENSE`, `README.md`, and `CHANGELOG.md` stay
 ///   in sync.
@@ -45,6 +51,62 @@ void main() {
       isTrue,
       reason: 'CHANGELOG.md must contain a heading for $version',
     );
+  });
+
+  test('the "Sync, then build" example is the code that is tested', () {
+    final source = File('test/guide/sync_then_build.dart').readAsStringSync();
+    final example = source.split('// --- example\n').last;
+    expect(
+      File('doc/signing-and-certs.md').readAsStringSync(),
+      contains('```dart\n$example```'),
+    );
+  });
+
+  test("the example's sync writes every file its build reads", () async {
+    final root = Directory.systemTemp.createTempSync('xtask_ship_docs_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final backend = MemoryVaultBackend();
+    await _seedVault(backend, guide.appStore);
+    final log = <String>[];
+    final context = VerbContext(
+      args: const [],
+      env: const {},
+      root: root.path,
+      workingDirectory: root.path,
+      log: log.add,
+      startWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) async => ExitCode.success,
+    );
+
+    final code = await syncCertificates(
+      context,
+      CertSyncConfig.backend(
+        backend: backend,
+        passphrase: const InlineSecret('passphrase'),
+        appleTargets: guide.certSync.appleTargets,
+        exportDirectory: guide.certSync.exportDirectory,
+      ),
+      now: () => DateTime.utc(2026, 12),
+    );
+
+    expect(code, ExitCode.success, reason: log.join('\n'));
+    final signing = guide.iosApp.signing!;
+    for (final source in [
+      signing.certificateP12,
+      signing.certificatePassword,
+      ...signing.provisioningProfiles,
+    ]) {
+      final path = (source as FileSecret).path;
+      expect(File(p.join(root.path, path)).existsSync(), isTrue, reason: path);
+    }
   });
 
   for (final page in pages) {
@@ -144,4 +206,56 @@ Set<String> _markdownHeadingSlugs(String markdown) {
     }
   }
   return slugs;
+}
+
+/// What a sync with `readonly: false` would have left in the vault for
+/// [target], with a certificate and profile under ids of Apple's making.
+Future<void> _seedVault(
+  VaultBackend backend,
+  AppleCertSyncTarget target,
+) async {
+  final vault = CertVault(backend: backend, passphrase: 'passphrase');
+  final type = target.certificateType.apiValue.toLowerCase();
+  final certPath = CertVault.appleCertPath(type, 'QX7R2K9D4M');
+  final p12Path = CertVault.appleP12Path(type, 'QX7R2K9D4M');
+  final profilePath = CertVault.appleProfilePath(
+    target.profileType.apiValue.toLowerCase(),
+    target.bundleId,
+  );
+  for (final path in [certPath, p12Path, '$p12Path.pass', profilePath]) {
+    await vault.writeBytes(path, Uint8List.fromList([1]));
+  }
+  await vault.writeMetadata(
+    certPath,
+    CertMetadata(
+      id: 'QX7R2K9D4M',
+      platform: VaultPlatform.apple,
+      kind: VaultEntryKind.appleCertificate,
+      identifier: target.bundleId,
+      displayName: 'Apple Distribution',
+      expiresAt: DateTime.utc(2027, 6),
+      teamId: target.teamId,
+      extra: {
+        'certificateType': target.certificateType.apiValue,
+        'p12Path': p12Path,
+        'p12PassPath': '$p12Path.pass',
+      },
+    ),
+  );
+  await vault.writeMetadata(
+    profilePath,
+    CertMetadata(
+      id: 'PROF',
+      platform: VaultPlatform.apple,
+      kind: VaultEntryKind.appleProfile,
+      identifier: target.bundleId,
+      displayName: target.profileName,
+      expiresAt: DateTime.utc(2027, 6),
+      teamId: target.teamId,
+      extra: {
+        'profileType': target.profileType.apiValue,
+        'certificateId': 'QX7R2K9D4M',
+      },
+    ),
+  );
 }
