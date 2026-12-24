@@ -539,6 +539,10 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     );
     return (code: ExitCode.invalidFile, uploaded: false);
   }
+  if (paddedVersionRefusal(version) case final why?) {
+    context.log('${pubspec.path}: $why');
+    return (code: ExitCode.invalidFile, uploaded: false);
+  }
   if (publishTo != null && publishTo.trim().isEmpty) {
     context.log('${pubspec.path} has an empty `publish_to:`');
     return (code: ExitCode.invalidFile, uploaded: false);

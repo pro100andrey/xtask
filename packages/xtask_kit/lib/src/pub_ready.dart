@@ -117,13 +117,8 @@ List<PubReadyIssue> inspectPubPackage(
     );
   } else if (rawVersion.trim().isEmpty) {
     issues.add(PubReadyIssue(pkg, 'empty `version:` in pubspec.yaml'));
-  } else if (rawVersion != rawVersion.trim()) {
-    issues.add(
-      PubReadyIssue(
-        pkg,
-        '`version:` `$rawVersion` must not have surrounding whitespace',
-      ),
-    );
+  } else if (paddedVersionRefusal(rawVersion) case final why?) {
+    issues.add(PubReadyIssue(pkg, why));
   } else {
     try {
       Version.parse(rawVersion);

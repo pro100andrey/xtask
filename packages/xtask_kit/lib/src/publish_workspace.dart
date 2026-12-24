@@ -142,7 +142,7 @@ List<_WorkspacePackage> _orderedWorkspace(
       final rawVersion = manifest.version;
       if (rawVersion is! String ||
           rawVersion.trim().isEmpty ||
-          rawVersion != rawVersion.trim()) {
+          paddedVersionRefusal(rawVersion) != null) {
         throw FormatException(
           '`$rawDir/pubspec.yaml` ($name) declares no valid `version:`',
         );

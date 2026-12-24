@@ -355,8 +355,12 @@ Future<int> verifyVersions(
         );
         continue;
       }
+      if (paddedVersionRefusal(rawVersion) case final why?) {
+        invalidManifests.add('$dir ($name): $why');
+        continue;
+      }
       pkgNames[dir] = name;
-      versions[dir] = Version.parse(rawVersion.trim());
+      versions[dir] = Version.parse(rawVersion);
     } on FormatException catch (error) {
       invalidManifests.add('$dir: invalid pubspec.yaml: ${error.message}');
     } on FileSystemException catch (error) {
@@ -576,9 +580,13 @@ Future<int> applyVersionBump(
       );
       return ExitCode.invalidFile;
     }
+    if (paddedVersionRefusal(rawVersion) case final why?) {
+      context.log('$dir: $why');
+      return ExitCode.invalidFile;
+    }
     final Version parsed;
     try {
-      parsed = Version.parse(rawVersion.trim());
+      parsed = Version.parse(rawVersion);
     } on FormatException catch (error) {
       context.log(
         '$dir: invalid `version:` `$rawVersion`: ${error.message}',

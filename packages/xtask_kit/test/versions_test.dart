@@ -80,6 +80,28 @@ void main() {
     }
   });
 
+  test(
+    'a `version:` with whitespace around it is refused, as pub does',
+    () async {
+      const manifest = 'name: app\nversion: " 1.2.3"\n';
+      writeFile('app/pubspec.yaml', manifest);
+
+      expect(
+        await verifyVersions(context(), packages: ['app']),
+        ExitCode.invalidFile,
+      );
+      expect(logged.join('\n'), contains('surrounding whitespace'));
+
+      logged.clear();
+      expect(
+        await applyVersionBump(context(), packages: ['app'], spec: 'patch'),
+        ExitCode.invalidFile,
+      );
+      expect(logged.join('\n'), contains('surrounding whitespace'));
+      expect(readFile('app/pubspec.yaml'), manifest);
+    },
+  );
+
   test('updatePubspecVersion preserves comments, BOM, CRLF, and updates '
       'internal constraints', () {
     const crlfSource =

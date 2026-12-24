@@ -261,6 +261,20 @@ See #issue-12 for details.
       remote.deleteSync(recursive: true);
     });
 
+    test(
+      'refuses a `version:` with whitespace around it, as pub does',
+      () async {
+        commit('"1.2.0 "');
+
+        expect(
+          await tagRelease(context(), 'packages/demo'),
+          ExitCode.invalidFile,
+        );
+        expect(said.join('\n'), contains('surrounding whitespace'));
+        expect(git(['tag', '--list']), isEmpty);
+      },
+    );
+
     test('tags the version at the commit, pushes it, and releases it with '
         'its changelog entry', () async {
       final sha = commit('1.2.0');

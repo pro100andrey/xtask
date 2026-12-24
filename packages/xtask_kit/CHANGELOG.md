@@ -25,6 +25,10 @@
   owner left there; a `.old` or `.new` carrying the mark, which an earlier
   version may have left, is named for you to remove. A leftover that cannot be
   removed no longer refuses the install.
+- A `version:` with whitespace around it (`version: "1.2.0 "`), which pub
+  refuses, is now refused (`2`) by `verifyVersions`, `bumpVersions`,
+  `applyVersionBump`, `publishToPub` and `tagRelease` as it already was by
+  `pubReady` and `publishWorkspace`.
 - A relative bump (`bumpVersions`, `applyVersionBump`, `parseNextVersion`,
   `nextVersion`) no longer drops the build number: an integer one is counted
   up (`1.2.3+45` to `1.2.4+46`), and any other is refused (`2`, or a

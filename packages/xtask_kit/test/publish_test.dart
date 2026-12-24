@@ -163,6 +163,17 @@ void main() {
       expect(asked.first, 'https://pub.dev demo');
     });
 
+    test(
+      'a `version:` with whitespace around it refuses, as pub does',
+      () async {
+        manifest(version: '"1.2.0 "');
+        expect(await run(), ExitCode.invalidFile);
+        expect(said.join('\n'), contains('surrounding whitespace'));
+        expect(asked, isEmpty);
+        expect(started, isEmpty);
+      },
+    );
+
     test('a CHANGELOG that does not name the version refuses', () async {
       write('packages/demo/CHANGELOG.md', '# Changelog\n\n## Unreleased\n');
       expect(await run(), ExitCode.taskFailed);

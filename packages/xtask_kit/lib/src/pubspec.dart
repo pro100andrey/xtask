@@ -20,6 +20,16 @@ Map<Object?, Object?> readPubspec(String text) =>
 /// What a package name is made of.
 final packageNamePattern = RegExp(r'^[a-z_][a-z0-9_]*$');
 
+/// Why [version], a manifest's `version:`, is refused for whitespace around
+/// it, or null where it has none.
+///
+/// Pub parses a version as written and takes no space, tab or newline around
+/// it, so no verb reads one by trimming it: that would bump, tag or publish
+/// from a manifest pub will not load.
+String? paddedVersionRefusal(String version) => version == version.trim()
+    ? null
+    : '`version:` `$version` must not have surrounding whitespace';
+
 /// A package's `pubspec.yaml`, parsed once for whoever asks it for its name,
 /// version or registry.
 ///

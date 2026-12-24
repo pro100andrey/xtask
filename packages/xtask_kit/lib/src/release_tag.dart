@@ -144,6 +144,10 @@ Future<int> tagRelease(
     );
     return ExitCode.invalidFile;
   }
+  if (paddedVersionRefusal(version) case final why?) {
+    context.log('${at}pubspec.yaml of $commit: $why');
+    return ExitCode.invalidFile;
+  }
   final release = '$name $version';
   if (_versionRefusal(
         pattern: pattern,
