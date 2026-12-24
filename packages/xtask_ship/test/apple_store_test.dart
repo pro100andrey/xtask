@@ -170,9 +170,11 @@ void main() {
     Future<int> Function(List<String> argv, {Map<String, String>? env})? onRun,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
+    String? Function(String name)? locate,
+    Map<String, String> env = const {},
   }) => VerbContext(
     args: const [],
-    env: const {},
+    env: env,
     root: tempRoot.path,
     workingDirectory: tempRoot.path,
     log: (logs ?? <String>[]).add,
@@ -221,7 +223,7 @@ void main() {
           env,
           unsetEnv,
           includeParentEnvironment = true,
-        }) => '/usr/bin/$name',
+        }) => locate == null ? '/usr/bin/$name' : locate(name),
   );
 
   AppStoreConnectReleaseClient makeReleaseClient(
@@ -2909,6 +2911,477 @@ void main() {
           );
         },
       );
+    });
+  });
+
+  group('what a shared helper must not change', () {
+    ({ShipHttpTransport transport, List<String> requests, List<Object?> bodies})
+    recorded(Future<ShipHttpResponse?> Function(ShipHttpRequest) answer) {
+      final requests = <String>[];
+      final bodies = <Object?>[];
+      return (
+        transport: (req) async {
+          requests.add('${req.method} ${req.uri.path}');
+          bodies.add(
+            req.bodyBytes == null
+                ? null
+                : jsonDecode(utf8.decode(req.bodyBytes!)),
+          );
+          return await answer(req) ?? _okResponse(req);
+        },
+        requests: requests,
+        bodies: bodies,
+      );
+    }
+
+    ShipHttpResponse localizations(String type, Map<String, String> ids) =>
+        _jsonResponse({
+          'data': [
+            for (final MapEntry(key: locale, value: id) in ids.entries)
+              {
+                'type': type,
+                'id': id,
+                'attributes': {'locale': locale},
+              },
+          ],
+        });
+
+    const notes = InlineReleaseNotes({
+      'fr-FR': 'fr',
+      'de-DE': 'de',
+      'en-US': 'en',
+    });
+
+    Map<String, Object?> patchOf(String type, String id, String whatsNew) => {
+      'data': {
+        'type': type,
+        'id': id,
+        'attributes': {'whatsNew': whatsNew},
+      },
+    };
+
+    Map<String, Object?> postOf(
+      String type,
+      String relationship,
+      String parentType,
+      String parentId,
+    ) => {
+      'data': {
+        'type': type,
+        'attributes': {'locale': 'de-DE', 'whatsNew': 'de'},
+        'relationships': {
+          relationship: {
+            'data': {'type': parentType, 'id': parentId},
+          },
+        },
+      },
+    };
+
+    test('TestFlight localizations are written in locale order, under the '
+        'build', () async {
+      const type = 'betaBuildLocalizations';
+      final f = recorded(
+        (req) async => req.method == 'GET'
+            ? localizations(type, {'en-US': 'loc-en', 'fr-FR': 'loc-fr'})
+            : null,
+      );
+      await makeReleaseClient(f.transport).configureTestFlight(
+        makeContext(),
+        buildId: 'build-1',
+        version: '1.0.0',
+        options: const TestFlightOptions(releaseNotes: notes),
+      );
+      expect(f.requests, [
+        'GET /v1/builds/build-1/$type',
+        'POST /v1/$type',
+        'PATCH /v1/$type/loc-en',
+        'PATCH /v1/$type/loc-fr',
+      ]);
+      expect(f.bodies.sublist(1), [
+        postOf(type, 'build', 'builds', 'build-1'),
+        patchOf(type, 'loc-en', 'en'),
+        patchOf(type, 'loc-fr', 'fr'),
+      ]);
+    });
+
+    test('App Store localizations are written in locale order, under the '
+        'version', () async {
+      const type = 'appStoreVersionLocalizations';
+      final f = recorded((req) async {
+        if (req.uri.path == '/v1/apps/app-1/appStoreVersions') {
+          return _jsonResponse({
+            'data':
+                req.uri.queryParameters.containsKey(
+                  'filter[appVersionState]',
+                )
+                ? <Object?>[]
+                : [
+                    _appVersion('v-old', '1.0.0', 'READY_FOR_DISTRIBUTION'),
+                    _appVersion('ok', '2.0.0', 'PREPARE_FOR_SUBMISSION'),
+                  ],
+          });
+        }
+        return req.method == 'GET'
+            ? localizations(type, {'en-US': 'loc-en', 'fr-FR': 'loc-fr'})
+            : null;
+      });
+      await makeReleaseClient(f.transport).prepareAppStoreRelease(
+        makeContext(),
+        appId: 'app-1',
+        buildId: 'build-1',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(releaseNotes: notes),
+      );
+      final from = f.requests.indexOf('GET /v1/appStoreVersions/ok/$type');
+      expect(f.requests.sublist(from), [
+        'GET /v1/appStoreVersions/ok/$type',
+        'POST /v1/$type',
+        'PATCH /v1/$type/loc-en',
+        'PATCH /v1/$type/loc-fr',
+      ]);
+      expect(f.bodies.sublist(from + 1), [
+        postOf(type, 'appStoreVersion', 'appStoreVersions', 'ok'),
+        patchOf(type, 'loc-en', 'en'),
+        patchOf(type, 'loc-fr', 'fr'),
+      ]);
+    });
+
+    test('a localization id that is no id is refused under its own name', () {
+      final f = recorded(
+        (req) async => req.method == 'GET'
+            ? localizations('betaBuildLocalizations', {'en-US': '..'})
+            : null,
+      );
+      return expectLater(
+        makeReleaseClient(f.transport, contract: false).configureTestFlight(
+          makeContext(),
+          buildId: 'build-1',
+          version: '1.0.0',
+          options: const TestFlightOptions(releaseNotes: notes),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.message,
+            'message',
+            contains('betaBuildLocalizationId'),
+          ),
+        ),
+      );
+    });
+
+    ShipHttpResponse forbidden() => _jsonResponse({
+      'errors': [
+        {
+          'status': '403',
+          'code': 'FORBIDDEN',
+          'title': 'Not authorized',
+          'detail': 'no',
+        },
+      ],
+    }, status: 403);
+
+    final refused = throwsA(
+      isA<ShipHttpException>().having((e) => e.statusCode, 'status', 403),
+    );
+
+    test('only a 404 means there is no beta review submission', () async {
+      final f = recorded(
+        (req) async => req.method == 'GET' ? forbidden() : null,
+      );
+      await expectLater(
+        makeReleaseClient(f.transport).configureTestFlight(
+          makeContext(),
+          buildId: 'build-1',
+          version: '1.0.0',
+          options: const TestFlightOptions(distributeExternal: true),
+        ),
+        refused,
+      );
+      expect(f.requests, ['GET /v1/builds/build-1/betaAppReviewSubmission']);
+    });
+
+    test('only a 404 means there is no phased release', () async {
+      final f = recorded((req) async {
+        if (req.uri.path.endsWith('/appStoreVersionPhasedRelease')) {
+          return forbidden();
+        }
+        if (req.method == 'GET') {
+          return _jsonResponse({'data': <Object?>[]});
+        }
+        return null;
+      });
+      await expectLater(
+        makeReleaseClient(f.transport).prepareAppStoreRelease(
+          makeContext(),
+          appId: 'app-1',
+          buildId: 'build-1',
+          platform: ApplePlatform.ios,
+          version: '2.0.0',
+          options: const AppStoreReleaseOptions(phasedRelease: true),
+        ),
+        refused,
+      );
+      expect(
+        f.requests.last,
+        'GET /v1/appStoreVersions/ok/appStoreVersionPhasedRelease',
+      );
+    });
+
+    for (final (status, matcher) in [
+      (404, completes),
+      (403, refused),
+    ]) {
+      test('a $status for the beta detail while export compliance '
+          'clears', () async {
+        final f = recorded((req) async {
+          if (req.uri.path.endsWith('/buildBetaDetail')) {
+            return status == 404 ? _notFound() : forbidden();
+          }
+          if (req.method == 'GET') {
+            return _jsonResponse({
+              'data': {
+                'type': 'builds',
+                'id': 'build-1',
+                'attributes': {'version': '1', 'processingState': 'VALID'},
+              },
+            });
+          }
+          return null;
+        });
+        await expectLater(
+          makeReleaseClient(f.transport).ensureExportCompliance(
+            makeContext(),
+            buildId: 'build-1',
+            answer: false,
+            required: true,
+            waits: const [Duration.zero, Duration.zero],
+            sleep: (_) async {},
+          ),
+          matcher,
+        );
+        expect(
+          f.requests.where((r) => r.endsWith('buildBetaDetail')),
+          hasLength(1),
+        );
+      });
+    }
+
+    const uploadApp = AppleApp(
+      bundleId: 'com.example.app',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.ios,
+      appleId: '123456789',
+      ascApiKey: apiKeySpec,
+    );
+
+    ShipHttpResponse validBuild() => _jsonResponse({
+      'data': [
+        {
+          'type': 'builds',
+          'id': 'build-42',
+          'attributes': {'version': '42', 'processingState': 'VALID'},
+        },
+      ],
+    });
+
+    Future<int> run(
+      VerbContext context,
+      ShipHttpTransport transport, {
+      AppleApp app = uploadApp,
+      TestFlightOptions testFlight = const TestFlightOptions(
+        betaGroups: ['grp-1'],
+        waits: [Duration.zero],
+      ),
+      ShipHost? host,
+    }) {
+      final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+      _writeValidIpa(ipa);
+      return uploadToAppStore(
+        context,
+        app,
+        artifactPath: ipa.path,
+        version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+        testFlight: testFlight,
+        host: host ?? ShipHost.fake(isMacOS: true),
+        connection: AscConnection(
+          transport: transport,
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+        ),
+      );
+    }
+
+    /// Answers the build and its beta group, noting each request.
+    ShipHttpTransport postUpload(
+      List<String> requests, {
+      void Function(ShipHttpRequest)? on,
+    }) => checkedAsc((req) async {
+      requests.add('${req.method} ${req.uri.path}');
+      on?.call(req);
+      if (req.uri.path == '/v1/builds') {
+        return validBuild();
+      }
+      if (req.uri.path == '/v1/betaGroups') {
+        return _jsonResponse({
+          'data': [
+            {
+              'type': 'betaGroups',
+              'id': 'grp-1',
+              'attributes': {'name': 'QA'},
+            },
+          ],
+        });
+      }
+      return _okResponse(req);
+    });
+
+    test('the private key is masked in the CI log before anything is '
+        'sent', () async {
+      final logs = <String>[];
+      final maskedAtFirstRequest = <bool>[];
+      final code = await run(
+        makeContext(logs: logs, env: const {'GITHUB_ACTIONS': 'true'}),
+        postUpload(
+          [],
+          on: (_) => maskedAtFirstRequest.add(
+            logs.any((line) => line.startsWith('::add-mask::')),
+          ),
+        ),
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(maskedAtFirstRequest.first, isTrue);
+    });
+
+    test('a post-upload failure that carries the key is logged without '
+        'it', () async {
+      final logs = <String>[];
+      final code = await run(
+        makeContext(logs: logs),
+        (req) async => throw StateError(resolvedKey.privateKeyPem),
+      );
+      expect(code, ExitCode.continuationFailed);
+      expect(logs.join('\n'), contains('post-upload step failed'));
+      expect(logs.join('\n'), isNot(contains('SECRET_KEY_BODY')));
+    });
+
+    test('without xcrun the app is still looked up, and nothing is '
+        'run', () async {
+      final requests = <String>[];
+      final commands = <_RecordedCmd>[];
+      final code = await run(
+        makeContext(commands: commands, locate: (_) => null),
+        checkedAsc((req) async {
+          requests.add('${req.method} ${req.uri.path}');
+          return _jsonResponse({
+            'data': [
+              {
+                'type': 'apps',
+                'id': '123456789',
+                'attributes': {'bundleId': 'com.example.app'},
+              },
+            ],
+          });
+        }),
+        app: const AppleApp(
+          bundleId: 'com.example.app',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.ios,
+          ascApiKey: apiKeySpec,
+        ),
+      );
+      expect(code, ExitCode.missingTool);
+      expect(requests, ['GET /v1/apps']);
+      expect(commands, isEmpty);
+    });
+
+    test('an interrupt between the upload and the first post-upload step '
+        'answers 4 with nothing sent', () async {
+      var interrupted = false;
+      final logs = <String>[];
+      final requests = <String>[];
+      final context = VerbContext(
+        args: const [],
+        env: const {},
+        root: tempRoot.path,
+        workingDirectory: tempRoot.path,
+        isInterrupted: () => interrupted,
+        log: (line) {
+          logs.add(line);
+          interrupted |= line.startsWith('App Store Connect upload succeeded');
+        },
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async => ExitCode.success,
+        locateWith:
+            (
+              name, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+            }) => '/usr/bin/$name',
+      );
+      final code = await run(context, postUpload(requests));
+      expect(code, ExitCode.continuationFailed);
+      expect(requests, isEmpty);
+      expect(logs.last, contains('post-upload configuration was interrupted'));
+    });
+
+    test('an interrupt after the last post-upload step answers 4', () async {
+      var interrupted = false;
+      final logs = <String>[];
+      final code = await run(
+        makeContext(
+          logs: logs,
+          // The line the last step ends with: no request follows it.
+          isInterrupted: () =>
+              interrupted |= logs.any((l) => l.contains('is VALID')),
+        ),
+        postUpload([]),
+        testFlight: const TestFlightOptions(waits: [Duration.zero]),
+      );
+      expect(code, ExitCode.continuationFailed);
+      expect(logs.last, contains('post-upload step was interrupted'));
+    });
+
+    test('a client the upload opened itself stays open until the post-upload '
+        'steps end', () async {
+      final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+      _writeValidIpa(ipa);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add('${request.method} ${request.uri.path}');
+        await request.drain<void>();
+        request.response.headers.contentType = ContentType.json;
+        request.response.add(validBuild().bodyBytes);
+        await request.response.close();
+      });
+      final logs = <String>[];
+      final code = await uploadToAppStore(
+        makeContext(logs: logs),
+        uploadApp,
+        artifactPath: ipa.path,
+        version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+        testFlight: const TestFlightOptions(waits: [Duration.zero]),
+        host: ShipHost.fake(isMacOS: true),
+        connection: AscConnection(
+          baseUri: Uri.parse('http://127.0.0.1:${server.port}/v1'),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+        ),
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(requests, ['GET /v1/builds']);
     });
   });
 }

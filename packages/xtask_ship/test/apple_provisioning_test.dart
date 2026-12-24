@@ -1146,5 +1146,38 @@ void main() {
         await prov.deleteProfile(makeContext(), 'PROF404');
       },
     );
+
+    test('a delete refused with anything but 404 is a failure', () async {
+      const key = ResolvedAscApiKey(
+        keyId: 'KEY123',
+        issuerId: 'issuer-1',
+        privateKeyPem:
+            '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+      );
+      final prov = AppleProvisioningClient(
+        AscApiClient(
+          key: key,
+          signer: _FakeEs256Signer(),
+          transport: (request) async => _jsonResponse({
+            'errors': [
+              {
+                'status': '403',
+                'code': 'FORBIDDEN',
+                'title': 'Not authorized',
+                'detail': 'no',
+              },
+            ],
+          }, statusCode: 403),
+        ),
+      );
+      final refused = throwsA(
+        isA<ShipHttpException>().having((e) => e.statusCode, 'status', 403),
+      );
+      await expectLater(
+        prov.revokeCertificate(makeContext(), 'CERT403'),
+        refused,
+      );
+      await expectLater(prov.deleteProfile(makeContext(), 'PROF403'), refused);
+    });
   });
 }
