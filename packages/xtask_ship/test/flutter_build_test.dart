@@ -370,15 +370,17 @@ void main() {
   test('skipBuild does not let bad options through', () async {
     Directory(p.join(root.path, 'A.app')).createSync();
     expect(
-      await buildMacosDmg(
+      await buildMacosArchive(
         context(),
         _macos,
         outputPath: 'o.dmg',
-        appBundlePath: 'A.app',
-        skipBuild: true,
-        signingIdentity: 'Developer ID Application: A',
         options: const FlutterBuildOptions(dartDefines: {'a=b': '1'}),
         host: _mac,
+        sign: const MacosSignOptions(
+          appBundlePath: 'A.app',
+          skipBuild: true,
+          signingIdentity: 'Developer ID Application: A',
+        ),
       ),
       ExitCode.invalidFile,
     );

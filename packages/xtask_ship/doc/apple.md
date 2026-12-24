@@ -95,9 +95,15 @@ target has to be set up for manual signing in Xcode first.
 ## macOS
 
 `appleBuildMacosPkg` builds a `.pkg` for the Mac App Store;
-`appleBuildMacosDmg` a `.dmg` or `.zip` for distributing yourself, which
-then needs notarizing. Both build the app with `flutter build macos` (or
-take an `appBundlePath` and `skipBuild: true`), then sign it.
+`appleBuildMacosArchive` a `.dmg` or `.zip` for distributing yourself, which
+then needs notarizing. Both build the app with `flutter build macos`, then
+sign it. How the app is come by and signed goes in
+`sign: MacosSignOptions(…)`, for either verb: `appBundlePath` and
+`skipBuild: true` to pack what is already built, `signingIdentity`,
+`entitlementsPath`, `nestedEntitlements` and `hardenedRuntime`. The `.pkg`
+also needs an `installerIdentity` and signs the app only when an identity is
+known; the `.dmg` and `.zip` need a `signingIdentity`. Both come from
+`AppleApp.signing` when not given.
 
 The app is signed from the inside out, never with `codesign --deep`: every
 Mach-O binary, framework version, XPC service, app extension and helper app
@@ -199,7 +205,7 @@ with `2`). xtask never answers "no encryption" for you.
 ## Example
 
 ```dart
-'build-dmg': appleBuildMacosDmg(
+'build-dmg': appleBuildMacosArchive(
   macApp,
   outputPath: 'build/MyApp.dmg',
   buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),

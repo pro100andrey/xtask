@@ -222,6 +222,38 @@ final class IosExportOptions {
   final bool manageAppVersionAndBuildNumber;
 }
 
+/// How the `.app` of a macOS package is come by and code-signed.
+final class MacosSignOptions {
+  /// Creates [MacosSignOptions].
+  const MacosSignOptions({
+    this.appBundlePath,
+    this.skipBuild = false,
+    this.signingIdentity,
+    this.entitlementsPath,
+    this.nestedEntitlements = const {},
+    this.hardenedRuntime = true,
+  });
+
+  /// The `.app` to sign and pack; found in the project's build output when
+  /// null.
+  final String? appBundlePath;
+
+  /// Whether to pack what is already built, without `flutter build macos`.
+  final bool skipBuild;
+
+  /// `codesign` identity of the app; the one of [AppleApp.signing] when null.
+  final String? signingIdentity;
+
+  /// Entitlements file of the app; the app keeps its own when null.
+  final String? entitlementsPath;
+
+  /// Entitlements files of nested bundles, by path inside the app or by name.
+  final Map<String, String> nestedEntitlements;
+
+  /// Whether to sign with `--options runtime`.
+  final bool hardenedRuntime;
+}
+
 /// Declarative descriptor of an iOS or macOS application to build, sign,
 /// notarize, or upload to App Store Connect.
 final class AppleApp {

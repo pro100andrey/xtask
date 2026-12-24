@@ -18,7 +18,7 @@ the verb runs and put on disk only inside the task's scratch directory.
 | Verb | What it does | Details |
 | --- | --- | --- |
 | `appleBuildIpa` | A signed iOS `.ipa`, built with `flutter build ipa` or `xcodebuild` inside a temporary keychain. | [doc/apple.md](doc/apple.md) |
-| `appleBuildMacosPkg`, `appleBuildMacosDmg` | A macOS app signed from the inside out, packaged as a Mac App Store `.pkg`, or as a `.dmg` or `.zip` for direct download. | [doc/apple.md](doc/apple.md#macos) |
+| `appleBuildMacosPkg`, `appleBuildMacosArchive` | A macOS app signed from the inside out, packaged as a Mac App Store `.pkg`, or as a `.dmg` or `.zip` for direct download. | [doc/apple.md](doc/apple.md#macos) |
 | `appleNotarize` | A macOS artifact notarized with `notarytool`, then stapled. | [doc/apple.md](doc/apple.md#notarization) |
 | `appStoreUpload` | An `.ipa` or `.pkg` uploaded to App Store Connect, then handed to TestFlight testers or prepared as an App Store release. | [doc/apple.md](doc/apple.md#app-store-connect) |
 | `androidBuildBundle`, `androidBuildApk` | A signed release `.aab` or `.apk`, with the keystore present only while the build runs. | [doc/android.md](doc/android.md) |

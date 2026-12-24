@@ -63,7 +63,10 @@ void main() {
           appleApp,
           outputPkgPath: 'build/demo.pkg',
         ),
-        'apple-dmg': appleBuildMacosDmg(appleApp, outputPath: 'build/demo.dmg'),
+        'apple-dmg': appleBuildMacosArchive(
+          appleApp,
+          outputPath: 'build/demo.dmg',
+        ),
         'apple-notarize': appleNotarize(
           'build/demo.dmg',
           const NotarizationOptions(ascApiKey: AscApiKey.env()),

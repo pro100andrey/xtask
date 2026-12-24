@@ -1020,7 +1020,7 @@ void main() {
     });
   });
 
-  group('buildMacosMasPkg & buildMacosDmg', () {
+  group('buildMacosMasPkg & buildMacosArchive', () {
     Directory createBuiltMacApp({String? flavor}) {
       final configDir = flavor == null ? 'Release' : 'Release-$flavor';
       final appDir = Directory(
@@ -1056,9 +1056,11 @@ void main() {
         app,
         outputPkgPath: 'dist/MyApp.pkg',
         installerIdentity: '3rd Party Mac Developer Installer: Example',
-        signingIdentity: '3rd Party Mac Developer Application: Example',
         version: const AppVersion(versionName: '1.4.0', buildNumber: 12),
         host: ShipHost.fake(isMacOS: true),
+        sign: const MacosSignOptions(
+          signingIdentity: '3rd Party Mac Developer Application: Example',
+        ),
       )(ctx);
 
       expect(code, ExitCode.success);
@@ -1087,7 +1089,7 @@ void main() {
       ]);
     });
 
-    test('buildMacosDmg creates signed .dmg or .zip via ditto', () async {
+    test('buildMacosArchive creates signed .dmg or .zip via ditto', () async {
       final appBundle = createBuiltMacApp();
       const app = AppleApp(
         bundleId: 'com.example.mac',
@@ -1098,13 +1100,15 @@ void main() {
 
       // DMG flow
       final dmgCmds = <_RecordedCmd>[];
-      final dmgCode = await appleBuildMacosDmg(
+      final dmgCode = await appleBuildMacosArchive(
         app,
         outputPath: 'dist/MyApp.dmg',
         volumeName: 'MyApp Installer',
-        skipBuild: true,
-        signingIdentity: 'Developer ID Application: Example',
         host: ShipHost.fake(isMacOS: true),
+        sign: const MacosSignOptions(
+          skipBuild: true,
+          signingIdentity: 'Developer ID Application: Example',
+        ),
       )(makeContext(commands: dmgCmds));
       expect(dmgCode, ExitCode.success);
       final hdiutilCmd = dmgCmds.singleWhere((c) => c.argv.first == 'hdiutil');
@@ -1130,13 +1134,15 @@ void main() {
 
       // ZIP flow
       final zipCmds = <_RecordedCmd>[];
-      final zipCode = await buildMacosDmg(
+      final zipCode = await buildMacosArchive(
         makeContext(commands: zipCmds),
         app,
         outputPath: 'dist/MyApp.zip',
-        skipBuild: true,
-        signingIdentity: 'Developer ID Application: Example',
         host: ShipHost.fake(isMacOS: true),
+        sign: const MacosSignOptions(
+          skipBuild: true,
+          signingIdentity: 'Developer ID Application: Example',
+        ),
       );
       expect(zipCode, ExitCode.success);
       expect(zipCmds.where((c) => c.argv.first == 'hdiutil'), isEmpty);
@@ -1166,9 +1172,11 @@ void main() {
           makeContext(commands: pkgCmds),
           flavoredApp,
           outputPkgPath: 'dist/MyApp-prod.pkg',
-          skipBuild: true,
           installerIdentity: '3rd Party Mac Developer Installer: Example',
           host: ShipHost.fake(isMacOS: true),
+          sign: const MacosSignOptions(
+            skipBuild: true,
+          ),
         ),
         ExitCode.success,
       );
@@ -1177,13 +1185,15 @@ void main() {
 
       final dmgCmds = <_RecordedCmd>[];
       expect(
-        await buildMacosDmg(
+        await buildMacosArchive(
           makeContext(commands: dmgCmds),
           flavoredApp,
           outputPath: 'dist/MyApp-prod.dmg',
-          skipBuild: true,
-          signingIdentity: 'Developer ID Application: Example',
           host: ShipHost.fake(isMacOS: true),
+          sign: const MacosSignOptions(
+            skipBuild: true,
+            signingIdentity: 'Developer ID Application: Example',
+          ),
         ),
         ExitCode.success,
       );
@@ -1197,14 +1207,16 @@ void main() {
       // Non-.dmg outputPath with format: dmg fails pre-flight.
       final badDmgCmds = <_RecordedCmd>[];
       expect(
-        await buildMacosDmg(
+        await buildMacosArchive(
           makeContext(commands: badDmgCmds),
           flavoredApp,
           outputPath: 'dist/MyApp-prod.archive',
           format: MacosArchiveFormat.dmg,
-          skipBuild: true,
-          signingIdentity: 'Developer ID Application: Example',
           host: ShipHost.fake(isMacOS: true),
+          sign: const MacosSignOptions(
+            skipBuild: true,
+            signingIdentity: 'Developer ID Application: Example',
+          ),
         ),
         ExitCode.invalidFile,
       );
@@ -1329,11 +1341,13 @@ void main() {
               outputPkgPath: 'dist/MyApp.pkg',
               version: version,
               options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
-              signingIdentity: signed ? null : identity,
               installerIdentity: signed ? null : installer,
-              entitlementsPath: 'app.entitlements',
               host: mac,
               homeDirectory: fakeHome,
+              sign: MacosSignOptions(
+                signingIdentity: signed ? null : identity,
+                entitlementsPath: 'app.entitlements',
+              ),
             ),
           ),
           [
@@ -1359,16 +1373,18 @@ void main() {
           final output = p.join(tempRoot.path, 'dist', 'MyApp.$extension');
           expect(
             await steps(
-              (context) => buildMacosDmg(
+              (context) => buildMacosArchive(
                 context,
                 signed ? signedApp : app,
                 outputPath: 'dist/MyApp.$extension',
                 version: version,
                 options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
-                signingIdentity: signed ? null : identity,
-                entitlementsPath: 'app.entitlements',
                 host: mac,
                 homeDirectory: fakeHome,
+                sign: MacosSignOptions(
+                  signingIdentity: signed ? null : identity,
+                  entitlementsPath: 'app.entitlements',
+                ),
               ),
             ),
             [
@@ -1423,12 +1439,14 @@ void main() {
                 installerIdentity: 'Installer: Given',
                 host: mac,
               )
-            : await buildMacosDmg(
+            : await buildMacosArchive(
                 context,
                 app,
                 outputPath: 'dist/MyApp.dmg',
-                signingIdentity: 'Developer ID Application: Given',
                 host: mac,
+                sign: const MacosSignOptions(
+                  signingIdentity: 'Developer ID Application: Given',
+                ),
               );
         expect(code, ExitCode.taskFailed, reason: failing);
         expect(commands.last.argv.first, failing);
@@ -1444,17 +1462,21 @@ void main() {
           makeContext(logs: logs),
           app,
           outputPkgPath: 'dist/MyApp.pkg',
-          entitlementsPath: 'missing.entitlements',
           host: mac,
+          sign: const MacosSignOptions(
+            entitlementsPath: 'missing.entitlements',
+          ),
         );
         expect(logs.single, contains('requires an installerIdentity'));
         logs.clear();
-        await buildMacosDmg(
+        await buildMacosArchive(
           makeContext(logs: logs),
           app,
           outputPath: 'dist/MyApp.dmg',
-          entitlementsPath: 'missing.entitlements',
           host: mac,
+          sign: const MacosSignOptions(
+            entitlementsPath: 'missing.entitlements',
+          ),
         );
         expect(logs.single, contains('entitlements file'));
       },
