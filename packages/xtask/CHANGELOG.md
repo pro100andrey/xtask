@@ -13,6 +13,12 @@
   directory, environment, stdin) and answers from a script. A call the script
   does not answer throws.
 
+- `VerbContext.cleanup` runs a program after Ctrl-C or `SIGTERM` too, under a
+  time limit (10 seconds unless `timeout:` says otherwise), and answers its
+  exit code and output; a program that cannot be started is an answer, not an
+  exception. `cleanupWith:` stands behind it in a context built by hand, and
+  `RecordingVerbContext` records such calls in `cleanups`.
+
 ### Fixed
 
 - The schema refuses a `produced-by:` of blanks only, as the parser does.

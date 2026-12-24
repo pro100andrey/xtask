@@ -308,8 +308,9 @@ final class Executor {
   /// When one is: nothing more starts, every process the run started — a
   /// `run:` body, a member of an `each:` under `-j`, a program a verb started
   /// — is asked to stop with SIGTERM and made to after a grace, a verb itself
-  /// is waited for, and the run answers [bySignal]. Without this the
-  /// process died where it stood and left them all running, orphaned.
+  /// is waited for, with what it starts through [VerbContext.cleanup], and
+  /// the run answers [bySignal]. Without this the process died where it stood
+  /// and left them all running, orphaned.
   final Interruption? interruption;
 
   /// How the summary and the headings are drawn: the one copy, handed to
@@ -1418,6 +1419,57 @@ final class Executor {
       return resolver.resolve(name, from: directory);
     }
 
+    // Apart from `captureProcess` in the two things it must not do: give up
+    // once the run has been told to stop, and be stopped by that.
+    Future<Captured> cleanupProcess(
+      List<String> argv, {
+      String? workingDirectory,
+      Map<String, String>? env,
+      Iterable<String>? unsetEnv,
+      bool includeParentEnvironment = true,
+      Duration? timeout,
+      String? stdin,
+    }) async {
+      try {
+        final (
+          :executable,
+          :arguments,
+          :directory,
+          :environment,
+          :runInShell,
+        ) = _prepareForVerb(
+          body,
+          argv,
+          workingDirectory,
+          env: env,
+          unsetEnv: unsetEnv,
+          includeParentEnvironment: includeParentEnvironment,
+          scratchDirectories: activeScratchDirectories(context),
+        );
+        return await starter.capture(
+          executable,
+          arguments,
+          workingDirectory: directory,
+          environment: environment,
+          runInShell: runInShell,
+          timeout: timeout,
+          stdin: stdin,
+        );
+      } on RunFailure catch (refusal) {
+        return (exitCode: refusal.code, stdout: '', stderr: refusal.message);
+      } on ProcessException catch (failure) {
+        // Its message alone: the arguments, which the whole text repeats, are
+        // where a password is.
+        return (
+          exitCode: ExitCode.taskFailed,
+          stdout: '',
+          stderr:
+              'task `${body.task.name}`: `${argv.first}` could not be '
+              'started: ${failure.message}',
+        );
+      }
+    }
+
     context = VerbContext(
       args: body.arguments,
       env: body.environment,
@@ -1480,6 +1532,7 @@ final class Executor {
             stdin: stdin,
             echo: true,
           ),
+      cleanupWith: cleanupProcess,
       locate: locateExecutable,
       locateWith: locateExecutable,
     );

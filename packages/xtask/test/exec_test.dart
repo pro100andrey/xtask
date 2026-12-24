@@ -164,6 +164,9 @@ final class FakeStarter implements ProcessStarter {
   /// Executables run through `capture`, in order.
   final captured = <Started>[];
 
+  /// Executables whose capture was given a reason to stop early, by name.
+  final stoppableCaptures = <String>[];
+
   /// Executables whose capture was shown as well as kept, by name.
   final echoed = <String>[];
 
@@ -180,6 +183,17 @@ final class FakeStarter implements ProcessStarter {
     String? stdin,
   }) async {
     final name = p.basename(executable);
+    if (until != null) {
+      stoppableCaptures.add(name);
+    }
+    if (refuses.contains(name)) {
+      throw ProcessException(
+        executable,
+        arguments,
+        'No such file or directory',
+        2,
+      );
+    }
     if (echo != null) {
       echoed.add(name);
     }
@@ -2419,6 +2433,121 @@ void main() {
         ProcessStarter.interrupted,
       ]);
       expect(starter.started, isEmpty);
+      expect(starter.captured, isEmpty);
+    });
+
+    test('a verb gives back what it took through `cleanup`, after the signal '
+        'too, and a second signal stops nothing', () async {
+      final interruption = Interruption();
+      final gate = Completer<void>();
+      final codes = <int>[];
+      starter = FakeStarter()..prints['security'] = ('gone', '');
+      final running = runFile(
+        'version: 1\ntasks:\n  v: {desc: b, do: release}\n',
+        'v',
+        interruption: interruption,
+        environment: const {'PATH': '/bin', 'KEPT': 'yes'},
+        verbs: {
+          'release': (context) async {
+            await gate.future;
+            final given = await context.cleanup(
+              ['security', 'delete-keychain'],
+              env: {'ADDED': 'also'},
+            );
+            expect(given.stdout, 'gone');
+            codes
+              ..add(given.exitCode)
+              ..add(await context.run(['ruff']))
+              ..add((await context.capture(['ruff'])).exitCode)
+              ..add((await context.tee(['ruff'])).exitCode);
+            return ExitCode.success;
+          },
+        },
+      );
+      await pumpEventQueue();
+      interruption
+        ..receive(2, 'SIGINT')
+        ..receive(15, 'SIGTERM');
+      gate.complete();
+
+      expect(await running, 130);
+      expect(codes, [
+        ExitCode.success,
+        ProcessStarter.interrupted,
+        ProcessStarter.interrupted,
+        ProcessStarter.interrupted,
+      ]);
+      expect(starter.started, isEmpty);
+      final call = starter.captured.single;
+      expect(call.executable, '/bin/security');
+      expect(call.arguments, ['delete-keychain']);
+      expect(call.timeout, VerbContext.defaultCleanupTimeout);
+      expect(call.environment, containsPair('KEPT', 'yes'));
+      expect(call.environment, containsPair('ADDED', 'also'));
+      expect(starter.stoppableCaptures, isEmpty);
+    });
+
+    test('a `cleanup` that cannot be started is an answer, and the next one '
+        'still runs', () async {
+      final answers = <Captured>[];
+      starter = FakeStarter()..refuses.add('gone-away');
+      final code = await runFile(
+        'version: 1\ntasks:\n  v: {desc: b, do: release}\n',
+        'v',
+        verbs: {
+          'release': (context) async {
+            for (final argv in [
+              ['missing-tool'],
+              ['gone-away', 'secret-password'],
+              <String>[],
+              ['security'],
+            ]) {
+              answers.add(await context.cleanup(argv));
+            }
+            answers.add(
+              await context.cleanup(['security'], workingDirectory: '../..'),
+            );
+            return ExitCode.success;
+          },
+        },
+      );
+
+      expect(code, ExitCode.success);
+      expect(
+        [for (final answer in answers) answer.exitCode],
+        [
+          ExitCode.missingTool,
+          ExitCode.taskFailed,
+          ExitCode.invalidFile,
+          ExitCode.success,
+          ExitCode.invalidFile,
+        ],
+      );
+      expect(answers[0].stderr, contains('missing-tool'));
+      expect(answers[1].stderr, contains('could not be started'));
+      expect(answers[1].stderr, isNot(contains('secret-password')));
+      expect(starter.captured, hasLength(1));
+    });
+
+    test('`cleanup` keeps a batch file from reading an argument', () async {
+      Captured? refused;
+      await runFile(
+        'version: 1\ntasks:\n  v: {desc: b, do: release}\n',
+        'v',
+        resolver: ExecutableResolver(
+          environment: const {'PATH': r'C:\bin', 'PATHEXT': '.BAT'},
+          windows: true,
+          isRunnable: (path) => path.toLowerCase().endsWith('.bat'),
+        ),
+        verbs: {
+          'release': (context) async {
+            refused = await context.cleanup(['security', 'a&b']);
+            return ExitCode.success;
+          },
+        },
+      );
+      expect(refused!.exitCode, ExitCode.invalidFile);
+      expect(refused!.stderr, contains('batch file'));
       expect(starter.captured, isEmpty);
     });
 

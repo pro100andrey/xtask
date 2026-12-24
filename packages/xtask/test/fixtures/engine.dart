@@ -18,6 +18,31 @@ Future<void> main(List<String> args) async {
         context.log('the verb went on after its program, which answered $code');
         return code;
       },
+      // A verb that takes something and gives it back however it ends: what
+      // it gives back with is a program too, and has to start after the
+      // signal.
+      'borrow': (context) async {
+        try {
+          return await context.run(['sh', '-c', _holds]);
+        } finally {
+          final given = await context.cleanup(
+            ['sh', '-c', context.args.single],
+            timeout: const Duration(seconds: 20),
+          );
+          context.log('given back: ${given.exitCode} ${given.stdout.trim()}');
+        }
+      },
+      'give-up': (context) async {
+        try {
+          return await context.run(['sh', '-c', _holds]);
+        } finally {
+          final given = await context.cleanup(
+            ['sh', '-c', r'echo $$ > cleanup.pid; exec sleep 60'],
+            timeout: const Duration(seconds: 2),
+          );
+          context.log('given back: ${given.exitCode}');
+        }
+      },
     },
   );
 }

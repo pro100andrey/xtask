@@ -34,8 +34,8 @@ typedef StartProcess =
       String? stdin,
     });
 
-/// Extended process-capture callback used by [VerbContext.capture] and
-/// [VerbContext.tee].
+/// Extended process-capture callback used by [VerbContext.capture],
+/// [VerbContext.tee] and [VerbContext.cleanup].
 typedef CaptureProcess =
     Future<Captured> Function(
       List<String> argv, {
@@ -67,7 +67,8 @@ final class VerbContext {
   /// [locate], [collect] and [relay] are the engine's; a context built by
   /// hand — a verb's own test — gives them only if the verb under test asks,
   /// and [which], [capture] or [tee] without one says so rather than
-  /// answering "absent".
+  /// answering "absent". Without [cleanupWith], [cleanup] goes where
+  /// [capture] goes.
   /// [out] is a sink over [log] unless one is given.
   ///
   /// A verb's test usually takes one from `package:xtask/testing.dart`.
@@ -86,6 +87,7 @@ final class VerbContext {
     this.locateWith,
     this.collectWith,
     this.relayWith,
+    this.cleanupWith,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
     LogSink? out,
@@ -101,17 +103,22 @@ final class VerbContext {
        _find = locateWith ?? _locateNarrowly(locate),
        _capture = collectWith ?? _keepNarrowly(collect, 'capture', 'collect'),
        _tee = relayWith ?? _keepNarrowly(relay, 'tee', 'relay'),
+       _cleanup =
+           cleanupWith ??
+           collectWith ??
+           _keepNarrowly(collect, 'cleanup', 'collect'),
        out = out ?? LogSink(log);
 
   static bool _notInterrupted() => false;
 
   // Each pair of callbacks, resolved once into the one [run], [which],
-  // [capture] and [tee] call. The public fields stay as they were given: a
-  // verb reads which of them are null.
+  // [capture], [tee] and [cleanup] call. The public fields stay as they were
+  // given: a verb reads which of them are null.
   final StartProcess _run;
   final LocateExecutable _find;
   final CaptureProcess _capture;
   final CaptureProcess _tee;
+  final CaptureProcess _cleanup;
 
   /// [start] behind the wide signature, refusing what it cannot pass on.
   /// Null only beside a `startWith`, which is then what is used.
@@ -370,6 +377,14 @@ final class VerbContext {
   /// Extended tee callback supporting per-call env and stdin overrides.
   final CaptureProcess? relayWith;
 
+  /// How a program is run for [cleanup]. The engine's starts it whether or not
+  /// the run has been told to stop; a context built by hand without one sends
+  /// [cleanup] where [capture] goes, with the same time limit.
+  final CaptureProcess? cleanupWith;
+
+  /// How long [cleanup] gives a program unless the verb says otherwise.
+  static const defaultCleanupTimeout = Duration(seconds: 10);
+
   /// Runs [body] with a temporary scratch directory cleaned up on completion.
   ///
   /// For the duration of [body], paths inside that scratch directory are
@@ -472,6 +487,52 @@ final class VerbContext {
     unsetEnv: unsetEnv,
     includeParentEnvironment: includeParentEnvironment,
   );
+
+  /// Gives back what the verb took — a keychain, an imported certificate, a
+  /// tool's temporary directory — by running [argv] to the end, **after
+  /// Ctrl-C too**, and answers with its exit code and output.
+  ///
+  /// [run], [capture] and [tee] start nothing once [isInterrupted] is true.
+  /// This does, so it is for undoing and for nothing else: a program that
+  /// does new work here is one Ctrl-C does not stop.
+  ///
+  /// Started as [capture] starts it: the same lookup, batch-file rule,
+  /// environment options and directory rules. Nothing is shown; the verb
+  /// reads the answer. **A program that cannot be started is an answer too**,
+  /// not an exception, so that the cleanup steps after it still run: the code
+  /// the table gives the refusal (`ExitCode.missingTool` for a name nothing
+  /// answers to), with the reason in `stderr`.
+  ///
+  /// [timeout] always applies. A program still running at its end is stopped
+  /// as any other is — asked, then made to — and the code is 124.
+  ///
+  /// The run waits for the verb, and so for this, before it answers. A second
+  /// Ctrl-C does not make the engine stop the program or hurry it. At a
+  /// terminal, though, Ctrl-C is sent to every program in the foreground,
+  /// this one included: one that ends on it answers with a code that is not
+  /// success, which the verb should report.
+  Future<Captured> cleanup(
+    List<String> argv, {
+    String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+    Duration timeout = defaultCleanupTimeout,
+    String? stdin,
+  }) {
+    if (timeout <= Duration.zero) {
+      throw ArgumentError.value(timeout, 'timeout', 'must be positive');
+    }
+    return _cleanup(
+      argv,
+      workingDirectory: workingDirectory,
+      env: env,
+      unsetEnv: unsetEnv,
+      includeParentEnvironment: includeParentEnvironment,
+      timeout: timeout,
+      stdin: stdin,
+    );
+  }
 
   /// Runs [argv] to the end and answers with its exit code and its output,
   /// [Captured] whole rather than streamed.

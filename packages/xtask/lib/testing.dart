@@ -20,6 +20,9 @@ enum VerbCallKind {
 
   /// [VerbContext.tee].
   tee,
+
+  /// [VerbContext.cleanup].
+  cleanup,
 }
 
 /// One program a verb asked for.
@@ -124,6 +127,7 @@ final class RecordingVerbContext {
         timeout: timeout,
       ),
       relayWith: _keeping(VerbCallKind.tee),
+      cleanupWith: _keeping(VerbCallKind.cleanup),
       locate: (name, {workingDirectory}) => _locate(name),
       locateWith:
           (
@@ -144,8 +148,13 @@ final class RecordingVerbContext {
   /// What the verb under test is handed.
   late final VerbContext context;
 
-  /// Every program asked for, in order, whatever was answered.
+  /// Every program asked for through `run`, `capture` or `tee`, in order,
+  /// whatever was answered.
   final List<VerbCall> calls = [];
+
+  /// Every program asked for through [VerbContext.cleanup], in order, apart
+  /// from [calls]: what a verb gives back is asserted apart from what it did.
+  final List<VerbCall> cleanups = [];
 
   /// Every line logged. A line written to [VerbContext.out] without a newline
   /// arrives only when it is flushed, which the engine does and a test has to.
@@ -153,7 +162,7 @@ final class RecordingVerbContext {
 
   /// Tells the verb to stop, as Ctrl-C does: [VerbContext.isInterrupted] turns
   /// true and [VerbContext.interrupted] completes. Calls are still answered by
-  /// the script.
+  /// the script, [VerbContext.cleanup]'s among them.
   void interrupt() {
     if (!_interrupted.isCompleted) {
       _interrupted.complete();
@@ -220,7 +229,7 @@ final class RecordingVerbContext {
       timeout: timeout,
       stdin: stdin,
     );
-    calls.add(call);
+    (kind == VerbCallKind.cleanup ? cleanups : calls).add(call);
     return await _script?.call(call) ??
         _otherwise ??
         (throw StateError(

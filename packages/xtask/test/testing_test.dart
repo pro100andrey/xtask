@@ -136,4 +136,23 @@ void main() {
     expect(verb.context.workingDirectory, root);
     expect(verb.logged, ['line']);
   });
+
+  test('records `cleanup` apart, and answers it from the script after '
+      '`interrupt` too', () async {
+    final verb = RecordingVerbContext(
+      root: root,
+      script: (call) => answer(stdout: call.argv.first),
+    );
+    await verb.context.capture(['take']);
+    verb.interrupt();
+    final given = await verb.context.cleanup(['give', 'back'], env: {'A': '1'});
+
+    expect(given.stdout, 'give');
+    expect([for (final call in verb.calls) call.argv.first], ['take']);
+    final cleanup = verb.cleanups.single;
+    expect(cleanup.kind, VerbCallKind.cleanup);
+    expect(cleanup.argv, ['give', 'back']);
+    expect(cleanup.env, {'A': '1'});
+    expect(cleanup.timeout, VerbContext.defaultCleanupTimeout);
+  });
 }

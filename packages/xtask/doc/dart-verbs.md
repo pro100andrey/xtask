@@ -58,6 +58,9 @@ Future<int> regen(VerbContext context) async {
   //                   `capture`, with the output shown as it arrives,
   //                   the way `run` shows it — for a program the verb
   //                   waits minutes on and then reads
+  // context.cleanup(...)
+  //                   `capture` that still runs after Ctrl-C, under a time
+  //                   limit — for giving back what the verb took
   // context.withScratchDir((dir) async { ... })
   //                   a temporary directory outside the root, cleaned up on
   //                   exit and accepted as `workingDirectory:` while active
@@ -234,6 +237,47 @@ one that cannot be read or does not parse, an unknown gate/task name, or (for
 declared gate set with no members answers `[]`. None of these functions run a
 task or read anything outside `xtask.yaml`.
 
+## Giving back what a verb took
+
+Once Ctrl-C or `SIGTERM` has arrived, `run`, `capture` and `tee` start nothing,
+and answer 130. A verb that took something — a keychain, an imported
+certificate, a tool's temporary directory — gives it back with
+`context.cleanup`, which runs all the same:
+
+```dart
+Future<int> sign(VerbContext context) async {
+  await context.capture(['security', 'create-keychain', '-p', '', 'ci.keychain']);
+  try {
+    return await context.run(['codesign', '--keychain', 'ci.keychain', 'App.app']);
+  } finally {
+    final given = await context.cleanup(
+      ['security', 'delete-keychain', 'ci.keychain'],
+    );
+    if (given.exitCode != ExitCode.success) {
+      context.log('warning: ci.keychain was not deleted: ${given.stderr}');
+    }
+  }
+}
+```
+
+- It starts a program as `capture` does — the same lookup, batch-file rule,
+  `workingDirectory:` and environment options — and answers
+  `(exitCode:, stdout:, stderr:)`.
+- It does not throw for a program that cannot be started: a name nothing
+  answers to is `ExitCode.missingTool`, with the reason in `stderr`, so the
+  cleanup steps after it still run.
+- A time limit always applies: `timeout:`, 10 seconds left out
+  (`VerbContext.defaultCleanupTimeout`). A program still running then is
+  stopped as any other is, `SIGTERM` and after the grace `SIGKILL`, and the
+  code is 124.
+- The run waits for the verb, and so for its cleanup, before it answers
+  `128 + N`. A CI runner that cancels a job may kill the whole run sooner.
+- A second Ctrl-C does not make the engine stop the cleanup or hurry it. At a
+  terminal Ctrl-C reaches every program in the foreground, the cleanup
+  included, which may end on it: the code is then not success, so check it.
+
+Do nothing but undoing through it: what it starts, Ctrl-C does not stop.
+
 ## Testing a verb
 
 A verb is a function of a `VerbContext`, so a test builds one and calls it,
@@ -266,14 +310,16 @@ without an `otherwise` it throws a `StateError`: a command the test did not
 expect must not look like one that succeeded. The script may be asynchronous,
 to write the file the real program would have written.
 
-`verb.calls` holds every call in order, with its `kind`, `argv`,
+`verb.calls` holds every `run`, `capture` and `tee` in order, and
+`verb.cleanups` every `cleanup`, each with its `kind`, `argv`,
 `workingDirectory` (as the verb gave it, null for the task's own), per-call
 `env`, `unsetEnv`, `includeParentEnvironment`, `timeout` and `stdin`.
 `verb.logged` holds the lines logged; call `verb.context.out.flush()` first if
 the verb's last line may lack a newline. `which:` answers `context.which`, and
 a lookup without it throws too, since "not found" is an answer a verb acts on.
 `verb.interrupt()` does what Ctrl-C does to `isInterrupted` and `interrupted`;
-an interrupted verb should return a non-zero exit code.
+an interrupted verb should return a non-zero exit code. The script goes on
+answering, `cleanup` calls among them.
 
 The library imports no test framework, and `xtask.dart` does not export it.
 
@@ -286,7 +332,10 @@ behind `tee`. A verb needs them only if it calls them; one that does without
 being given them is told so, rather than answered "not found". Passing `env`,
 `unsetEnv`, `includeParentEnvironment`, `timeout` or `stdin` from a verb takes
 `startWith`, `locateWith`, `collectWith` or `relayWith` (`start` is optional
-when `startWith` is provided). `out` is a sink over `log` unless one is given.
+when `startWith` is provided). `cleanupWith` stands behind `cleanup`; without
+it `cleanup` goes where `capture` goes (`collectWith`, else `collect`), with
+its time limit, and whether that still starts anything after an interrupt is
+that callback's answer. `out` is a sink over `log` unless one is given.
 
 Per-call `env` values passed from inside a verb are not added to startup-only
 `secret-env:` masking.

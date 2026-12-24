@@ -137,4 +137,97 @@ void main() {
       expect(asked, ['d']);
     },
   );
+
+  group('`cleanup` on a context built by hand', () {
+    Future<Captured> done(String stdout) async =>
+        (exitCode: ExitCode.success, stdout: stdout, stderr: '');
+
+    VerbContext context({
+      CaptureProcess? collectWith,
+      CaptureProcess? cleanupWith,
+      Future<Captured> Function(
+        List<String> argv, {
+        String? workingDirectory,
+        Duration? timeout,
+      })?
+      collect,
+    }) => VerbContext(
+      args: const [],
+      env: const {},
+      root: '/r',
+      workingDirectory: '/r',
+      log: (_) {},
+      start: narrowStart,
+      collect: collect,
+      collectWith: collectWith,
+      cleanupWith: cleanupWith,
+    );
+
+    test('goes where `capture` goes, with a time limit', () async {
+      final limits = <Duration?>[];
+      final narrow = context(
+        collect: (argv, {workingDirectory, timeout}) {
+          limits.add(timeout);
+          return done('collected');
+        },
+      );
+      expect((await narrow.cleanup(['a'])).stdout, 'collected');
+      expect(
+        (await narrow.cleanup([
+          'a',
+        ], timeout: const Duration(seconds: 1))).stdout,
+        'collected',
+      );
+      expect(limits, [
+        VerbContext.defaultCleanupTimeout,
+        const Duration(seconds: 1),
+      ]);
+    });
+
+    test('goes to `cleanupWith` where there is one', () async {
+      final given = context(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) => done('captured'),
+        cleanupWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) => done('cleaned'),
+      );
+      expect((await given.cleanup(['a'])).stdout, 'cleaned');
+    });
+
+    test('says what it lacks rather than doing nothing', () async {
+      await expectLater(
+        context().cleanup(['a']),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('`cleanup`'), contains('`collect`')),
+          ),
+        ),
+      );
+    });
+
+    test('refuses a limit that is none', () {
+      expect(
+        () => context().cleanup(['a'], timeout: Duration.zero),
+        throwsArgumentError,
+      );
+    });
+  });
 }
