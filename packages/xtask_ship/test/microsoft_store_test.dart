@@ -10,11 +10,11 @@ import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/microsoft_store.dart';
+import 'package:xtask_ship/src/microsoft_store/config.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/ship_verb.dart';
-import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/msstore/msstore_contract.dart';

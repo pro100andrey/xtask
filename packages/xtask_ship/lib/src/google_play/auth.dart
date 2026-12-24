@@ -6,7 +6,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
 
-import '../android_config.dart';
 import '../common/redaction.dart';
 import '../crypto.dart';
 import '../http_transport.dart';
@@ -14,6 +13,7 @@ import '../oauth_token.dart';
 import '../platform.dart';
 import '../secret.dart';
 import 'client.dart';
+import 'config.dart';
 import 'errors.dart';
 
 /// OAuth 2.0 scope required for the Google Play Developer Publishing API.

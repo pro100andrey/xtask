@@ -41,17 +41,7 @@ export 'src/android_build.dart'
         buildAndroidApk,
         buildAndroidBundle,
         gradleKeyPropertiesProjectEnvVar;
-export 'src/android_config.dart'
-    show
-        AndroidApp,
-        AndroidKeystoreConfig,
-        GooglePlayAuth,
-        GooglePlayTarget,
-        OAuthTokenPlayAuth,
-        PlayReleaseStatus,
-        PlayTrack,
-        ServiceAccountPlayAuth,
-        googlePlayReleaseNameMaxChars;
+export 'src/android_config.dart' show AndroidApp, AndroidKeystoreConfig;
 export 'src/android_signing.dart'
     show AndroidSigningSession, withAndroidSigning;
 export 'src/apple_build.dart'
@@ -151,6 +141,7 @@ export 'src/direct_release.dart'
         directReleaseUpload,
         generateSha256Sums,
         uploadDirectRelease;
+export 'src/direct_release_config.dart' show DirectReleaseConfig;
 export 'src/flutter_build.dart' show FlutterBuildOptions;
 export 'src/google_play.dart'
     show
@@ -158,6 +149,15 @@ export 'src/google_play.dart'
         GooglePlayUploadResult,
         googlePlayUpload,
         uploadToGooglePlay;
+export 'src/google_play/config.dart'
+    show
+        GooglePlayAuth,
+        GooglePlayTarget,
+        OAuthTokenPlayAuth,
+        PlayReleaseStatus,
+        PlayTrack,
+        ServiceAccountPlayAuth,
+        googlePlayReleaseNameMaxChars;
 export 'src/http_transport.dart'
     show
         DartIoShipHttpClient,
@@ -174,6 +174,12 @@ export 'src/microsoft_store.dart'
         microsoftStoreUpload,
         uploadToMicrosoftStore,
         uploadWithMsstoreCli;
+export 'src/microsoft_store/config.dart'
+    show
+        MicrosoftStoreAuth,
+        MicrosoftStorePublishMode,
+        MicrosoftStoreTarget,
+        defaultMicrosoftStoreWaits;
 export 'src/platform.dart' show ShipHost;
 export 'src/release_notes.dart'
     show
@@ -222,11 +228,7 @@ export 'src/windows_config.dart'
     show
         AzureTrustedSigner,
         CustomSignCommand,
-        DirectReleaseConfig,
         InnoSetupConfig,
-        MicrosoftStoreAuth,
-        MicrosoftStorePublishMode,
-        MicrosoftStoreTarget,
         MsixConfig,
         MsixPackagingTool,
         PfxSigner,
@@ -235,7 +237,6 @@ export 'src/windows_config.dart'
         WindowsSigner,
         WixInstallerConfig,
         defaultAzureTrustedTimestampUrl,
-        defaultMicrosoftStoreWaits,
         defaultWindowsTimestampUrl;
 export 'src/windows_signing.dart'
     show

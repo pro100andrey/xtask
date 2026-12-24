@@ -15,10 +15,10 @@ import '../polling.dart';
 import '../release_notes.dart';
 import '../ship_verb.dart';
 import '../windows/msix_manifest.dart';
-import '../windows_config.dart';
 import '../zip.dart';
 import 'azure_blob.dart';
 import 'client.dart';
+import 'config.dart';
 
 /// What an `.msixupload` holds; the Store also takes any of these bare.
 const _packageExtensions = <String>{

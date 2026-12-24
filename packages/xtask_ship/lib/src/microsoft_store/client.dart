@@ -13,8 +13,8 @@ import '../http_transport.dart';
 import '../oauth_token.dart';
 import '../platform.dart';
 import '../secret.dart';
-import '../windows_config.dart';
 import 'azure_blob.dart';
+import 'config.dart';
 import 'errors.dart';
 
 /// Parsed certification/publishing status returned by Partner Center

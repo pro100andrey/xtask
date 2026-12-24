@@ -7,7 +7,6 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../android_artifact.dart';
-import '../android_config.dart';
 import '../common/errors.dart';
 import '../common/paths.dart';
 import '../http_transport.dart';
@@ -17,6 +16,7 @@ import '../ship_verb.dart';
 import '../zip.dart';
 import 'auth.dart';
 import 'client.dart';
+import 'config.dart';
 import 'errors.dart';
 
 /// Result of a completed or validated-only Google Play upload transaction.

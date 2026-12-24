@@ -7,12 +7,12 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '../android_config.dart';
 import '../common/errors.dart';
 import '../crypto.dart';
 import '../http_transport.dart';
 import '../platform.dart';
 import 'auth.dart';
+import 'config.dart';
 import 'errors.dart';
 import 'upload.dart';
 
