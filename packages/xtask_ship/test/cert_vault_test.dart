@@ -1360,10 +1360,48 @@ void main() {
     }
   });
 
+  test('a report lists the worst first and those of one status by path, and an '
+      'inactive artifact is invalid until it has expired', () {
+    final now = DateTime.utc(2026, 12);
+    CertAuditFinding finding(String path, int days, {bool active = true}) =>
+        CertAuditFinding.evaluate(
+          path: path,
+          metadata: CertMetadata(
+            id: path,
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleProfile,
+            identifier: 'com.example.app',
+            displayName: path,
+            expiresAt: now.add(Duration(days: days)),
+          ),
+          now: now,
+          warnBefore: const Duration(days: 30),
+          active: active,
+        );
+
+    final report = CertAuditReport([
+      finding('valid', 90),
+      finding('soon', 10),
+      finding('invalid-b', 10, active: false),
+      finding('expired', -1, active: false),
+      finding('invalid-a', 90, active: false),
+    ]);
+
+    expect(
+      [for (final f in report.findings) (f.path, f.status)],
+      [
+        ('expired', CertHealthStatus.expired),
+        ('invalid-a', CertHealthStatus.invalid),
+        ('invalid-b', CertHealthStatus.invalid),
+        ('soon', CertHealthStatus.expiringSoon),
+        ('valid', CertHealthStatus.valid),
+      ],
+    );
+  });
+
   group('every git command of a vault', () {
-    // A branch that does not exist yet, so that the run goes through every
-    // command: what `args.first` is, and `clone` failing on the way.
-    const steps = ['clone', 'ls-remote', 'init', 'remote', 'add', 'push'];
+    // A clone that fails for a branch that does not exist yet, so that the run
+    // goes through every command.
 
     Future<void> run({
       String? failing,
@@ -1457,20 +1495,27 @@ void main() {
       }
     }
 
-    for (final step in steps) {
+    for (final (step, message) in [
+      ('clone', 'interrupted while cloning certificate vault'),
+      ('ls-remote', 'interrupted while probing certificate vault branch'),
+      ('init', 'interrupted while initializing certificate vault branch'),
+      ('remote', 'interrupted while configuring certificate vault remote'),
+      ('add', 'interrupted while attempting to stage vault changes'),
+      // The push had answered, and it succeeded.
+      ('push', null),
+    ]) {
       test('Ctrl-C during `git $step` stops there', () async {
         final commands = <String>[];
 
         await expectLater(
           run(interruptAt: step, commands: commands),
-          step == 'push'
-              // The push had answered, and it succeeded.
+          message == null
               ? completes
               : throwsA(
                   isA<ShipException>().having(
                     (e) => e.message,
                     'message',
-                    startsWith('interrupted while'),
+                    message,
                   ),
                 ),
         );
