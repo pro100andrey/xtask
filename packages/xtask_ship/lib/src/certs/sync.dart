@@ -303,42 +303,11 @@ Future<int> _syncReadonly(
     if (certMatch == null) {
       issues.add(issue!);
     } else {
-      final certBytes = await vault.readBytes(certMatch.path);
-      if (certBytes == null || certBytes.isEmpty) {
+      final certificate = AppleVaultCertificate.fromEntry(certMatch);
+      for (final (:what, :path) in await certificate.missingBlobs(vault)) {
         issues.add(
-          'missing certificate bytes at `${certMatch.path}` for '
-          '`${target.bundleId}`',
+          'missing $what bytes at `$path` for `${target.bundleId}`',
         );
-      }
-      final keyPath = certMatch.metadata.extra['keyPath'];
-      if (keyPath != null) {
-        final keyBytes = await vault.readBytes(keyPath);
-        if (keyBytes == null || keyBytes.isEmpty) {
-          issues.add(
-            'missing private key bytes at `$keyPath` for '
-            '`${target.bundleId}`',
-          );
-        }
-      }
-      final p12Path = certMatch.metadata.extra['p12Path'];
-      if (p12Path != null) {
-        final p12Bytes = await vault.readBytes(p12Path);
-        if (p12Bytes == null || p12Bytes.isEmpty) {
-          issues.add(
-            'missing PKCS#12 bytes at `$p12Path` for '
-            '`${target.bundleId}`',
-          );
-        }
-      }
-      final p12PassPath = certMatch.metadata.extra['p12PassPath'];
-      if (p12PassPath != null) {
-        final p12PassBytes = await vault.readBytes(p12PassPath);
-        if (p12PassBytes == null || p12PassBytes.isEmpty) {
-          issues.add(
-            'missing PKCS#12 password bytes at `$p12PassPath` for '
-            '`${target.bundleId}`',
-          );
-        }
       }
       if (isExpired(certMatch.metadata.expiresAt, currentTime)) {
         issues.add(
@@ -416,9 +385,7 @@ Future<int> _syncReadonly(
       resolvedTargets.add(
         ResolvedAppleTarget(
           target: target,
-          certPath: certMatch.path,
-          p12Path: certMatch.metadata.extra['p12Path'],
-          p12PassPath: certMatch.metadata.extra['p12PassPath'],
+          certificate: AppleVaultCertificate.fromEntry(certMatch),
           profilePath: profileMatch.path,
         ),
       );
@@ -569,7 +536,7 @@ Future<void> _exportResolvedTargets(
   for (final item in targets) {
     final files = item.target.exportedFiles(exportDir.path);
     if (exported.add(files.certificate)) {
-      final certBytes = await vault.readBytes(item.certPath);
+      final certBytes = await vault.readBytes(item.certificate.path);
       if (certBytes != null) {
         await _writeExportFile(
           context,
@@ -580,11 +547,11 @@ Future<void> _exportResolvedTargets(
           host: host,
         );
       }
-      final p12Bytes = switch (item.p12Path) {
+      final p12Bytes = switch (item.certificate.p12Path) {
         final path? => await vault.readBytes(path),
         null => null,
       };
-      final p12PassBytes = switch (item.p12PassPath) {
+      final p12PassBytes = switch (item.certificate.p12PassPath) {
         final path? => await vault.readBytes(path),
         null => null,
       };

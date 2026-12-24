@@ -27,19 +27,50 @@ final class VaultEntry {
   final String? teamId;
 }
 
+/// A saved Apple certificate and the other files its metadata names.
+final class AppleVaultCertificate {
+  AppleVaultCertificate.fromEntry(VaultEntry entry)
+    : path = entry.path,
+      keyPath = entry.metadata.extra['keyPath'],
+      p12Path = entry.metadata.extra['p12Path'],
+      p12PassPath = entry.metadata.extra['p12PassPath'];
+
+  /// The vault path of the certificate itself.
+  final String path;
+  final String? keyPath;
+  final String? p12Path;
+  final String? p12PassPath;
+
+  /// Reads every file the certificate consists of and answers with those that
+  /// are absent or empty.
+  Future<List<({String what, String path})>> missingBlobs(
+    CertVault vault,
+  ) async {
+    final missing = <({String what, String path})>[];
+    for (final blob in [
+      (what: 'certificate', path: path),
+      if (keyPath case final path?) (what: 'private key', path: path),
+      if (p12Path case final path?) (what: 'PKCS#12', path: path),
+      if (p12PassPath case final path?) (what: 'PKCS#12 password', path: path),
+    ]) {
+      final bytes = await vault.readBytes(blob.path);
+      if (bytes == null || bytes.isEmpty) {
+        missing.add(blob);
+      }
+    }
+    return missing;
+  }
+}
+
 final class ResolvedAppleTarget {
   const ResolvedAppleTarget({
     required this.target,
-    required this.certPath,
-    required this.p12Path,
-    required this.p12PassPath,
+    required this.certificate,
     required this.profilePath,
   });
 
   final AppleCertSyncTarget target;
-  final String certPath;
-  final String? p12Path;
-  final String? p12PassPath;
+  final AppleVaultCertificate certificate;
   final String profilePath;
 }
 

@@ -144,31 +144,8 @@ syncMutableApple(
           liveCert != null &&
           !isExpired(existingVaultCert.metadata.expiresAt, currentTime) &&
           !isExpired(liveCert.expirationDate, currentTime)) {
-        final certBytes = await vault.readBytes(existingVaultCert.path);
-        final keyPath = existingVaultCert.metadata.extra['keyPath'];
-        final p12Path = existingVaultCert.metadata.extra['p12Path'];
-        final p12PassPath = existingVaultCert.metadata.extra['p12PassPath'];
-        final keyBytes = keyPath == null
-            ? null
-            : await vault.readBytes(keyPath);
-        final p12Bytes = p12Path == null
-            ? null
-            : await vault.readBytes(p12Path);
-        final p12PassBytes = p12PassPath == null
-            ? null
-            : await vault.readBytes(p12PassPath);
-        final hasKey =
-            keyPath == null || (keyBytes != null && keyBytes.isNotEmpty);
-        final hasP12 =
-            p12Path == null || (p12Bytes != null && p12Bytes.isNotEmpty);
-        final hasP12Pass =
-            p12PassPath == null ||
-            (p12PassBytes != null && p12PassBytes.isNotEmpty);
-        if (certBytes != null &&
-            certBytes.isNotEmpty &&
-            hasKey &&
-            hasP12 &&
-            hasP12Pass) {
+        final certificate = AppleVaultCertificate.fromEntry(existingVaultCert);
+        if ((await certificate.missingBlobs(vault)).isEmpty) {
           reusableCert = existingVaultCert;
         }
       }
@@ -475,9 +452,7 @@ syncMutableApple(
     resolvedTargets.add(
       ResolvedAppleTarget(
         target: target,
-        certPath: activeCert.path,
-        p12Path: activeCert.metadata.extra['p12Path'],
-        p12PassPath: activeCert.metadata.extra['p12PassPath'],
+        certificate: AppleVaultCertificate.fromEntry(activeCert),
         profilePath: activeProfile.path,
       ),
     );
@@ -656,17 +631,16 @@ Future<void> _deleteStaleCertificateEntry(
   CertVault vault,
   VaultEntry stale,
 ) async {
-  await vault.deleteEntry(stale.path);
-  if (stale.metadata.extra['keyPath'] case final keyPath?
-      when keyPath.isNotEmpty) {
+  final certificate = AppleVaultCertificate.fromEntry(stale);
+  await vault.deleteEntry(certificate.path);
+  if (certificate.keyPath case final keyPath? when keyPath.isNotEmpty) {
     await vault.deleteEntry(keyPath, includeMetadata: false);
   }
-  if (stale.metadata.extra['p12PassPath'] case final p12PassPath?
+  if (certificate.p12PassPath case final p12PassPath?
       when p12PassPath.isNotEmpty) {
     await vault.deleteEntry(p12PassPath, includeMetadata: false);
   }
-  if (stale.metadata.extra['p12Path'] case final p12Path?
-      when p12Path.isNotEmpty) {
+  if (certificate.p12Path case final p12Path? when p12Path.isNotEmpty) {
     await vault.deleteEntry(p12Path, includeMetadata: false);
     await vault.deleteEntry('$p12Path.pass', includeMetadata: false);
   }
