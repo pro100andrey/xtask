@@ -224,6 +224,7 @@ final class Ended {
     this.code,
     this.why,
     this.members = const [],
+    this.narrowed,
   });
 
   /// The task's name, or the member's.
@@ -246,6 +247,10 @@ final class Ended {
 
   /// For an `each:` task, every member in the set's order.
   final List<Ended> members;
+
+  /// What `--only` left of the set this task expanded — null where it was not
+  /// narrowed, or not expanded yet, and for a member.
+  final ({int kept, int of})? narrowed;
 }
 
 /// What a run has come to so far: each task of its plan in order, and how

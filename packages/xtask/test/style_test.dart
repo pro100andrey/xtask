@@ -351,6 +351,7 @@ tasks:
               Result.notRun,
               took: Duration(seconds: 2),
               why: 'stopped after 1 of 2 members, at an earlier failure',
+              narrowed: (kept: 2, of: 5),
               members: [
                 Ended('a', Result.failed, took: Duration(seconds: 1), code: 1),
                 Ended('b', Result.notRun, why: 'the run ended before it began'),
@@ -367,7 +368,6 @@ tasks:
           took: const Duration(seconds: 3),
         ),
         concurrent: true,
-        narrowed: const {'build': (kept: 2, of: 5)},
         style: Style.legacy,
       );
       for (final line in [

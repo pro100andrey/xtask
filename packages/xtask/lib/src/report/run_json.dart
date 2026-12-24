@@ -34,6 +34,8 @@ Map<String, Object?> runReport(
     'seconds': ?_seconds(ended.took),
     'code': ?ended.code,
     'why': ?ended.why,
+    if (ended.narrowed case (:final kept, :final of))
+      'narrowed': {'kept': kept, 'of': of},
     if (ended.members.isNotEmpty)
       'members': [for (final member in ended.members) row('member', member)],
   };

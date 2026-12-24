@@ -1183,7 +1183,10 @@ xtask publish --report out/run.json
 
 Refused with `2`: no path, a file that cannot be written, and `--report`
 beside a mode, `--dry-run` included. A refused command line still writes the
-report it asked for, saying why. The fields are in
+report it asked for, saying why. Under `--only`, the row of each narrowed task
+carries `narrowed`: `{"kept": 2, "of": 17}`, how many members of its set the
+patterns kept and how many the set has. No other row carries it. The fields are
+in
 [A run as JSON](running.md#a-run-as-json).
 
 ### `--list` and `--gate`

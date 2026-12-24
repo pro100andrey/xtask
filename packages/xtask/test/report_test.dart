@@ -893,7 +893,6 @@ tasks:
     });
 
     test('and under `--only` it says how much of the set that was', () {
-      const narrowed = {'a': (kept: 5, of: 17), 'b': (kept: 2, of: 9)};
       final lines = summary(
         (
           tasks: [
@@ -907,13 +906,13 @@ tasks:
                 for (final at in [2, 3, 4, 5])
                   Ended('m$at', Result.notRun, why: 'the run stopped'),
               ],
+              narrowed: (kept: 5, of: 17),
             ),
-            Ended('b', Result.passed, took: s(1)),
+            Ended('b', Result.passed, took: s(1), narrowed: (kept: 2, of: 9)),
           ],
           took: s(2),
         ),
         concurrent: false,
-        narrowed: narrowed,
       );
       expect(
         lines[1],

@@ -29,8 +29,7 @@ import '../style.dart';
 /// with nothing red. A skipped task is the reason the rows exist at all: it
 /// prints nothing of its own, and this is the only place it is ever named.
 ///
-/// [narrowed] is what `--only` left of each narrowed task's set, which no
-/// [Ended] carries; [concurrent] is whether two units could have run at once.
+/// [concurrent] is whether two units could have run at once.
 ///
 /// **Drawn in [style], and coloured only by what the row already says**: the
 /// mark by its result, the code a task failed with in red, the times and the
@@ -39,7 +38,6 @@ import '../style.dart';
 List<String> summary(
   RunSoFar run, {
   required bool concurrent,
-  Map<String, ({int kept, int of})> narrowed = const {},
   Style style = Style.plain,
 }) {
   if (run.tasks.isEmpty) {
@@ -83,7 +81,7 @@ List<String> summary(
   /// seventeen is not the gate, and a summary reading as though it were is
   /// the green nobody checked.
   String note(Ended ended) {
-    final part = narrowed[ended.name];
+    final part = ended.narrowed;
     final of = part == null ? '' : ' of ${part.of}';
     final timed = began(ended).length;
     if (concurrent && timed > 1) {

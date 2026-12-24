@@ -1407,6 +1407,35 @@ tasks:
         ]);
       });
 
+      test('`--report` says the run was narrowed, and of how many', () async {
+        // Without it, a run of one package reads to a program as the run of
+        // all of them.
+        Future<Map<String, Object?>> taskRow(List<String> args) async {
+          expect(
+            await run([...args, '--report', 'r.json']),
+            ExitCode.success,
+            reason: complained(),
+          );
+          final report = jsonDecode(
+            File(p.join(root.path, 'r.json')).readAsStringSync(),
+          );
+          return ((report as Map)['tasks'] as List).single
+              as Map<String, Object?>;
+        }
+
+        final full = await taskRow(['pkg-test']);
+        final part = await taskRow([
+          'pkg-test',
+          '--only',
+          'pkgs=packages/lake',
+        ]);
+        expect(full, isNot(contains('narrowed')));
+        expect(part['narrowed'], {
+          'kept': 1,
+          'of': (full['members']! as List).length,
+        });
+      });
+
       test('`--dry-run` prints the narrowed plan', () async {
         expect(
           await run(['--dry-run', 'pkg-test', '--only', 'pkgs=packages/lake']),

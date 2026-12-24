@@ -388,7 +388,6 @@ final class Executor {
           took: now().difference(began),
         ),
         concurrent: concurrent,
-        narrowed: outcomes.narrowed,
         style: style,
       ).forEach(log);
     }
@@ -442,6 +441,7 @@ final class Executor {
   /// a report written now and left behind by a run cut off says so.
   Ended _ended(String name, _Outcomes outcomes) {
     final took = outcomes.took[name];
+    final narrowed = outcomes.narrowed[name];
     final members = outcomes.members[name] ?? const <Ended>[];
     if (outcomes.refused[name] case final why?) {
       return Ended(
@@ -451,6 +451,7 @@ final class Executor {
         code: ExitCode.invalidFile,
         why: why,
         members: members,
+        narrowed: narrowed,
       );
     }
     if (outcomes.failed[name] case final code?) {
@@ -461,6 +462,7 @@ final class Executor {
         code: code,
         why: outcomes.why[name],
         members: members,
+        narrowed: narrowed,
       );
     }
     final skipped =
@@ -468,7 +470,13 @@ final class Executor {
         outcomes.interrupted[name] ??
         (took == null ? CutOff(began: outcomes.started.contains(name)) : null);
     if (skipped == null) {
-      return Ended(name, Result.passed, took: took, members: members);
+      return Ended(
+        name,
+        Result.passed,
+        took: took,
+        members: members,
+        narrowed: narrowed,
+      );
     }
     return Ended(
       name,
@@ -476,6 +484,7 @@ final class Executor {
       took: took,
       why: skipped.sentence,
       members: members,
+      narrowed: narrowed,
     );
   }
 

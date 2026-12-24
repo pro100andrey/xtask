@@ -4,6 +4,10 @@
 
 ### Added
 
+- `--report` says where `--only` narrowed a run: the task's row carries
+  `narrowed`, with `kept` and `of`. A narrowed run's report used to read as a
+  full one's. `version` stays `1`.
+
 - `package:xtask/testing.dart`: `RecordingVerbContext` hands a verb under test
   a `VerbContext` that starts nothing, records each call (argv, working
   directory, environment, stdin) and answers from a script. A call the script
