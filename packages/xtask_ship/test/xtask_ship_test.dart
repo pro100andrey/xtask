@@ -169,27 +169,6 @@ version: 2.3.4+56
       expect(appStoreReleaseNotesMaxChars, 4000);
       expect(microsoftStoreReleaseNotesMaxChars, 1500);
 
-      // FastlaneMatchV2Cipher & const FastlaneMatchCipher.legacyV1() round-trip
-      // via barrel exports.
-      final v2Cipher = FastlaneMatchV2Cipher(iterations: 200);
-      final v2Sealed = v2Cipher.encrypt(
-        Uint8List.fromList(utf8.encode('match-v2-cert')),
-        'match-pass',
-      );
-      expect(
-        utf8.decode(v2Cipher.decrypt(v2Sealed, 'match-pass')),
-        'match-v2-cert',
-      );
-      const v1Cipher = FastlaneMatchCipher.legacyV1();
-      final v1Sealed = v1Cipher.encrypt(
-        Uint8List.fromList(utf8.encode('match-v1-cert')),
-        'match-pass',
-      );
-      expect(
-        utf8.decode(v1Cipher.decrypt(v1Sealed, 'match-pass')),
-        'match-v1-cert',
-      );
-
       // A minimal MSIX built from the package's own manifest generator and
       // checked by the public verifyWindowsArtifact.
       const msixConfig = MsixConfig(

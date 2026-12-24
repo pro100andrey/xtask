@@ -24,7 +24,7 @@ final certSync = CertSyncConfig.git(
   gitVault: const GitVaultConfig(
     repositoryUrl: 'git@github.com:example/signing-vault.git',
   ),
-  passphrase: const EnvSecret('MATCH_PASSWORD'),
+  passphrase: const EnvSecret('VAULT_PASSPHRASE'),
   appleTargets: [appStore],
   exportDirectory: signingDirectory,
 );

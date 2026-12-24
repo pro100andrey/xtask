@@ -26,7 +26,7 @@ First release: release verbs for `xtask`.
 - **Certificates:** `certsSync` keeps certificates and profiles in an
   encrypted git repository and repairs them through App Store Connect,
   `certsCheck` reports expiries, `appleDevicesRegister` registers test
-  devices. Files encrypted by fastlane `match` can be read.
+  devices.
 - **Shared pieces:** `SecretSource` for secrets read when a verb runs,
   `AppVersion` and `BuildNumberSource` for store versions, and
   `ReleaseNotesSource` for release notes checked against each store's limit.

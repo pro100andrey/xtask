@@ -2,14 +2,7 @@
 library;
 
 export 'crypto/aes.dart'
-    show
-        AesGcmOutput,
-        aes256CbcDecrypt,
-        aes256CbcEncrypt,
-        aes256DecryptBlock,
-        aes256EncryptBlock,
-        aes256GcmDecrypt,
-        aes256GcmEncrypt;
+    show AesGcmOutput, aes256EncryptBlock, aes256GcmDecrypt, aes256GcmEncrypt;
 export 'crypto/common.dart' show CryptoException, constantTimeEquals;
 export 'crypto/der.dart'
     show
@@ -27,8 +20,6 @@ export 'crypto/der.dart'
         ecdsaRawToDer,
         parseDer,
         parseDerSequence;
-export 'crypto/fastlane_match.dart'
-    show FastlaneMatchCipher, FastlaneMatchKdf, FastlaneMatchV2Cipher;
 export 'crypto/jwt.dart'
     show
         Es256JwtSigner,
@@ -42,5 +33,4 @@ export 'crypto/p256.dart'
     show EcPrivateKey, ecdsaP256SignDeterministic, ecdsaP256Verify;
 export 'crypto/password.dart' show generateSecurePassword;
 export 'crypto/rsa.dart' show RsaPrivateKey, rs256Verify;
-export 'crypto/vault_cipher.dart'
-    show Pbkdf2, VaultCipher, VaultFormat, VaultKey;
+export 'crypto/vault_cipher.dart' show Pbkdf2, VaultFormat, VaultKey;

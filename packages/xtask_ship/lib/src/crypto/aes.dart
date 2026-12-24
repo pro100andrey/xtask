@@ -266,33 +266,9 @@ const _aesSbox = <int>[
   0x16,
 ];
 
-final Uint8List _aesInvSbox = _buildAesInvSbox();
-
-Uint8List _buildAesInvSbox() {
-  final inv = Uint8List(256);
-  for (var i = 0; i < 256; i++) {
-    inv[_aesSbox[i]] = i;
-  }
-  return inv;
-}
-
 const _aesRcon = <int>[0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
 
 int _xtime(int b) => ((b << 1) ^ ((b & 0x80) != 0 ? 0x1b : 0)) & 0xff;
-
-int _gfMul(int a, int b) {
-  var p = 0;
-  var x = a;
-  var y = b;
-  for (var i = 0; i < 8; i++) {
-    if ((y & 1) != 0) {
-      p ^= x;
-    }
-    x = _xtime(x);
-    y >>>= 1;
-  }
-  return p;
-}
 
 final class _Aes256Engine {
   _Aes256Engine(Uint8List key) : _roundKeys = _expandKey(key);
@@ -401,83 +377,6 @@ final class _Aes256Engine {
 
     output.setRange(outOffset, outOffset + 16, s);
   }
-
-  void decryptBlockInto(
-    Uint8List input,
-    int inOffset,
-    Uint8List output,
-    int outOffset,
-  ) {
-    final s = Uint8List(16);
-    for (var i = 0; i < 16; i++) {
-      s[i] = input[inOffset + i] ^ _roundKeys[14 * 16 + i];
-    }
-
-    for (var round = 13; round >= 0; round--) {
-      // InvShiftRows
-      var t = s[13];
-      s[13] = s[9];
-      s[9] = s[5];
-      s[5] = s[1];
-      s[1] = t;
-
-      t = s[2];
-      s[2] = s[10];
-      s[10] = t;
-      t = s[6];
-      s[6] = s[14];
-      s[14] = t;
-
-      t = s[3];
-      s[3] = s[7];
-      s[7] = s[11];
-      s[11] = s[15];
-      s[15] = t;
-
-      // InvSubBytes
-      for (var i = 0; i < 16; i++) {
-        s[i] = _aesInvSbox[s[i]];
-      }
-
-      // AddRoundKey
-      final rkOffset = round * 16;
-      for (var i = 0; i < 16; i++) {
-        s[i] ^= _roundKeys[rkOffset + i];
-      }
-
-      // InvMixColumns (omitted on final round 0)
-      if (round > 0) {
-        for (var col = 0; col < 16; col += 4) {
-          final a0 = s[col];
-          final a1 = s[col + 1];
-          final a2 = s[col + 2];
-          final a3 = s[col + 3];
-          s[col] =
-              _gfMul(0x0e, a0) ^
-              _gfMul(0x0b, a1) ^
-              _gfMul(0x0d, a2) ^
-              _gfMul(0x09, a3);
-          s[col + 1] =
-              _gfMul(0x09, a0) ^
-              _gfMul(0x0e, a1) ^
-              _gfMul(0x0b, a2) ^
-              _gfMul(0x0d, a3);
-          s[col + 2] =
-              _gfMul(0x0d, a0) ^
-              _gfMul(0x09, a1) ^
-              _gfMul(0x0e, a2) ^
-              _gfMul(0x0b, a3);
-          s[col + 3] =
-              _gfMul(0x0b, a0) ^
-              _gfMul(0x0d, a1) ^
-              _gfMul(0x09, a2) ^
-              _gfMul(0x0e, a3);
-        }
-      }
-    }
-
-    output.setRange(outOffset, outOffset + 16, s);
-  }
 }
 
 /// Encrypts a single 16-byte [block] under a 32-byte AES-256 [key].
@@ -487,16 +386,6 @@ Uint8List aes256EncryptBlock(Uint8List key, Uint8List block) {
   }
   final out = Uint8List(16);
   _Aes256Engine(key).encryptBlockInto(block, 0, out, 0);
-  return out;
-}
-
-/// Decrypts a single 16-byte [block] under a 32-byte AES-256 [key].
-Uint8List aes256DecryptBlock(Uint8List key, Uint8List block) {
-  if (block.length != 16) {
-    throw const CryptoException('AES block must be exactly 16 bytes');
-  }
-  final out = Uint8List(16);
-  _Aes256Engine(key).decryptBlockInto(block, 0, out, 0);
   return out;
 }
 
@@ -687,78 +576,4 @@ Uint8List aes256GcmDecrypt({
     throw const CryptoException('AES-256-GCM authentication failed');
   }
   return _gcmCrypt(aes, j0, ciphertext);
-}
-
-// ---------------------------------------------------------------------------
-// AES-256-CBC + PKCS#7
-// ---------------------------------------------------------------------------
-
-/// Encrypts [plaintext] with AES-256-CBC and PKCS#7 padding.
-Uint8List aes256CbcEncrypt({
-  required Uint8List key,
-  required Uint8List iv,
-  required Uint8List plaintext,
-}) {
-  if (iv.length != 16) {
-    throw const CryptoException('AES-256-CBC IV must be exactly 16 bytes');
-  }
-  final aes = _Aes256Engine(key);
-  final padLen = 16 - (plaintext.length % 16);
-  final paddedLen = plaintext.length + padLen;
-  final out = Uint8List(paddedLen);
-  final block = Uint8List(16);
-  var prev = iv;
-
-  for (var offset = 0; offset < paddedLen; offset += 16) {
-    for (var i = 0; i < 16; i++) {
-      final idx = offset + i;
-      final plainByte = idx < plaintext.length ? plaintext[idx] : padLen;
-      block[i] = plainByte ^ prev[i];
-    }
-    aes.encryptBlockInto(block, 0, out, offset);
-    prev = Uint8List.sublistView(out, offset, offset + 16);
-  }
-  return out;
-}
-
-/// Decrypts AES-256-CBC [ciphertext] and validates PKCS#7 padding.
-Uint8List aes256CbcDecrypt({
-  required Uint8List key,
-  required Uint8List iv,
-  required Uint8List ciphertext,
-}) {
-  if (iv.length != 16) {
-    throw const CryptoException('AES-256-CBC IV must be exactly 16 bytes');
-  }
-  if (ciphertext.isEmpty || ciphertext.length % 16 != 0) {
-    throw const CryptoException(
-      'AES-256-CBC ciphertext length must be a positive multiple of 16',
-    );
-  }
-  final aes = _Aes256Engine(key);
-  final plain = Uint8List(ciphertext.length);
-  final decrypted = Uint8List(16);
-  var prev = iv;
-
-  for (var offset = 0; offset < ciphertext.length; offset += 16) {
-    aes.decryptBlockInto(ciphertext, offset, decrypted, 0);
-    for (var i = 0; i < 16; i++) {
-      plain[offset + i] = decrypted[i] ^ prev[i];
-    }
-    prev = Uint8List.sublistView(ciphertext, offset, offset + 16);
-  }
-
-  // Constant-time PKCS#7 padding verification across the final block.
-  final padLen = plain[plain.length - 1];
-  var bad = (padLen == 0 || padLen > 16) ? 1 : 0;
-  final checkLen = padLen > 16 ? 16 : padLen;
-  for (var i = 0; i < 16; i++) {
-    final byte = plain[plain.length - 1 - i];
-    final mask = i < checkLen ? 0xff : 0x00;
-    bad |= (byte ^ padLen) & mask;
-  }
-  if (bad != 0) {
-    throw const CryptoException('Invalid AES-256-CBC padding or passphrase');
-  }
-  return plain.sublist(0, plain.length - padLen);
 }

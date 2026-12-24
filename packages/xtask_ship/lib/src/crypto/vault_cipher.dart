@@ -6,15 +6,6 @@ import 'aes.dart';
 import 'common.dart';
 import 'kdf.dart';
 
-/// Injectable symmetric encryption seam for signing/certificate vaults.
-abstract interface class VaultCipher {
-  /// Encrypts [plaintext] under [passphrase].
-  Uint8List encrypt(Uint8List plaintext, String passphrase);
-
-  /// Decrypts [ciphertext] under [passphrase].
-  Uint8List decrypt(Uint8List ciphertext, String passphrase);
-}
-
 /// The PBKDF2 a [VaultFormat] derives its master key with.
 typedef Pbkdf2 =
     Uint8List Function(

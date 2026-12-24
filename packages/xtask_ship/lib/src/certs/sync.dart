@@ -145,7 +145,6 @@ Future<void> syncCertificates(
           backend: backend,
           passphrase: passphrase,
           format: config.format,
-          fastlaneCompatCipher: config.fastlaneCompatCipher,
         );
 
         if (config.readonly) {

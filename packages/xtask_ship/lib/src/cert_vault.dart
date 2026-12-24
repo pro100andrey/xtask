@@ -1,6 +1,6 @@
 /// Unified 4-platform encrypted certificate vault (`CertVault`), backend
 /// abstraction (`VaultBackend`, `MemoryVaultBackend`, `GitVaultBackend`),
-/// Fastlane `match` read compatibility, and expiration auditing.
+/// and expiration auditing.
 library;
 
 export 'vault/audit.dart'

@@ -11,22 +11,16 @@ import '../crypto.dart';
 import '../secret.dart';
 import 'audit.dart';
 import 'backend.dart';
-import 'fastlane_match.dart';
 import 'metadata.dart';
 import 'paths.dart';
 
 /// High-level encrypted certificate vault supporting Apple (iOS/macOS),
-/// Android, and Windows artifacts, authenticated AES-256-GCM encryption,
-/// Fastlane `match` read compatibility, and expiration auditing.
+/// Android, and Windows artifacts, authenticated AES-256-GCM encryption, and
+/// expiration auditing.
 final class CertVault {
   /// Creates a [CertVault] backed by [backend] and encrypted with [passphrase].
   ///
-  /// [format] is how the files are encrypted. When [fastlaneCompatCipher] is
-  /// omitted, [readFastlaneMatchEntry] automatically detects Fastlane `match`
-  /// V2 (`match_encrypted_v2__` AES-256-GCM via [FastlaneMatchV2Cipher]) and
-  /// otherwise tries Fastlane `match` V1 (`FastlaneMatchCipher.legacyV1()`
-  /// `EVP_BytesToKey` MD5, then `PBKDF2-SHA256`, then `EVP_BytesToKey` SHA-256)
-  /// with payload signature verification.
+  /// [format] is how the files are encrypted.
   ///
   /// What [readBytes] has decrypted and [writeBytes] has written stays in this
   /// object, in memory only, and later reads are answered from there. A change
@@ -35,7 +29,6 @@ final class CertVault {
     required this.backend,
     required String passphrase,
     VaultFormat? format,
-    this.fastlaneCompatCipher,
   }) : _passphrase = passphrase,
        format = format ?? VaultFormat() {
     if (passphrase.isEmpty) {
@@ -53,9 +46,6 @@ final class CertVault {
 
   /// Encrypted format used by [readBytes] and [writeBytes].
   final VaultFormat format;
-
-  /// Optional explicit cipher used by [readFastlaneMatchEntry].
-  final VaultCipher? fastlaneCompatCipher;
 
   final String _passphrase;
   final _plaintext = <String, Uint8List>{};
@@ -122,33 +112,6 @@ final class CertVault {
       return safe;
     }
     return '$safe$metadataSuffix';
-  }
-
-  /// Fastlane `match`-compatible certificate path (`certs/<type>/<id>.<ext>`).
-  static String fastlaneMatchCertPath(
-    String type,
-    String id, {
-    String extension = 'cer',
-  }) {
-    final safeType = _validateSegment(type, 'type');
-    final safeId = _validateSegment(id, 'id');
-    final safeExt = _validateSegment(extension, 'extension');
-    return 'certs/$safeType/$safeId.$safeExt';
-  }
-
-  /// Fastlane `match`-compatible provisioning profile path
-  /// (`profiles/<type>/<prefix>_<bundleId>.<ext>`).
-  static String fastlaneMatchProfilePath(
-    String type,
-    String prefix,
-    String bundleId, {
-    String extension = 'mobileprovision',
-  }) {
-    final safeType = _validateSegment(type, 'type');
-    final safePrefix = _validateSegment(prefix, 'prefix');
-    final safeBundleId = _validateSegment(bundleId, 'bundleId');
-    final safeExt = _validateSegment(extension, 'extension');
-    return 'profiles/$safeType/${safePrefix}_$safeBundleId.$safeExt';
   }
 
   /// Checks the passphrase against the vault before anything depends on it.
@@ -317,75 +280,6 @@ final class CertVault {
       _plaintext.remove(metadataPathFor(safe));
       await backend.delete(metadataPathFor(safe));
     }
-  }
-
-  /// Reads and decrypts an entry from an existing Fastlane `match` git
-  /// repository (for example `certs/distribution/<id>.cer`,
-  /// `certs/distribution/<id>.p12`, or
-  /// `profiles/appstore/AppStore_<bundleId>.mobileprovision`).
-  ///
-  /// Supports both Fastlane `match` Encryption V2 (`match_encrypted_v2__`
-  /// authenticated AES-256-GCM via [FastlaneMatchV2Cipher]) and Encryption V1
-  /// (OpenSSL `Salted__` AES-256-CBC via [FastlaneMatchCipher.legacyV1] and
-  /// `PBKDF2-SHA256`, validating decrypted bytes against known certificate,
-  /// key, profile, JSON, or XML signatures during multi-KDF fallback).
-  ///
-  /// Returns `null` if [relativePath] does not exist in [backend].
-  Future<Uint8List?> readFastlaneMatchEntry(String relativePath) async {
-    final safe = validateVaultRelativePath(relativePath);
-    final encrypted = await backend.readEncrypted(safe);
-    if (encrypted == null) {
-      return null;
-    }
-
-    if (fastlaneCompatCipher case final explicitCipher?) {
-      try {
-        return explicitCipher.decrypt(encrypted, _passphrase);
-      } on CryptoException catch (error) {
-        throw ShipException(
-          'failed to decrypt Fastlane match entry `$safe`: ${error.message}',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-    }
-
-    if (FastlaneMatchV2Cipher.isV2Payload(encrypted)) {
-      try {
-        return FastlaneMatchV2Cipher().decrypt(encrypted, _passphrase);
-      } on CryptoException catch (error) {
-        throw ShipException(
-          'failed to decrypt Fastlane match entry `$safe`: ${error.message}',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-    }
-
-    final candidates = <VaultCipher>[
-      const FastlaneMatchCipher.legacyV1(),
-      FastlaneMatchCipher(),
-      FastlaneMatchCipher(kdf: FastlaneMatchKdf.evpBytesToKeySha256),
-    ];
-    CryptoException? lastError;
-    var sawUnrecognizedPlaintext = false;
-    for (final candidate in candidates) {
-      try {
-        final decrypted = candidate.decrypt(encrypted, _passphrase);
-        if (looksLikeValidFastlanePayload(decrypted)) {
-          return decrypted;
-        }
-        sawUnrecognizedPlaintext = true;
-      } on CryptoException catch (error) {
-        lastError = error;
-      }
-    }
-    final detail = sawUnrecognizedPlaintext
-        ? 'decrypted bytes did not match any known certificate, key, or '
-              'provisioning profile signature (wrong passphrase or KDF)'
-        : (lastError?.message ?? 'unknown error');
-    throw ShipException(
-      'failed to decrypt Fastlane match entry `$safe`: $detail',
-      exitCode: ExitCode.invalidFile,
-    );
   }
 
   /// Audits expiration dates of all metadata entries in the vault relative to

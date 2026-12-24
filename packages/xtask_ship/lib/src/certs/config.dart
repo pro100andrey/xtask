@@ -147,7 +147,6 @@ final class CertSyncConfig {
     this.exportDirectory,
     this.p12ExportPassword,
     this.format,
-    this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
   });
@@ -163,7 +162,6 @@ final class CertSyncConfig {
     this.exportDirectory,
     this.p12ExportPassword,
     this.format,
-    this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
   }) : vault = GitCertVaultSource(gitVault);
@@ -179,7 +177,6 @@ final class CertSyncConfig {
     this.exportDirectory,
     this.p12ExportPassword,
     this.format,
-    this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
   }) : vault = BackendCertVaultSource(backend);
@@ -221,9 +218,6 @@ final class CertSyncConfig {
   /// Optional custom [VaultFormat] of the vault's files.
   final VaultFormat? format;
 
-  /// Optional custom Fastlane `match` compatibility cipher.
-  final VaultCipher? fastlaneCompatCipher;
-
   /// Git commit message used when [readonly] is `false` and entries changed.
   final String commitMessage;
 }
@@ -240,7 +234,6 @@ final class CertCheckConfig {
     this.auditWholeTeam = false,
     this.platform,
     this.format,
-    this.fastlaneCompatCipher,
   });
 
   /// Convenience constructor backed by a [GitVaultConfig].
@@ -253,7 +246,6 @@ final class CertCheckConfig {
     this.auditWholeTeam = false,
     this.platform,
     this.format,
-    this.fastlaneCompatCipher,
   }) : vault = GitCertVaultSource(gitVault);
 
   /// Convenience constructor backed by an explicit [VaultBackend].
@@ -266,7 +258,6 @@ final class CertCheckConfig {
     this.auditWholeTeam = false,
     this.platform,
     this.format,
-    this.fastlaneCompatCipher,
   }) : vault = BackendCertVaultSource(backend);
 
   /// Where encrypted vault blobs are stored (always opened read-only for git
@@ -303,7 +294,4 @@ final class CertCheckConfig {
 
   /// Optional custom [VaultFormat] of the vault's files.
   final VaultFormat? format;
-
-  /// Optional custom Fastlane `match` compatibility cipher.
-  final VaultCipher? fastlaneCompatCipher;
 }

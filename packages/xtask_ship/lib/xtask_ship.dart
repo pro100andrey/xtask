@@ -144,15 +144,7 @@ export 'src/certs_verbs.dart'
         registerAppleDevices,
         syncCertificates;
 export 'src/common/errors.dart' show ShipException;
-export 'src/crypto.dart'
-    show
-        CryptoException,
-        FastlaneMatchCipher,
-        FastlaneMatchKdf,
-        FastlaneMatchV2Cipher,
-        JwtSigner,
-        VaultCipher,
-        VaultFormat;
+export 'src/crypto.dart' show CryptoException, JwtSigner, VaultFormat;
 export 'src/direct_release.dart'
     show
         DirectReleaseResult,

@@ -87,7 +87,6 @@ Future<CertAuditReport> checkCertificates(
           backend: backend,
           passphrase: passphrase,
           format: config.format,
-          fastlaneCompatCipher: config.fastlaneCompatCipher,
         );
         final report = await vault.auditExpirations(
           warnBefore: config.warnBeforeExpiry,

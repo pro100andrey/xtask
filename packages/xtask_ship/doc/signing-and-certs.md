@@ -145,15 +145,6 @@ as a concurrent one. Run it again: it reads the header that was pushed first.
 A `CertVault` keeps what it has decrypted or written in memory for as long as
 the object lives, and nowhere else.
 
-### fastlane match
-
-`CertVault.readFastlaneMatchEntry` decrypts a single file written by fastlane
-`match`, in either of its formats (`match_encrypted_v2__`, and the older
-OpenSSL `Salted__`). The vault's own layout is not a `match` repository's,
-though: `certsSync` and `certsCheck` do not read a `match` repository as
-their vault. Moving from `match` means reading each file with
-`readFastlaneMatchEntry` and writing it into a `CertVault`.
-
 ## `certsSync`
 
 ```dart
@@ -162,7 +153,7 @@ final certSync = CertSyncConfig.git(
     repositoryUrl: 'git@github.com:example/signing-vault.git',
     branch: 'main',
   ),
-  passphrase: const EnvSecret('MATCH_PASSWORD'),
+  passphrase: const EnvSecret('VAULT_PASSPHRASE'),
   readonly: true,
   appleTargets: const [
     AppleCertSyncTarget(
@@ -273,7 +264,7 @@ final certSync = CertSyncConfig.git(
   gitVault: const GitVaultConfig(
     repositoryUrl: 'git@github.com:example/signing-vault.git',
   ),
-  passphrase: const EnvSecret('MATCH_PASSWORD'),
+  passphrase: const EnvSecret('VAULT_PASSPHRASE'),
   appleTargets: [appStore],
   exportDirectory: signingDirectory,
 );
@@ -309,7 +300,7 @@ Future<void> main(List<String> args) async {
 version: 1
 
 secret-env:
-  - MATCH_PASSWORD
+  - VAULT_PASSPHRASE
   - ASC_KEY_P8_BASE64
 
 tasks:
@@ -368,7 +359,7 @@ devices were registered and a later one failed, it answers `4`.
 version: 1
 
 secret-env:
-  - MATCH_PASSWORD
+  - VAULT_PASSPHRASE
   - ASC_KEY_P8_BASE64
 
 tasks:
