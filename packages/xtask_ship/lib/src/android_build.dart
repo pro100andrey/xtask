@@ -79,12 +79,157 @@ Future<AndroidBuildResult> buildAndroidBundle(
   bool fallbackToJarsigner = false,
   String? outputPath,
   ShipHost? host,
+}) => _build(
+  _Package.bundle,
+  context,
+  app,
+  version: version,
+  buildNumber: buildNumber,
+  options: options,
+  useGradle: useGradle,
+  verifyKeystore: verifyKeystore,
+  verifyArtifact: verifyArtifact,
+  verifySignature: verifySignature,
+  fallbackToJarsigner: fallbackToJarsigner,
+  outputPath: outputPath,
+  host: host,
+);
+
+/// `do:` verb wrapping [buildAndroidBundle].
+Verb androidBuildBundle(
+  AndroidApp app, {
+  AppVersion? version,
+  BuildNumberSource? buildNumber,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
+  bool useGradle = false,
+  bool verifyKeystore = true,
+  bool verifyArtifact = true,
+  bool verifySignature = false,
+  bool fallbackToJarsigner = false,
+  String? outputPath,
+  ShipHost? host,
+}) => _buildVerb(
+  'androidBuildBundle',
+  (context) => buildAndroidBundle(
+    context,
+    app,
+    version: version,
+    buildNumber: buildNumber,
+    options: options,
+    useGradle: useGradle,
+    verifyKeystore: verifyKeystore,
+    verifyArtifact: verifyArtifact,
+    verifySignature: verifySignature,
+    fallbackToJarsigner: fallbackToJarsigner,
+    outputPath: outputPath,
+    host: host,
+  ),
+  (result) => 'built Android App Bundle: ${result.artifact.path}',
+);
+
+/// Builds one or more release Android APKs via `flutter build apk --release`
+/// (optionally passing `--split-per-abi`).
+Future<AndroidBuildResult> buildAndroidApk(
+  VerbContext context,
+  AndroidApp app, {
+  AppVersion? version,
+  BuildNumberSource? buildNumber,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
+  bool splitPerAbi = false,
+  bool verifyKeystore = true,
+  bool verifyArtifact = true,
+  bool verifySignature = false,
+  bool fallbackToJarsigner = false,
+  String? outputPath,
+  ShipHost? host,
+}) => _build(
+  _Package.apk,
+  context,
+  app,
+  version: version,
+  buildNumber: buildNumber,
+  options: options,
+  splitPerAbi: splitPerAbi,
+  verifyKeystore: verifyKeystore,
+  verifyArtifact: verifyArtifact,
+  verifySignature: verifySignature,
+  fallbackToJarsigner: fallbackToJarsigner,
+  outputPath: outputPath,
+  host: host,
+);
+
+/// `do:` verb wrapping [buildAndroidApk].
+Verb androidBuildApk(
+  AndroidApp app, {
+  AppVersion? version,
+  BuildNumberSource? buildNumber,
+  FlutterBuildOptions options = const FlutterBuildOptions(),
+  bool splitPerAbi = false,
+  bool verifyKeystore = true,
+  bool verifyArtifact = true,
+  bool verifySignature = false,
+  bool fallbackToJarsigner = false,
+  String? outputPath,
+  ShipHost? host,
+}) => _buildVerb(
+  'androidBuildApk',
+  (context) => buildAndroidApk(
+    context,
+    app,
+    version: version,
+    buildNumber: buildNumber,
+    options: options,
+    splitPerAbi: splitPerAbi,
+    verifyKeystore: verifyKeystore,
+    verifyArtifact: verifyArtifact,
+    verifySignature: verifySignature,
+    fallbackToJarsigner: fallbackToJarsigner,
+    outputPath: outputPath,
+    host: host,
+  ),
+  (result) {
+    final paths = result.artifacts.map((f) => f.path).join(', ');
+    return 'built Android APK(s): $paths';
+  },
+);
+
+/// What `flutter build` is asked to produce.
+enum _Package {
+  bundle(label: 'bundle', target: 'appbundle'),
+  apk(label: 'APK', target: 'apk');
+
+  const _Package({required this.label, required this.target});
+
+  /// How messages name it.
+  final String label;
+
+  /// The `flutter build` subcommand.
+  final String target;
+}
+
+/// The one pipeline behind [buildAndroidBundle], which alone passes
+/// [useGradle], and [buildAndroidApk], which alone passes [splitPerAbi].
+Future<AndroidBuildResult> _build(
+  _Package package,
+  VerbContext context,
+  AndroidApp app, {
+  required AppVersion? version,
+  required BuildNumberSource? buildNumber,
+  required FlutterBuildOptions options,
+  required bool verifyKeystore,
+  required bool verifyArtifact,
+  required bool verifySignature,
+  required bool fallbackToJarsigner,
+  required String? outputPath,
+  required ShipHost? host,
+  bool useGradle = false,
+  bool splitPerAbi = false,
 }) async {
   if (version != null && buildNumber != null) {
     throw ArgumentError('cannot specify both `version` and `buildNumber`');
   }
   if (context.isInterrupted) {
-    throw const ShipException('interrupted before Android bundle build');
+    throw ShipException('interrupted before Android ${package.label} build');
   }
   final effectiveHost = host ?? ShipHost.current();
   validateAndroidPackageName(app.packageName);
@@ -179,8 +324,9 @@ Future<AndroidBuildResult> buildAndroidBundle(
       argv = <String>[
         toolExecutable,
         'build',
-        'appbundle',
+        package.target,
         '--release',
+        if (splitPerAbi) '--split-per-abi',
         ...effective.args(
           buildName: validatedVersion?.androidVersionName,
           buildNumber: validatedVersion?.androidVersionCode.toString(),
@@ -195,164 +341,29 @@ Future<AndroidBuildResult> buildAndroidBundle(
     );
     _checkBuildExit(context, argv.first, exitCode);
 
-    final artifact = locateBundleArtifact(
-      context,
-      projectDir: projectDir,
-      gradleDir: useGradle ? Directory(runDir) : null,
-      flavor: effectiveFlavor,
-      outputPath: outputPath,
-    );
-
-    await _verifyBuiltArtifact(
-      context,
-      artifact.path,
-      verifyArtifact: verifyArtifact,
-      verifySignature: verifySignature,
-      fallbackToJarsigner: fallbackToJarsigner,
-      host: effectiveHost,
-    );
-
-    return AndroidBuildResult(
-      artifacts: [artifact],
-      version: validatedVersion,
-      flavor: effectiveFlavor,
-      verified: verifyArtifact,
-    );
-  }
-
-  final keystore = app.keystore;
-  if (keystore == null) {
-    return runBuild(null);
-  }
-  return withAndroidSigning(
-    context,
-    keystore,
-    runBuild,
-    verifyKeystore: verifyKeystore,
-    host: effectiveHost,
-  );
-}
-
-/// `do:` verb wrapping [buildAndroidBundle].
-Verb androidBuildBundle(
-  AndroidApp app, {
-  AppVersion? version,
-  BuildNumberSource? buildNumber,
-  FlutterBuildOptions options = const FlutterBuildOptions(),
-  bool useGradle = false,
-  bool verifyKeystore = true,
-  bool verifyArtifact = true,
-  bool verifySignature = false,
-  bool fallbackToJarsigner = false,
-  String? outputPath,
-  ShipHost? host,
-}) => (context) async {
-  if (context.args.isNotEmpty) {
-    context.log(
-      'androidBuildBundle takes no positional CLI arguments; configure options '
-      'in xtask.dart',
-    );
-    return ExitCode.invalidFile;
-  }
-  try {
-    final result = await buildAndroidBundle(
-      context,
-      app,
-      version: version,
-      buildNumber: buildNumber,
-      options: options,
-      useGradle: useGradle,
-      verifyKeystore: verifyKeystore,
-      verifyArtifact: verifyArtifact,
-      verifySignature: verifySignature,
-      fallbackToJarsigner: fallbackToJarsigner,
-      outputPath: outputPath,
-      host: host,
-    );
-    context.log('built Android App Bundle: ${result.artifact.path}');
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
-
-/// Builds one or more release Android APKs via `flutter build apk --release`
-/// (optionally passing `--split-per-abi`).
-Future<AndroidBuildResult> buildAndroidApk(
-  VerbContext context,
-  AndroidApp app, {
-  AppVersion? version,
-  BuildNumberSource? buildNumber,
-  FlutterBuildOptions options = const FlutterBuildOptions(),
-  bool splitPerAbi = false,
-  bool verifyKeystore = true,
-  bool verifyArtifact = true,
-  bool verifySignature = false,
-  bool fallbackToJarsigner = false,
-  String? outputPath,
-  ShipHost? host,
-}) async {
-  if (version != null && buildNumber != null) {
-    throw ArgumentError('cannot specify both `version` and `buildNumber`');
-  }
-  if (context.isInterrupted) {
-    throw const ShipException('interrupted before Android APK build');
-  }
-  final effectiveHost = host ?? ShipHost.current();
-  validateAndroidPackageName(app.packageName);
-  final effective = options.withDefaultFlavor(app.flavor)..validate();
-  final effectiveFlavor = effective.flavor;
-  _requireGradleFlavor(effectiveFlavor);
-  final projectDir = resolveFlutterProject(context, app.projectDir);
-  final effectiveVersion = await resolveRequestedVersion(
-    context,
-    directory: app.projectDir,
-    version: version,
-    buildNumber: buildNumber,
-    host: effectiveHost,
-  );
-  final validatedVersion = _validateAndroidVersion(effectiveVersion);
-  ensureToolAvailable(
-    context,
-    'flutter',
-    workingDirectory: projectDir.path,
-    installHint: 'install the Flutter SDK and add it to PATH',
-  );
-
-  Future<AndroidBuildResult> runBuild(AndroidSigningSession? session) async {
-    final childEnv = _buildChildEnv(session);
-    final argv = <String>[
-      'flutter',
-      'build',
-      'apk',
-      '--release',
-      if (splitPerAbi) '--split-per-abi',
-      ...effective.args(
-        buildName: validatedVersion?.androidVersionName,
-        buildNumber: validatedVersion?.androidVersionCode.toString(),
+    final artifacts = switch (package) {
+      _Package.bundle => [
+        locateBundleArtifact(
+          context,
+          projectDir: projectDir,
+          gradleDir: useGradle ? Directory(runDir) : null,
+          flavor: effectiveFlavor,
+          outputPath: outputPath,
+        ),
+      ],
+      _Package.apk => locateApkArtifacts(
+        context,
+        projectDir: projectDir,
+        flavor: effectiveFlavor,
+        splitPerAbi: splitPerAbi,
+        outputPath: outputPath,
       ),
-    ];
+    };
 
-    final exitCode = await context.run(
-      argv,
-      workingDirectory: projectDir.path,
-      env: childEnv,
-    );
-    _checkBuildExit(context, argv.first, exitCode);
-
-    final artifacts = locateApkArtifacts(
-      context,
-      projectDir: projectDir,
-      flavor: effectiveFlavor,
-      splitPerAbi: splitPerAbi,
-      outputPath: outputPath,
-    );
-
-    for (final apk in artifacts) {
+    for (final artifact in artifacts) {
       await _verifyBuiltArtifact(
         context,
-        apk.path,
+        artifact.path,
         verifyArtifact: verifyArtifact,
         verifySignature: verifySignature,
         fallbackToJarsigner: fallbackToJarsigner,
@@ -381,44 +392,22 @@ Future<AndroidBuildResult> buildAndroidApk(
   );
 }
 
-/// `do:` verb wrapping [buildAndroidApk].
-Verb androidBuildApk(
-  AndroidApp app, {
-  AppVersion? version,
-  BuildNumberSource? buildNumber,
-  FlutterBuildOptions options = const FlutterBuildOptions(),
-  bool splitPerAbi = false,
-  bool verifyKeystore = true,
-  bool verifyArtifact = true,
-  bool verifySignature = false,
-  bool fallbackToJarsigner = false,
-  String? outputPath,
-  ShipHost? host,
-}) => (context) async {
+/// The `do:` form of a build: no CLI arguments, a refusal is logged and its
+/// exit code returned.
+Verb _buildVerb(
+  String name,
+  Future<AndroidBuildResult> Function(VerbContext context) build,
+  String Function(AndroidBuildResult result) done,
+) => (context) async {
   if (context.args.isNotEmpty) {
     context.log(
-      'androidBuildApk takes no positional CLI arguments; configure options in '
+      '$name takes no positional CLI arguments; configure options in '
       'xtask.dart',
     );
     return ExitCode.invalidFile;
   }
   try {
-    final result = await buildAndroidApk(
-      context,
-      app,
-      version: version,
-      buildNumber: buildNumber,
-      options: options,
-      splitPerAbi: splitPerAbi,
-      verifyKeystore: verifyKeystore,
-      verifyArtifact: verifyArtifact,
-      verifySignature: verifySignature,
-      fallbackToJarsigner: fallbackToJarsigner,
-      outputPath: outputPath,
-      host: host,
-    );
-    final paths = result.artifacts.map((f) => f.path).join(', ');
-    context.log('built Android APK(s): $paths');
+    context.log(done(await build(context)));
     return ExitCode.success;
   } on ShipException catch (error) {
     context.log(error.message);
