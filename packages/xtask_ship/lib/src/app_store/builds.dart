@@ -195,8 +195,9 @@ mixin AscBuilds {
       throw ShipException(
         'timed out waiting for build $version ($buildNumber) $awaited'
         '${result.message == null ? '' : ' (${result.message})'}; the upload '
-        'is done and cannot be repeated, so finish the TestFlight or release '
-        'setup in App Store Connect once the build is there',
+        'is not to be repeated, so once the build is there run again with '
+        '`skipUploadIfPresent: true`, or finish the TestFlight or release '
+        'setup in App Store Connect',
       );
     }
     throw ShipException(

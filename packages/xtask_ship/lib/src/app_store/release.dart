@@ -20,8 +20,19 @@ const _editableAppVersionStates =
     'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
     'METADATA_REJECTED,INVALID_BINARY,READY_FOR_REVIEW';
 
-// A version in one of these states was submitted already.
-const _submittedAppVersionStates = {'WAITING_FOR_REVIEW', 'IN_REVIEW'};
+// A version in one of these states was submitted already, and may since have
+// been approved or released: a later run must find it, not create it again.
+const _submittedAppVersionStates = {
+  'WAITING_FOR_REVIEW',
+  'IN_REVIEW',
+  'WAITING_FOR_EXPORT_COMPLIANCE',
+  'ACCEPTED',
+  'PENDING_APPLE_RELEASE',
+  'PENDING_DEVELOPER_RELEASE',
+  'PROCESSING_FOR_DISTRIBUTION',
+  'READY_FOR_DISTRIBUTION',
+  'REPLACED_WITH_NEW_VERSION',
+};
 
 const _openReviewSubmissionStates =
     'READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES';
@@ -58,8 +69,8 @@ final class AppStoreReleaseResult {
   /// Created `reviewSubmissions` ID when `submitForReview` was `true`.
   final String? reviewSubmissionId;
 
-  /// Whether the version was already `WAITING_FOR_REVIEW` / `IN_REVIEW` with
-  /// this build, so nothing was changed.
+  /// Whether the version was submitted already with this build, and may since
+  /// have been approved or released, so nothing was changed.
   final bool alreadySubmitted;
 }
 
@@ -141,8 +152,9 @@ mixin AscVersions {
         throw ShipException(
           'App Store version `$trimmedVersion` is already $state with '
           '${linkedBuildId == null ? 'no build' : 'build `$linkedBuildId`'}, '
-          'not the uploaded build `$safeBuildId`; withdraw the submission in '
-          'App Store Connect or use a new version number',
+          'not the uploaded build `$safeBuildId`; use a new version number, or '
+          'withdraw the submission in App Store Connect if it is still in '
+          'review',
         );
       }
       context.log(

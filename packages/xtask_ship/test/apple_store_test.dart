@@ -685,7 +685,10 @@ void main() {
         listReq.query['filter[appVersionState]'],
         'PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,'
         'METADATA_REJECTED,INVALID_BINARY,READY_FOR_REVIEW,'
-        'WAITING_FOR_REVIEW,IN_REVIEW',
+        'WAITING_FOR_REVIEW,IN_REVIEW,WAITING_FOR_EXPORT_COMPLIANCE,ACCEPTED,'
+        'PENDING_APPLE_RELEASE,PENDING_DEVELOPER_RELEASE,'
+        'PROCESSING_FOR_DISTRIBUTION,READY_FOR_DISTRIBUTION,'
+        'REPLACED_WITH_NEW_VERSION',
       );
 
       // Verify platform MAC_OS sent on creation
@@ -2452,6 +2455,411 @@ void main() {
           allOf(contains('upload succeeded'), contains('interrupted')),
         );
       });
+    });
+
+    group('skipUploadIfPresent', () {
+      const version = AppVersion(versionName: '1.2.3', buildNumber: 42);
+      const app = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        appleId: '123456789',
+        ascApiKey: apiKeySpec,
+      );
+
+      Map<String, Object?> build(String state, {bool expired = false}) => {
+        'type': 'builds',
+        'id': 'build-42',
+        'attributes': {
+          'version': '42',
+          'processingState': state,
+          'expired': expired,
+          'usesNonExemptEncryption': false,
+        },
+      };
+
+      /// What App Store Connect lists for the build, one list per read; the
+      /// last one stays. Every request is recorded in [calls].
+      ShipHttpTransport asc(
+        List<String> calls, {
+        List<List<Map<String, Object?>>>? reads,
+        List<Uri>? buildQueries,
+        List<Map<String, Object?>> versions = const [],
+        String linkedBuild = 'build-42',
+        bool refuseGroups = false,
+      }) {
+        var read = 0;
+        final listed =
+            reads ??
+            [
+              [build('VALID')],
+            ];
+        return checkedAsc((req) async {
+          final path = req.uri.path;
+          calls.add('${req.method} $path');
+          if (req.method == 'GET' && path == '/v1/builds') {
+            buildQueries?.add(req.uri);
+            return _jsonResponse({
+              'data': listed[read < listed.length ? read++ : read - 1],
+            });
+          }
+          if (req.method == 'GET' && path == '/v1/betaGroups') {
+            if (refuseGroups) {
+              return _jsonResponse({
+                'errors': [
+                  {
+                    'status': '403',
+                    'code': 'FORBIDDEN',
+                    'title': 'No',
+                    'detail': 'No',
+                  },
+                ],
+              }, status: 403);
+            }
+            return _jsonResponse({
+              'data': [
+                {
+                  'type': 'betaGroups',
+                  'id': 'grp-1',
+                  'attributes': {'name': 'Testers'},
+                },
+              ],
+            });
+          }
+          if (req.method == 'GET' &&
+              path == '/v1/apps/123456789/appStoreVersions') {
+            return _jsonResponse({'data': versions});
+          }
+          if (req.method == 'GET' && path.endsWith('/relationships/build')) {
+            return _jsonResponse({
+              'data': {'type': 'builds', 'id': linkedBuild},
+            });
+          }
+          if (req.method == 'GET' && path.endsWith('/reviewSubmissions')) {
+            return _jsonResponse({'data': <Object?>[]});
+          }
+          return _okResponse(req);
+        });
+      }
+
+      Future<int> run(
+        ShipHttpTransport transport, {
+        required List<String> logs,
+        required List<_RecordedCmd> commands,
+        TestFlightOptions? testFlight,
+        AppStoreReleaseOptions? appStoreRelease,
+        bool skip = true,
+        bool validateOnly = false,
+        int altoolExit = ExitCode.success,
+      }) {
+        final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+        _writeValidIpa(ipa);
+        return appStoreUpload(
+          app,
+          artifactPath: ipa.path,
+          version: version,
+          testFlight: testFlight,
+          appStoreRelease: appStoreRelease,
+          skipUploadIfPresent: skip,
+          validateOnly: validateOnly,
+          host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: transport,
+            jwtSigner: FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
+        )(
+          makeContext(
+            logs: logs,
+            commands: commands,
+            onRun: (argv, {env}) async =>
+                argv.first == 'xcrun' ? altoolExit : ExitCode.success,
+          ),
+        );
+      }
+
+      const testers = TestFlightOptions(
+        betaGroups: ['Testers'],
+        waits: [Duration.zero, Duration.zero],
+      );
+      const release = AppStoreReleaseOptions(
+        submitForReview: true,
+        usesNonExemptEncryption: false,
+        waits: [Duration.zero],
+        readyForReviewWaits: [Duration.zero],
+      );
+
+      bool uploaded(List<_RecordedCmd> commands) =>
+          commands.any((c) => c.argv.first == 'xcrun');
+
+      test('skips the upload of a build App Store Connect has, and does the '
+          'TestFlight steps', () async {
+        final calls = <String>[];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        final queries = <Uri>[];
+        final code = await run(
+          asc(calls, buildQueries: queries),
+          logs: logs,
+          commands: commands,
+          testFlight: testers,
+        );
+        expect(code, ExitCode.success, reason: logs.join('\n'));
+        expect(uploaded(commands), isFalse);
+        expect(
+          calls,
+          contains('POST /v1/builds/build-42/relationships/betaGroups'),
+        );
+        expect(
+          queries.first.queryParameters,
+          containsPair('filter[app]', '123456789'),
+        );
+        expect(
+          queries.first.queryParameters,
+          containsPair('filter[version]', '42'),
+        );
+        expect(
+          queries.first.queryParameters,
+          containsPair('filter[preReleaseVersion.version]', '1.2.3'),
+        );
+        expect(
+          queries.first.queryParameters,
+          containsPair('filter[preReleaseVersion.platform]', 'IOS'),
+        );
+        expect(
+          logs.join('\n'),
+          allOf(
+            contains('already has build 1.2.3 (42)'),
+            contains('not compared'),
+            isNot(contains('upload succeeded')),
+          ),
+        );
+      });
+
+      test('uploads a build App Store Connect does not list', () async {
+        final calls = <String>[];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        final code = await run(
+          asc(
+            calls,
+            reads: [
+              [],
+              [build('VALID')],
+            ],
+          ),
+          logs: logs,
+          commands: commands,
+          testFlight: testers,
+        );
+        expect(code, ExitCode.success, reason: logs.join('\n'));
+        expect(uploaded(commands), isTrue);
+        expect(logs.join('\n'), contains('upload succeeded'));
+      });
+
+      test('is off by default: the upload is tried before the build is looked '
+          'for', () async {
+        final calls = <String>[];
+        final commands = <_RecordedCmd>[];
+        final code = await run(
+          asc(calls),
+          logs: [],
+          commands: commands,
+          testFlight: testers,
+          skip: false,
+        );
+        expect(code, ExitCode.success);
+        expect(uploaded(commands), isTrue);
+        expect(calls.where((c) => c == 'GET /v1/builds'), hasLength(1));
+      });
+
+      for (final state in ['INVALID', 'FAILED']) {
+        test('refuses a build Apple marked $state, asking for a new build '
+            'number', () async {
+          for (final options in [testers, null]) {
+            final calls = <String>[];
+            final logs = <String>[];
+            final commands = <_RecordedCmd>[];
+            final code = await run(
+              asc(
+                calls,
+                reads: [
+                  [build(state)],
+                ],
+              ),
+              logs: logs,
+              commands: commands,
+              testFlight: options,
+            );
+            expect(code, ExitCode.invalidFile, reason: logs.join('\n'));
+            expect(uploaded(commands), isFalse);
+            expect(calls, ['GET /v1/builds']);
+            expect(
+              logs.join('\n'),
+              allOf(contains(state), contains('higher build number')),
+            );
+          }
+        });
+      }
+
+      test('refuses an expired build for TestFlight, and leaves it to Apple '
+          'for a release alone', () async {
+        final expired = [
+          [build('VALID', expired: true)],
+        ];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        final calls = <String>[];
+        expect(
+          await run(
+            asc(calls, reads: expired),
+            logs: logs,
+            commands: commands,
+            testFlight: testers,
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(calls, ['GET /v1/builds']);
+        expect(logs.join('\n'), contains('expired'));
+
+        final releaseLogs = <String>[];
+        expect(
+          await run(
+            asc([], reads: expired),
+            logs: releaseLogs,
+            commands: commands,
+            appStoreRelease: release,
+          ),
+          ExitCode.success,
+          reason: releaseLogs.join('\n'),
+        );
+        expect(uploaded(commands), isFalse);
+        expect(releaseLogs.join('\n'), contains('expired'));
+      });
+
+      test('waits for a skipped build that is still processing', () async {
+        final calls = <String>[];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        final code = await run(
+          asc(
+            calls,
+            reads: [
+              [build('PROCESSING')],
+              [build('PROCESSING')],
+              [build('VALID')],
+            ],
+          ),
+          logs: logs,
+          commands: commands,
+          testFlight: testers,
+        );
+        expect(code, ExitCode.success, reason: logs.join('\n'));
+        expect(uploaded(commands), isFalse);
+        expect(calls.where((c) => c == 'GET /v1/builds'), hasLength(3));
+      });
+
+      test('answers 4 when a step fails for a skipped build, without saying '
+          'this run uploaded it', () async {
+        final logs = <String>[];
+        final code = await run(
+          asc([], refuseGroups: true),
+          logs: logs,
+          commands: [],
+          testFlight: testers,
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(logs.last, contains('uploaded earlier'));
+        expect(logs.last, contains('skipUploadIfPresent'));
+        expect(logs.join('\n'), isNot(contains('upload succeeded')));
+      });
+
+      test('without testFlight or appStoreRelease, only skips the '
+          'upload', () async {
+        final calls = <String>[];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        expect(
+          await run(asc(calls), logs: logs, commands: commands),
+          ExitCode.success,
+          reason: logs.join('\n'),
+        );
+        expect(uploaded(commands), isFalse);
+        expect(calls, ['GET /v1/builds']);
+        expect(logs.join('\n'), contains('not uploading'));
+
+        final newCalls = <String>[];
+        expect(
+          await run(
+            asc(newCalls, reads: [[]]),
+            logs: [],
+            commands: commands,
+          ),
+          ExitCode.success,
+        );
+        expect(uploaded(commands), isTrue);
+        expect(newCalls, ['GET /v1/builds']);
+      });
+
+      test('has no effect with validateOnly, and says so', () async {
+        final calls = <String>[];
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        expect(
+          await run(
+            asc(calls),
+            logs: logs,
+            commands: commands,
+            testFlight: testers,
+            validateOnly: true,
+          ),
+          ExitCode.success,
+        );
+        expect(calls, isEmpty);
+        expect(uploaded(commands), isTrue);
+        expect(logs.join('\n'), contains('skipUploadIfPresent'));
+      });
+
+      test('says what to do when altool refuses a build that is not listed '
+          'yet', () async {
+        final logs = <String>[];
+        final code = await run(
+          asc([], reads: [[]]),
+          logs: logs,
+          commands: [],
+          testFlight: testers,
+          altoolExit: ExitCode.taskFailed,
+        );
+        expect(code, ExitCode.taskFailed);
+        expect(
+          logs.last,
+          allOf(contains('already uploaded'), contains('run again')),
+        );
+      });
+
+      for (final state in [
+        'WAITING_FOR_REVIEW',
+        'PENDING_DEVELOPER_RELEASE',
+        'READY_FOR_DISTRIBUTION',
+      ]) {
+        test('a second run finds the version $state and changes '
+            'nothing', () async {
+          final calls = <String>[];
+          final logs = <String>[];
+          final code = await run(
+            asc(calls, versions: [_appVersion('ver-1', '1.2.3', state)]),
+            logs: logs,
+            commands: [],
+            appStoreRelease: release,
+          );
+          expect(code, ExitCode.success, reason: logs.join('\n'));
+          // The one write is the compliance answer of the build.
+          expect(calls.where((c) => !c.startsWith('GET ')), [
+            'PATCH /v1/builds/build-42',
+          ]);
+          expect(logs.join('\n'), contains('nothing to submit'));
+        });
+      }
     });
 
     group('audit regressions', () {

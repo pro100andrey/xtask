@@ -44,6 +44,14 @@ import 'localizations.dart';
 /// interrupted upload answers `4` as well, since the binary may have arrived.
 /// With [validateOnly], nothing is uploaded and `4` is never answered.
 ///
+/// With [skipUploadIfPresent], App Store Connect is asked first for the build
+/// of this app, platform, version and build number. When it has one, nothing is
+/// uploaded and the steps above are taken for that build; the file is checked
+/// as before but cannot be compared with what was uploaded. A build Apple
+/// marked `INVALID` or `FAILED`, and an expired one with [testFlight], is
+/// refused with `ExitCode.invalidFile`. The setting has no effect with
+/// [validateOnly].
+///
 /// Returns the processed build when [testFlight] or [appStoreRelease] had it
 /// waited for, and `null` otherwise. Throws a [ShipException] on failure.
 Future<AscBuild?> uploadToAppStore(
@@ -57,6 +65,7 @@ Future<AscBuild?> uploadToAppStore(
   AppStoreReleaseOptions? appStoreRelease,
   bool validateOnly = false,
   bool useUploadApp = false,
+  bool skipUploadIfPresent = false,
   AscConnection connection = const AscConnection(),
   ShipHost? host,
 }) async {
@@ -72,16 +81,37 @@ Future<AscBuild?> uploadToAppStore(
       testFlight: testFlight,
       appStoreRelease: appStoreRelease,
       validateOnly: validateOnly,
+      skipUploadIfPresent: skipUploadIfPresent,
       clients: clients,
       host: host,
     );
-    await _altoolUpload(
-      context,
-      app,
-      upload,
-      validateOnly: validateOnly,
-      useUploadApp: useUploadApp,
-    );
+    var present = false;
+    if (skipUploadIfPresent) {
+      if (validateOnly) {
+        context.log(
+          '`skipUploadIfPresent` has no effect with `validateOnly`, which '
+          'uploads nothing',
+        );
+      } else {
+        present = await _isUploaded(
+          context,
+          app,
+          upload,
+          forTestFlight: testFlight != null,
+          clients: clients,
+        );
+      }
+    }
+    if (!present) {
+      await _altoolUpload(
+        context,
+        app,
+        upload,
+        validateOnly: validateOnly,
+        useUploadApp: useUploadApp,
+        skipUploadIfPresent: skipUploadIfPresent,
+      );
+    }
     if (validateOnly || !upload.needsPostUpload) {
       return null;
     }
@@ -94,6 +124,7 @@ Future<AscBuild?> uploadToAppStore(
       appStoreRelease: appStoreRelease,
       connection: connection,
       clients: clients,
+      uploadedEarlier: present,
     );
   } finally {
     clients.close();
@@ -151,6 +182,7 @@ Future<_Upload> _preflight(
   required TestFlightOptions? testFlight,
   required AppStoreReleaseOptions? appStoreRelease,
   required bool validateOnly,
+  required bool skipUploadIfPresent,
   required _ReleaseClients clients,
   required ShipHost? host,
 }) async {
@@ -182,12 +214,14 @@ Future<_Upload> _preflight(
 
   final needsPostUpload =
       !validateOnly && (testFlight != null || appStoreRelease != null);
+  // Looking the build up takes the app and the version it was uploaded as.
+  final namesBuild = needsPostUpload || (skipUploadIfPresent && !validateOnly);
   final effectiveVersion = (await resolveRequestedVersion(
     context,
     directory: app.projectDir,
     version: version,
     buildNumber: buildNumber,
-    required: needsPostUpload,
+    required: namesBuild,
     host: effectiveHost,
   ))?.requireApple();
 
@@ -262,7 +296,7 @@ Future<_Upload> _preflight(
   if (resolvedAppleId != null) {
     resolvedAppleId = validateResourceId(resolvedAppleId, 'appleId');
   }
-  if (resolvedAppleId == null && needsPostUpload) {
+  if (resolvedAppleId == null && namesBuild) {
     final lookedUp = await clients
         .open(resolvedKey)
         .findAppIdByBundleId(
@@ -302,6 +336,63 @@ Future<_Upload> _preflight(
   );
 }
 
+/// Whether App Store Connect has the build this run would upload, so that it is
+/// not uploaded again. Throws a [ShipException] for one nothing more can be
+/// done with.
+Future<bool> _isUploaded(
+  VerbContext context,
+  AppleApp app,
+  _Upload upload, {
+  required bool forTestFlight,
+  required _ReleaseClients clients,
+}) async {
+  final version = upload.version!;
+  final build = await clients
+      .open(upload.key)
+      .findBuild(
+        context,
+        appId: upload.appleId!,
+        version: version.iosShortVersion,
+        buildNumber: version.iosBundleVersion,
+        platform: app.platform,
+      );
+  final name =
+      'build ${version.iosShortVersion} (${version.iosBundleVersion}) of '
+      '${app.bundleId}';
+  if (build == null) {
+    context.log('App Store Connect does not list $name: uploading');
+    return false;
+  }
+  final state = build.processingState.toUpperCase();
+  if (state == 'INVALID' || state == 'FAILED') {
+    throw ShipException(
+      'App Store Connect has $name and marked it $state; Apple does not take '
+      'that build number again, so build again with a higher build number. '
+      'Nothing was uploaded.',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (build.expired) {
+    if (forTestFlight) {
+      throw ShipException(
+        'App Store Connect has $name and it has expired for TestFlight; build '
+        'again with a higher build number. Nothing was uploaded.',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    context.log('$name has expired for TestFlight');
+  }
+  final uploadedOn = build.uploadedDate == null
+      ? ''
+      : ', uploaded ${build.uploadedDate!.toIso8601String()}';
+  context.log(
+    'App Store Connect already has $name (${build.processingState}'
+    '$uploadedOn): not uploading. `${upload.artifactPath}` was checked but not '
+    'compared with that build',
+  );
+  return true;
+}
+
 /// Runs `xcrun altool` with the key written to a scratch directory, and says
 /// what its exit and an interrupt mean for the run.
 Future<void> _altoolUpload(
@@ -310,6 +401,7 @@ Future<void> _altoolUpload(
   _Upload upload, {
   required bool validateOnly,
   required bool useUploadApp,
+  required bool skipUploadIfPresent,
 }) => context.withScratchDir((scratch) async {
   await upload.key.materializeP8(context, scratch, host: upload.host);
   final altoolArgv = _buildAltoolArgv(
@@ -338,8 +430,9 @@ Future<void> _altoolUpload(
       }
       throw const ShipException(
         'interrupted right after `xcrun altool` upload succeeded; '
-        'post-upload steps did not run. Do not upload this build again: '
-        'check App Store Connect and finish the setup there',
+        'post-upload steps did not run. Do not upload this build again: check '
+        'App Store Connect and finish the setup there, or run again with '
+        '`skipUploadIfPresent: true`',
         exitCode: ExitCode.continuationFailed,
       );
     }
@@ -361,15 +454,26 @@ Future<void> _altoolUpload(
     throw const ShipException(
       'interrupted during `xcrun altool` upload; the build may or may not '
       'have reached App Store Connect, check App Store Connect for it '
-      'before re-running',
+      'before re-running, or run again with `skipUploadIfPresent: true`, '
+      'which looks first',
       exitCode: ExitCode.continuationFailed,
     );
   }
-  throw ShipException('`xcrun altool` failed (exit $code)');
+  // Only the exit code is seen here, so a refused duplicate looks like any
+  // other failure: say what to do about one rather than guess at it.
+  final duplicate = validateOnly
+      ? ''
+      : skipUploadIfPresent
+      ? '. If altool says this build was already uploaded, App Store Connect '
+            'does not list it yet: run again in a few minutes'
+      : '. If altool says this build was already uploaded, run again with '
+            '`skipUploadIfPresent: true`';
+  throw ShipException('`xcrun altool` failed (exit $code)$duplicate');
 }, prefix: 'xtask_altool_');
 
-/// The steps after an upload that happened. It cannot be repeated, so every
-/// failure from here on is [ExitCode.continuationFailed].
+/// The steps after an upload that happened, in this run or, with
+/// [uploadedEarlier], in one before. It cannot be repeated, so every failure
+/// from here on is [ExitCode.continuationFailed].
 Future<AscBuild> _postUpload(
   VerbContext context,
   AppleApp app,
@@ -378,18 +482,26 @@ Future<AscBuild> _postUpload(
   required AppStoreReleaseOptions? appStoreRelease,
   required AscConnection connection,
   required _ReleaseClients clients,
+  required bool uploadedEarlier,
 }) async {
   final version = upload.version!;
-  context.log(
-    'App Store Connect upload succeeded for ${app.bundleId} '
-    '(${version.iosShortVersion}+'
-    '${version.iosBundleVersion})',
-  );
+  if (!uploadedEarlier) {
+    context.log(
+      'App Store Connect upload succeeded for ${app.bundleId} '
+      '(${version.iosShortVersion}+'
+      '${version.iosBundleVersion})',
+    );
+  }
+  final done = uploadedEarlier
+      ? 'the build is in App Store Connect, uploaded earlier'
+      : 'App Store Connect upload succeeded';
+  const resume =
+      'Once the cause is fixed, a run with `skipUploadIfPresent: true` does '
+      'the rest without uploading.';
 
   if (context.isInterrupted) {
-    throw const ShipException(
-      'App Store Connect upload succeeded, but post-upload configuration '
-      'was interrupted',
+    throw ShipException(
+      '$done, but post-upload configuration was interrupted. $resume',
       exitCode: ExitCode.continuationFailed,
     );
   }
@@ -460,16 +572,14 @@ Future<AscBuild> _postUpload(
   } on Object catch (error) {
     final sanitized = redactSecrets('$error', [upload.key.privateKeyPem]);
     throw ShipException(
-      'App Store Connect upload succeeded, but post-upload step failed: '
-      '$sanitized',
+      '$done, but post-upload step failed: $sanitized\n$resume',
       exitCode: ExitCode.continuationFailed,
     );
   }
 
   if (context.isInterrupted) {
-    throw const ShipException(
-      'App Store Connect upload succeeded, but post-upload step was '
-      'interrupted',
+    throw ShipException(
+      '$done, but post-upload step was interrupted. $resume',
       exitCode: ExitCode.continuationFailed,
     );
   }
@@ -508,6 +618,7 @@ Verb appStoreUpload(
   AppStoreReleaseOptions? appStoreRelease,
   bool validateOnly = false,
   bool useUploadApp = false,
+  bool skipUploadIfPresent = false,
   AscConnection connection = const AscConnection(),
   ShipHost? host,
 }) => shipVerb(
@@ -523,6 +634,7 @@ Verb appStoreUpload(
     appStoreRelease: appStoreRelease,
     validateOnly: validateOnly,
     useUploadApp: useUploadApp,
+    skipUploadIfPresent: skipUploadIfPresent,
     connection: connection,
     host: host,
   ),

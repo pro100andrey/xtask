@@ -133,8 +133,9 @@ before it counts as a failure.
 `appStoreUpload` uploads an `.ipa` or `.pkg` with `altool`, then waits for App
 Store Connect to finish processing the build, and does what was asked with it.
 The app it uploads to is `AppleApp.appleId`; without one, when there is
-something to do after the upload, it is the app whose bundle ID is exactly
-`bundleId`, and if there is none it refuses with `2` before uploading.
+something to do after the upload, or with `skipUploadIfPresent: true`, it is
+the app whose bundle ID is exactly `bundleId`, and if there is none it refuses
+with `2` before uploading.
 
 With `waitForProcessing: false` in the options it still waits for the build to
 be listed, which takes a while after an upload, but not for processing to
@@ -151,11 +152,10 @@ which answers `4`.
   for review. A version that was rejected is not renamed; a review submission
   already running for another version refuses with `1`.
   - A version that is already "Ready for Review" is reused, not created a
-    second time, and one already waiting for review or in review with this
-    build is reported as submitted and left alone; with another build the step
-    refuses and names it. `appStoreUpload` uploads before this step, and the
-    same build cannot be uploaded twice, so running the verb again does not
-    finish a run that stopped here: finish it in App Store Connect.
+    second time. One already submitted with this build (waiting for review, in
+    review, approved or released) is reported and left alone; with another
+    build the step refuses and names it. A version Apple or you took out of
+    review is submitted again when `submitForReview` is on.
   - After the version is attached to the submission it waits (up to about two
     and a half minutes, `readyForReviewWaits`) for App Store Connect to call
     it "Ready for Review", then submits. If that does not happen in time it
@@ -177,6 +177,35 @@ refuses a build number it has seen. Every failure after it answers `4`, and
 the message says what is left to do. A run stopped during the upload says to
 check App Store Connect for the build, and a review submission that gets no
 answer answers `4` too: check its state there before running again.
+
+### Running it again
+
+With `skipUploadIfPresent: true`, `appStoreUpload` first asks App Store Connect
+for a build of this app, platform, version and build number. If it has one,
+nothing is uploaded and the TestFlight and release steps are taken for it, so a
+run that stopped after the upload is finished by running it again, and the
+setting can stay on in a CI job that is re-run. If it has none, the upload
+happens as usual. It is off by default, because the build in App Store Connect
+cannot be compared with the file: the file is checked as before, and the log
+says that the uploaded build was used.
+
+What a second run finds:
+
+- A build still processing is waited for, as after an upload.
+- A build Apple marked `INVALID` or `FAILED` refuses with `2`: that build
+  number is spent, so build with a higher one. An expired build refuses the
+  same way when `testFlight:` is set; a release alone goes on, and Apple
+  decides.
+- Notes are written over, a phased release, a Beta App Review submission and a
+  review submission that exist already are not made again, and the beta groups
+  are added once more.
+- A build uploaded moments ago may not be listed yet. The upload is then tried,
+  `altool` refuses it as already uploaded, and the run answers `1`: run it
+  again in a few minutes.
+
+Without `testFlight:` and `appStoreRelease:` there is nothing to take up, and
+the setting only skips the upload of a build that is there. With
+`validateOnly: true` it does nothing.
 
 ### Export compliance
 
@@ -377,7 +406,7 @@ tasks:
 
 `testflight` and `release-ios` each upload the build, so run one of them for a
 build number. To do both, give one `appStoreUpload` both `testFlight:` and
-`appStoreRelease:`. `GITHUB_RUN_NUMBER` is set by GitHub Actions; on another
+`appStoreRelease:`, or give the second `skipUploadIfPresent: true`. `GITHUB_RUN_NUMBER` is set by GitHub Actions; on another
 machine set it, or give another `buildNumber:`.
 
 ## Settings
@@ -479,6 +508,7 @@ what to staple when it is not the artifact.
 | `appStoreRelease` | The App Store release to prepare afterwards. | nothing |
 | `validateOnly` | Has `altool` check the artifact, and uploads nothing. | `false` |
 | `useUploadApp` | Uploads with `altool --upload-app`. | `false` |
+| `skipUploadIfPresent` | Uploads nothing when App Store Connect has the build already, see [running it again](#running-it-again). | `false` |
 
 | `TestFlightOptions`, `AppStoreReleaseOptions` | What it does | Default |
 | --- | --- | --- |
@@ -500,7 +530,7 @@ what to staple when it is not the artifact.
 | `1` | A step failed, with no upload to App Store Connect and no verdict of Accepted from the notary service. | Fix the cause the message names and run again. |
 | `2` | Refused before the work started: not a Mac, a setting, a secret, a file, an expired profile. | Fix what the message names. |
 | `3` | `flutter`, `xcrun` or another tool is not found. | Install it, or put it on `PATH`. |
-| `4` | `appStoreUpload`: the build is in App Store Connect, or may be, and a later step failed or did not run. | Do not run the verb again for this build. Check the build in App Store Connect and finish what the message names there. If the build is not there at all, run again. |
+| `4` | `appStoreUpload`: the build is in App Store Connect, or may be, and a later step failed or did not run. | Fix what the message names and run again with [`skipUploadIfPresent: true`](#running-it-again), or finish in App Store Connect. Without the setting the run stops at the upload. |
 | `4` | `appleNotarize`: Apple accepted the artifact, and stapling or the assessment failed. | Run `xcrun stapler staple` on the file, or run the verb again, which submits it once more. After a failed `spctl --assess`, find the reason first: the same file fails again. |
 
 The build verbs never answer `4`: they can be run again.
