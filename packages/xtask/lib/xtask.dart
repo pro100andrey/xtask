@@ -45,7 +45,7 @@ export 'src/context.dart'
 // so its type is public with them.
 export 'src/errors.dart' show XtaskFormatException;
 
-// A verb answers with a number, and doc/reference.md tells its author to write
+// A verb answers with a number, and doc/command.md tells its author to write
 // that number against the table this class is. Not exporting it meant telling
 // them to write `return 0;` — the very thing `boundaries_test.dart` refuses
 // inside this package, for the reason that applies just as well outside it: the
@@ -63,7 +63,7 @@ export 'src/reading.dart'
         readTaskFile;
 
 /// Runs `xtask` with the verbs this project supplies, and answers with the
-/// process exit code — the exit code table in doc/reference.md says what each
+/// process exit code — the exit code table in doc/command.md says what each
 /// means.
 ///
 /// This is the whole of what RUNS. A project depends on `xtask`, writes

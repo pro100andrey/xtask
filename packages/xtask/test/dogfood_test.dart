@@ -19,8 +19,8 @@ import 'package:xtask/src/version.dart';
 
 /// This repository's own `xtask.yaml`, checked by this repository's own suite.
 ///
-/// the anti-goals item 9 asks xtask to be its first user, and the reason to
-/// spend a test file on it is that the first user is the one who finds out
+/// xtask is meant to be its own first user, and the reason to spend a test
+/// file on it is that the first user is the one who finds out
 /// whether the design survives a real file. What is asserted here is
 /// deliberately about RELATIONS rather than contents: an assertion that the
 /// `check` gate holds `format`, `analyze` and `test` would be a third copy of
@@ -173,7 +173,7 @@ void main() {
     });
   });
 
-  group('the reference quotes the command rather than describing it', () {
+  group('the command page quotes the command rather than describing it', () {
     // the duplicate list, in the repository that exists for the duplicate list.
     // `usage` in `cli.dart` and the block under "## The command" are the same
     // list, and when this test was written they had already drifted three ways:
@@ -185,7 +185,7 @@ void main() {
     // this is the other half of the same promise, for the copy that is not in
     // the program.
     test("and it is the parser's own text, line for line", () {
-      final reference = _read(package, 'doc/reference.md');
+      final page = _read(package, 'doc/command.md');
       // Two spaces come off, and exactly two: the lines are indented where
       // they are printed under a `usage:` header, and the document's fence
       // supplies that header instead. Trimming further would stop comparing
@@ -195,12 +195,12 @@ void main() {
           line.replaceFirst(RegExp('^  '), ''),
       ];
       expect(
-        _fencedBlockAfter(reference, '## The command'),
+        _fencedBlockAfter(page, '## The command'),
         printed,
         reason:
-            'doc/reference.md and `usage` in cli.dart have drifted. The '
-            'reference quotes the parser — copy the block printed by `xtask` '
-            'with no arguments.',
+            'doc/command.md and `usage` in cli.dart have drifted. The page '
+            'quotes the parser — copy the block printed by `xtask` with no '
+            'arguments.',
       );
     });
   });
@@ -416,6 +416,22 @@ void main() {
       );
     });
 
+    // The two pages outside `doc/` that link into it, kept apart from the ones
+    // above: the changelog's old entries and the example are not guides the
+    // front page has to list.
+    test('and so does every one in the changelog and the example', () {
+      final docs = _documents(package);
+      expect(
+        _linkProblems(package, {
+          ...docs,
+          for (final name in ['CHANGELOG.md', 'example/README.md'])
+            name: _read(package, name),
+        }),
+        isEmpty,
+        reason: 'a link in the changelog or the example leads nowhere',
+      );
+    });
+
     test('and the front page links every guide', () {
       // A guide nothing links is one pub.dev never shows anybody: the archive
       // carries it, and the page a reader arrives on does not say it exists.
@@ -546,8 +562,7 @@ String _read(String package, String name) =>
     File(p.joinAll([package, ...name.split('/')])).readAsStringSync();
 
 /// Every page the package publishes as prose, by its path from the package
-/// root: the README, and each guide under `doc/` — not `doc/research/`, which
-/// `.pubignore` keeps out of the archive.
+/// root: the README, and each guide under `doc/`.
 Map<String, String> _documents(String package) {
   final guides =
       Directory(p.join(package, 'doc'))

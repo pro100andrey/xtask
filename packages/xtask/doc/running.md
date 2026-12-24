@@ -308,7 +308,7 @@ xtask publish --keep-going --report out/run.json
 | `version` | the shape, `1`. Raised when a field changes meaning or goes away, not when one is added — pass over a field you do not know |
 | `task` | the task or gate set the run was asked for; absent where a refused command line named none |
 | `complete` | whether the run got to its end. `false` in a report written while it runs, and in one a run cut off left behind |
-| `code` | what the run answered, from the [exit code table](reference.md#exit-codes); only when `complete` |
+| `code` | what the run answered, from the [exit code table](command.md#exit-codes); only when `complete` |
 | `seconds` | how long the run took, to the millisecond; absent when it never began |
 | `why` | what refused the run, as it was printed — a file that would not parse, a task that is not there, a file found wrong part-way |
 | `tasks` | every task of the plan, in the plan's order; empty when the run was refused before it had one |

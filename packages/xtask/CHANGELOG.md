@@ -19,6 +19,9 @@
   exception. `cleanupWith:` stands behind it in a context built by hand, and
   `RecordingVerbContext` records such calls in `cleanups`.
 
+- [`doc/command.md`](doc/command.md): the command line and the exit codes, moved
+  out of `doc/reference.md`.
+
 ### Fixed
 
 - The schema refuses a `produced-by:` of blanks only, as the parser does.

@@ -36,14 +36,14 @@ environment:
   sdk: ^3.12.0
 
 dependencies:
-  # §4.2 says globs are expanded by the engine, not by a shell — this is the
-  # engine doing it.
+  # Globs are expanded by the engine, not by a shell — this is the engine
+  # doing it.
   glob: ^2.1.3
   # Windows path rules, on a machine that is not Windows: `Context(style:
-  # windows)` is what lets §5.4's resolution be tested rather than asserted.
+  # windows)` is what lets Windows resolution be tested rather than asserted.
   path: ^1.9.1
   # Direct rather than reached through `yaml`: this package calls
-  # `SourceSpan.message()` itself to build the errors §8 promises, and a
+  # `SourceSpan.message()` itself to build its errors, and a
   # transitive dependency you call into is one that can move under you.
   source_span: ^1.10.2
   yaml: ^3.1.3
