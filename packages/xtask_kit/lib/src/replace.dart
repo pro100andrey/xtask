@@ -22,10 +22,14 @@ import 'package:xtask/xtask.dart';
 /// The copy is marked before anything goes into it, and what is moved aside
 /// before it is moved, so a run stopped at any point leaves directories the
 /// next one knows: those carrying [owner]'s mark, or stopped before the mark
-/// was written whole. `<into>.new` and `<into>.old`, which earlier versions
-/// used, are cleared only where they carry that mark. Anything else beside
-/// [into] is somebody's, and stays. A leftover that cannot be removed is said
-/// and left, and does not stop the install.
+/// was written whole. Anything else beside [into] is somebody's, and stays. A
+/// leftover that cannot be removed is said and left, and does not stop the
+/// install.
+///
+/// `<into>.new` and `<into>.old`, which earlier versions used, are never
+/// removed: `cp -a` carries the mark into a copy a person keeps under such a
+/// name, so the mark does not tell it from a leftover. One that carries it is
+/// named in the log, to be removed by hand.
 ///
 /// The copy is `cp -a`, started through [context] like any other process the
 /// verb starts: it keeps the executable bits, which `dart:io` cannot set, and
@@ -56,7 +60,7 @@ Future<int> replaceDirectory(
   // Unfinished copies go before this one is made, to give their space back.
   // What was moved aside stays until the copy has succeeded: after a swap
   // stopped half-way it is the only install there is.
-  _sweep(context, into, _fresh, legacy: 'new', owner: owner);
+  _sweep(context, into, _fresh, owner: owner);
   try {
     Directory(fresh).createSync(recursive: true);
     markDirectory(fresh, owner: owner);
@@ -108,7 +112,8 @@ Future<int> replaceDirectory(
   // The swap is done and the install works; an earlier copy that will not
   // go is said, and tried again by the next run — not a reason to answer that
   // the install failed, which is the rule the CLI install keeps too.
-  _sweep(context, into, _aside, legacy: 'old', owner: owner);
+  _sweep(context, into, _aside, owner: owner);
+  _nameEarlierNames(context, into, owner: owner);
   return ExitCode.success;
 }
 
@@ -128,13 +133,31 @@ String _unused(String prefix, int stamp) {
   return '$prefix$next';
 }
 
+/// Says which of `<into>.new` and `<into>.old` carry [owner]'s mark: left by
+/// an earlier version, or a person's copy, and only they know which.
+void _nameEarlierNames(
+  VerbContext context,
+  String into, {
+  required String owner,
+}) {
+  for (final path in ['$into.new', '$into.old']) {
+    if (FileSystemEntity.typeSync(path, followLinks: false) ==
+            FileSystemEntityType.directory &&
+        _marked(Directory(path), owner)) {
+      context.log(
+        '$path may be left from an install by an earlier version; it is not '
+        'removed, so remove it by hand if you do not need it',
+      );
+    }
+  }
+}
+
 /// Removes what an earlier run of [owner]'s left beside [into] under
-/// [prefix], or under the [legacy] suffix, saying which would not go.
+/// [prefix], saying which would not go.
 void _sweep(
   VerbContext context,
   String into,
   String prefix, {
-  required String legacy,
   required String owner,
 }) {
   final parent = Directory(p.dirname(into));
@@ -151,13 +174,8 @@ void _sweep(
     return;
   }
   for (final sibling in siblings.whereType<Directory>()) {
-    final base = p.basename(sibling.path);
-    final reserved = ours.hasMatch(base);
-    if (!reserved && base != '$name.$legacy') {
-      continue;
-    }
-    if (!_marked(sibling, owner) &&
-        !(reserved && _unfinished(sibling, owner))) {
+    if (!ours.hasMatch(p.basename(sibling.path)) ||
+        !(_marked(sibling, owner) || _unfinished(sibling, owner))) {
       continue;
     }
     try {

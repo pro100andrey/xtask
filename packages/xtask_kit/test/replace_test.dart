@@ -176,14 +176,35 @@ void main() {
     expect(beside(), isEmpty);
   });
 
-  test('and what a swap, or an earlier version, left marked', () async {
-    for (final suffix in ['old', 'new', 'xtask_kit-old-1']) {
-      directory('${into()}.$suffix', {ownerMark: 'test\n', 'v0': 'v0'});
-    }
+  test('and what a swap left marked', () async {
+    directory('${into()}.xtask_kit-old-1', {ownerMark: 'test\n', 'v0': 'v0'});
 
     expect(await install('v1'), ExitCode.success);
 
     expect(beside(), isEmpty);
+  });
+
+  test("a person's `cp -a` copy of the install stays, and is named", () async {
+    expect(await install('v1'), ExitCode.success);
+    for (final suffix in ['old', 'new']) {
+      final copy = '${into()}.$suffix';
+      expect(Process.runSync('cp', ['-a', into(), copy]).exitCode, 0);
+      File('$copy/my-notes').writeAsStringSync('mine');
+    }
+    said.clear();
+
+    expect(await install('v2'), ExitCode.success);
+
+    for (final suffix in ['old', 'new']) {
+      final copy = '${into()}.$suffix';
+      expect(File('$copy/my-notes').existsSync(), isTrue, reason: suffix);
+      expect(
+        said.where((line) => line.startsWith('$copy ')),
+        [contains('remove it by hand')],
+        reason: suffix,
+      );
+    }
+    expect(said, hasLength(2));
   });
 
   test(
@@ -223,7 +244,7 @@ void main() {
   });
 
   test('a leftover it cannot clear is said, and does not stop it', () async {
-    final old = '${into()}.old';
+    final old = '${into()}.xtask_kit-old-1';
     directory(old, {ownerMark: 'test\n'});
     lockedInside(old);
 

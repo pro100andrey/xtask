@@ -18,12 +18,13 @@
   tag).
 - A publish stopped during or after its upload says whether the version is
   out, and what to give `pubTagRelease`.
-
 - `replaceDirectory`, and so `linuxAppInstall`, no longer deletes a
-  `<dir>.old` or `<dir>.new` somebody else put beside the installed directory.
-  It now works through `<dir>.xtask_kit-new-<time>` and
-  `<dir>.xtask_kit-old-<time>`, clears only what an install of the same owner
-  left, and a leftover that cannot be removed no longer refuses the install.
+  `<dir>.old` or `<dir>.new` beside the installed directory, marked or not. It
+  now works through `<dir>.xtask_kit-new-<time>` and
+  `<dir>.xtask_kit-old-<time>` and clears only what an install of the same
+  owner left there; a `.old` or `.new` carrying the mark, which an earlier
+  version may have left, is named for you to remove. A leftover that cannot be
+  removed no longer refuses the install.
 - A relative bump (`bumpVersions`, `applyVersionBump`, `parseNextVersion`,
   `nextVersion`) no longer drops the build number: an integer one is counted
   up (`1.2.3+45` to `1.2.4+46`), and any other is refused (`2`, or a

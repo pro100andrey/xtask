@@ -53,8 +53,10 @@ tasks:
   that tells this install's directory from one of the same name somebody
   else put there. The copy is made in `<binary>.xtask_kit-new-<time>`, and
   the earlier install goes through `<binary>.xtask_kit-old-<time>`; what a
-  stopped install left there is cleared by the next one. A directory beside
-  the app's without its mark — a copy kept as `<binary>.old`, say — stays;
+  stopped install left there is cleared by the next one. Nothing else beside
+  the app's directory is removed. `<binary>.old` or `<binary>.new` with the
+  mark in it — a copy you made with `cp -a`, or what an earlier version left
+  — is named in the output, for you to remove if you do not need it;
 - a link to it at `~/.local/bin/<binary>`;
 - the menu entry in `$XDG_DATA_HOME/applications` (`~/.local/share` without
   it), its `Exec=` and `TryExec=` naming that link rather than the bare
