@@ -9,6 +9,7 @@ import 'package:xtask_ship/xtask_ship.dart';
 import 'package:yaml/yaml.dart';
 
 import 'guide/sync_then_build.dart' as guide;
+import 'support/verb_context.dart';
 
 /// Documentation integrity checks for `packages/xtask_ship`:
 /// - Every `xtask.yaml` block in `README.md` and `doc/*.md` passes
@@ -82,23 +83,7 @@ void main() {
     final backend = MemoryVaultBackend();
     await _seedVault(backend, guide.appStore);
     final log = <String>[];
-    final context = VerbContext(
-      args: const [],
-      env: const {},
-      root: root.path,
-      workingDirectory: root.path,
-      log: log.add,
-      startWith:
-          (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) async => ExitCode.success,
-    );
+    final context = testContext(root: root.path, logs: log);
 
     final code = await certsSync(
       CertSyncConfig.backend(

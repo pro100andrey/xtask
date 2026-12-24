@@ -9,6 +9,7 @@ import 'package:xtask_ship/src/windows_build.dart' show generateAppxManifestXml;
 import 'package:xtask_ship/src/zip.dart' show ZipEntry;
 import 'package:xtask_ship/xtask_ship.dart';
 
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 void main() {
@@ -142,14 +143,7 @@ version: 2.3.4+56
 - Unified release pipeline.
 ''');
 
-      final ctx = VerbContext(
-        args: const [],
-        env: const {},
-        root: root.path,
-        workingDirectory: root.path,
-        log: (_) {},
-        start: (_, {workingDirectory}) async => ExitCode.success,
-      );
+      final ctx = testContext(root: root.path);
 
       final appVersion = await resolveAppVersion(ctx);
       expect(appVersion.iosShortVersion, '2.3.4');

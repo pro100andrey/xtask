@@ -9,6 +9,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/windows_signing.dart';
 
+import 'support/verb_context.dart';
+
 typedef _CapturedCall = ({
   List<String> argv,
   String? workingDirectory,
@@ -70,71 +72,30 @@ void main() {
     Future<Captured> Function(_CapturedCall call)? onCapture,
     void Function(_CapturedCall call)? onCleanup,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => tools[name],
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          final call = (
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            env: env == null ? null : Map<String, String>.from(env),
-            stdin: stdin,
-          );
-          if (onCapture != null) {
-            return onCapture(call);
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
-        },
-    cleanupWith: onCleanup == null
-        ? null
-        : (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) async {
-            onCleanup((
-              argv: List<String>.from(argv),
-              workingDirectory: workingDirectory,
-              env: env == null ? null : Map<String, String>.from(env),
-              stdin: stdin,
-            ));
-            return (exitCode: ExitCode.success, stdout: '', stderr: '');
-          },
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
+    which: (name) => tools[name],
+    script: (call) async {
+      if (call.kind == VerbCallKind.run) {
+        return answer();
+      }
+      final captured = (
+        argv: List<String>.from(call.argv),
+        workingDirectory: call.workingDirectory,
+        env: call.env.isEmpty ? null : Map<String, String>.from(call.env),
+        stdin: call.stdin,
+      );
+      // Without an `onCleanup`, what is given back is answered with what is
+      // captured.
+      if (call.kind == VerbCallKind.cleanup && onCleanup != null) {
+        onCleanup(captured);
+        return answer();
+      }
+      return await onCapture?.call(captured) ?? answer();
+    },
   );
 
   group('locateWindowsSdkTool', () {

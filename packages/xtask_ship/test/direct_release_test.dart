@@ -12,6 +12,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 
+import 'support/verb_context.dart';
+
 typedef _CapturedCall = ({
   List<String> argv,
   String? workingDirectory,
@@ -207,51 +209,22 @@ void main() {
     Map<String, String?> tools = const {},
     Future<Captured> Function(_CapturedCall call)? onCapture,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: const {},
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => tools[name],
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          final call = (
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            stdin: stdin,
-          );
-          if (onCapture != null) {
-            return onCapture(call);
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
-        },
+    logs: logs,
     isInterrupted: isInterrupted,
+    which: (name) => tools[name],
+    script: (call) async {
+      if (call.kind == VerbCallKind.run) {
+        return answer();
+      }
+      final captured = (
+        argv: List<String>.from(call.argv),
+        workingDirectory: call.workingDirectory,
+        stdin: call.stdin,
+      );
+      return await onCapture?.call(captured) ?? answer();
+    },
   );
 
   group('generateSha256Sums', () {
@@ -949,41 +922,23 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsStringSync('payload');
         final globCalls = <_CapturedCall>[];
-        final globCtx = VerbContext(
-          args: const [],
-          env: const {},
+        final globCtx = testContext(
           root: globRoot.path,
-          workingDirectory: globRoot.path,
-          log: logs.add,
-          start: (_, {workingDirectory}) async => ExitCode.success,
-          locateWith:
-              (
-                name, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-              }) => name == 'gh' ? '/usr/bin/gh' : null,
-          collectWith:
-              (
-                argv, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-                timeout,
-                stdin,
-              }) async {
-                globCalls.add((
-                  argv: List<String>.from(argv),
-                  workingDirectory: workingDirectory,
-                  stdin: stdin,
-                ));
-                if (argv[2] == 'view') {
-                  return (exitCode: 1, stdout: '', stderr: 'release not found');
-                }
-                return (exitCode: ExitCode.success, stdout: '', stderr: '');
-              },
+          logs: logs,
+          which: (name) => name == 'gh' ? '/usr/bin/gh' : null,
+          script: (call) {
+            if (call.kind == VerbCallKind.run) {
+              return answer();
+            }
+            globCalls.add((
+              argv: List<String>.from(call.argv),
+              workingDirectory: call.workingDirectory,
+              stdin: call.stdin,
+            ));
+            return call.argv[2] == 'view'
+                ? answer(exitCode: 1, stderr: 'release not found')
+                : answer();
+          },
         );
         expect(
           await shipVerb(
@@ -1030,45 +985,23 @@ void main() {
           ..writeAsStringSync('payload');
 
         final calls = <_CapturedCall>[];
-        final hashCtx = VerbContext(
-          args: const [],
-          env: const {},
+        final hashCtx = testContext(
           root: hashRoot.path,
-          workingDirectory: hashRoot.path,
-          log: logs.add,
-          start: (_, {workingDirectory}) async => ExitCode.success,
-          locateWith:
-              (
-                name, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-              }) => name == 'gh' ? '/usr/bin/gh' : null,
-          collectWith:
-              (
-                argv, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-                timeout,
-                stdin,
-              }) async {
-                calls.add((
-                  argv: List<String>.from(argv),
-                  workingDirectory: workingDirectory,
-                  stdin: stdin,
-                ));
-                if (argv[2] == 'view') {
-                  return (
-                    exitCode: 1,
-                    stdout: '',
-                    stderr: 'release not found',
-                  );
-                }
-                return (exitCode: ExitCode.success, stdout: '', stderr: '');
-              },
+          logs: logs,
+          which: (name) => name == 'gh' ? '/usr/bin/gh' : null,
+          script: (call) {
+            if (call.kind == VerbCallKind.run) {
+              return answer();
+            }
+            calls.add((
+              argv: List<String>.from(call.argv),
+              workingDirectory: call.workingDirectory,
+              stdin: call.stdin,
+            ));
+            return call.argv[2] == 'view'
+                ? answer(exitCode: 1, stderr: 'release not found')
+                : answer();
+          },
         );
 
         // 1. Tag `my-vibe-1.0.0` must NOT strip `-v` from `-vibe`, and asset

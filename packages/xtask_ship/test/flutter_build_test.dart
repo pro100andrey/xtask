@@ -14,6 +14,8 @@ import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/windows_build.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 
+import 'support/verb_context.dart';
+
 const _version = AppVersion(versionName: '1.2.3', buildNumber: 45);
 
 const _android = AndroidApp(packageName: 'com.example.app');
@@ -53,51 +55,20 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
-  VerbContext context() => VerbContext(
-    args: const [],
-    env: const {},
+  VerbContext context() => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: (_) {},
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          started.add(argv);
-          // The build's own exit code is what ends each run here: nothing
-          // past the argv is under test.
-          return ExitCode.taskFailed;
-        },
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) {
-          looked.add(name);
-          return '/tools/$name';
-        },
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          started.add(argv);
-          return (exitCode: ExitCode.success, stdout: '1', stderr: '');
-        },
+    which: (name) {
+      looked.add(name);
+      return '/tools/$name';
+    },
+    script: (call) {
+      started.add(call.argv);
+      // The build's own exit code is what ends each run here: nothing past
+      // the argv is under test.
+      return call.kind == VerbCallKind.run
+          ? answer(exitCode: ExitCode.taskFailed)
+          : answer(stdout: '1');
+    },
   );
 
   Future<int> code(Future<Object?> Function() run) async {

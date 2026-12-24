@@ -13,6 +13,7 @@ import 'package:xtask_ship/src/windows_build.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 typedef _CapturedCall = ({
@@ -71,55 +72,26 @@ void main() {
     Map<String, String?> tools = const {},
     Future<int> Function(List<String> argv, String? workingDirectory)? onRun,
     Future<Captured> Function(_CapturedCall call)? onCapture,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          if (onRun != null) {
-            return onRun(List<String>.from(argv), workingDirectory);
-          }
-          return ExitCode.success;
-        },
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => tools[name],
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          final call = (
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            env: env == null ? null : Map<String, String>.from(env),
-          );
-          if (onCapture != null) {
-            return onCapture(call);
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
-        },
+    env: env,
+    logs: logs,
+    which: (name) => tools[name],
+    script: (call) async {
+      if (call.kind == VerbCallKind.run) {
+        final code = await onRun?.call(
+          List<String>.from(call.argv),
+          call.workingDirectory,
+        );
+        return answer(exitCode: code ?? ExitCode.success);
+      }
+      final captured = (
+        argv: List<String>.from(call.argv),
+        workingDirectory: call.workingDirectory,
+        env: call.env.isEmpty ? null : Map<String, String>.from(call.env),
+      );
+      return await onCapture?.call(captured) ?? answer();
+    },
   );
 
   /// A file that does exist, beside the repository, and the relative path
