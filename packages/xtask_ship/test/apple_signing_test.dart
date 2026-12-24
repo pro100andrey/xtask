@@ -10,6 +10,8 @@ import 'package:xtask_ship/src/apple_signing.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'support/verb_context.dart';
+
 typedef _RecordedCmd = ({
   String kind,
   List<String> argv,
@@ -137,99 +139,49 @@ void main() {
     Future<Captured> Function(List<String> argv)? onCleanup,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: tempRoot.path,
-    workingDirectory: tempRoot.path,
-    log: (logs ?? <String>[]).add,
-    // Without one, `cleanup` goes where `capture` goes, as on any context
-    // built by hand.
-    cleanupWith: onCleanup == null
-        ? null
-        : (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) => onCleanup(List<String>.from(argv)),
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
     interrupted: interrupted,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          commands?.add((
-            kind: 'run',
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
+    which: (name) => onLocate != null ? onLocate(name) : '/usr/bin/$name',
+    script: (call) async {
+      // `tee` is asked for only to show a build's output as it runs.
+      if (call.kind == VerbCallKind.tee) {
+        return answer();
+      }
+      // Without an `onCleanup`, what is given back is recorded and answered
+      // with what is captured.
+      if (call.kind == VerbCallKind.cleanup && onCleanup != null) {
+        return onCleanup(List<String>.from(call.argv));
+      }
+      final run = call.kind == VerbCallKind.run;
+      final env = call.env.isEmpty ? null : call.env;
+      commands?.add((
+        kind: run ? 'run' : 'capture',
+        argv: List<String>.from(call.argv),
+        workingDirectory: call.workingDirectory,
+        env: env,
+        stdin: call.stdin,
+      ));
+      if (run) {
+        final code = await onRun?.call(
+          call.argv,
+          workingDirectory: call.workingDirectory,
+          env: env,
+          stdin: call.stdin,
+        );
+        return answer(exitCode: code ?? ExitCode.success);
+      }
+      return await onCapture?.call(
+            call.argv,
+            workingDirectory: call.workingDirectory,
             env: env,
-            stdin: stdin,
-          ));
-          if (onRun != null) {
-            return onRun(
-              argv,
-              workingDirectory: workingDirectory,
-              env: env,
-              stdin: stdin,
-            );
-          }
-          return ExitCode.success;
-        },
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          commands?.add((
-            kind: 'capture',
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            env: env,
-            stdin: stdin,
-          ));
-          if (onCapture != null) {
-            return onCapture(
-              argv,
-              workingDirectory: workingDirectory,
-              env: env,
-              stdin: stdin,
-            );
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
-        },
-    relayWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => (exitCode: ExitCode.success, stdout: '', stderr: ''),
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => onLocate != null ? onLocate(name) : '/usr/bin/$name',
+            stdin: call.stdin,
+          ) ??
+          answer();
+    },
   );
 
   group('ProvisioningProfileInfo & parseProvisioningProfileJson', () {

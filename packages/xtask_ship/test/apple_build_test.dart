@@ -16,6 +16,7 @@ import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 
 typedef _RecordedCmd = ({
@@ -552,80 +553,40 @@ void main() {
     })?
     onCapture,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: tempRoot.path,
-    workingDirectory: tempRoot.path,
-    log: (logs ?? <String>[]).add,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          commands?.add((
-            kind: 'run',
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            env: env,
-            timeout: timeout,
-          ));
-          if (onRun != null) {
-            return onRun(argv, workingDirectory: workingDirectory);
-          }
-          return ExitCode.success;
-        },
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          commands?.add((
-            kind: 'capture',
-            argv: List<String>.from(argv),
-            workingDirectory: workingDirectory,
-            env: env,
-            timeout: timeout,
-          ));
-          if (onCapture != null) {
-            return onCapture(
-              argv,
-              workingDirectory: workingDirectory,
-              timeout: timeout,
-              stdin: stdin,
-            );
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
-        },
-    relayWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => (exitCode: ExitCode.success, stdout: '', stderr: ''),
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => '/usr/bin/$name',
+    which: (name) => '/usr/bin/$name',
+    script: (call) async {
+      // `tee` is asked for only to show a build's output as it runs.
+      if (call.kind == VerbCallKind.tee) {
+        return answer();
+      }
+      final run = call.kind == VerbCallKind.run;
+      commands?.add((
+        kind: run ? 'run' : 'capture',
+        argv: List<String>.from(call.argv),
+        workingDirectory: call.workingDirectory,
+        env: call.env.isEmpty ? null : call.env,
+        timeout: call.timeout,
+      ));
+      if (run) {
+        final code = await onRun?.call(
+          call.argv,
+          workingDirectory: call.workingDirectory,
+        );
+        return answer(exitCode: code ?? ExitCode.success);
+      }
+      return await onCapture?.call(
+            call.argv,
+            workingDirectory: call.workingDirectory,
+            timeout: call.timeout,
+            stdin: call.stdin,
+          ) ??
+          answer();
+    },
   );
 
   group('buildIosIpa & appleBuildIpa', () {

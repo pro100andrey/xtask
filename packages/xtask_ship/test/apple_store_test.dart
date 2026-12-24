@@ -10,7 +10,6 @@ import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/apple_store.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
 import 'package:xtask_ship/src/asc_connection.dart';
-import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
@@ -19,15 +18,9 @@ import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/asc/asc_contract.dart';
+import 'support/jwt_signer.dart';
+import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
-
-final class _FakeJwtSigner implements JwtSigner {
-  @override
-  String get algorithm => 'ES256';
-
-  @override
-  Uint8List sign(Uint8List data) => Uint8List.fromList(List<int>.filled(64, 7));
-}
 
 typedef _RecordedCmd = ({
   List<String> argv,
@@ -173,58 +166,22 @@ void main() {
     Future<void>? interrupted,
     String? Function(String name)? locate,
     Map<String, String> env = const {},
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: tempRoot.path,
-    workingDirectory: tempRoot.path,
-    log: (logs ?? <String>[]).add,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
     interrupted: interrupted,
-    startWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async {
-          commands?.add((argv: List<String>.from(argv), env: env));
-          if (onRun != null) {
-            return onRun(argv, env: env);
-          }
-          return ExitCode.success;
-        },
-    collectWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => (exitCode: ExitCode.success, stdout: '', stderr: ''),
-    relayWith:
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => (exitCode: ExitCode.success, stdout: '', stderr: ''),
-    locateWith:
-        (
-          name, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-        }) => locate == null ? '/usr/bin/$name' : locate(name),
+    which: (name) => locate == null ? '/usr/bin/$name' : locate(name),
+    script: (call) async {
+      if (call.kind != VerbCallKind.run) {
+        return answer();
+      }
+      final env = call.env.isEmpty ? null : call.env;
+      commands?.add((argv: List<String>.from(call.argv), env: env));
+      final code = await onRun?.call(call.argv, env: env);
+      return answer(exitCode: code ?? ExitCode.success);
+    },
   );
 
   AppStoreConnectReleaseClient makeReleaseClient(
@@ -234,7 +191,7 @@ void main() {
     AscApiClient(
       key: resolvedKey,
       transport: contract ? checkedAsc(transport) : transport,
-      signer: _FakeJwtSigner(),
+      signer: FakeJwtSigner(),
       sleep: (_) async {},
     ),
   );
@@ -1768,7 +1725,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: checkedAsc(fakeTransport),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         );
@@ -1923,7 +1880,7 @@ void main() {
               ],
             }, status: 403);
           }),
-          jwtSigner: _FakeJwtSigner(),
+          jwtSigner: FakeJwtSigner(),
           sleep: (_) async {},
         ),
       )(makeContext(logs: logs));
@@ -2106,7 +2063,7 @@ void main() {
                   http++;
                   return _jsonResponse({'data': <Object?>[]});
                 },
-                jwtSigner: _FakeJwtSigner(),
+                jwtSigner: FakeJwtSigner(),
               ),
             )(makeContext(commands: commands, logs: logs));
             expect(code, ExitCode.invalidFile, reason: 'submit=$submit');
@@ -2136,7 +2093,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: ascFake(calls: calls, patchBodies: patches),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext(commands: commands));
@@ -2167,7 +2124,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: ascFake(calls: calls, buildAnswer: false),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext());
@@ -2194,7 +2151,7 @@ void main() {
             host: ShipHost.fake(isMacOS: true),
             connection: AscConnection(
               transport: ascFake(calls: calls, processingState: 'PROCESSING'),
-              jwtSigner: _FakeJwtSigner(),
+              jwtSigner: FakeJwtSigner(),
               sleep: (_) async {},
             ),
           )(makeContext());
@@ -2218,7 +2175,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: ascFake(calls: calls),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext());
@@ -2250,7 +2207,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: ascFake(calls: calls, processingState: 'PROCESSING'),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext(logs: logs));
@@ -2286,7 +2243,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: ascFake(calls: <String>[]),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext(commands: commands, logs: logs));
@@ -2325,7 +2282,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: checkedAsc(transport),
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: (_) async {},
           ),
         )(makeContext(commands: commands, logs: logs));
@@ -2439,7 +2396,7 @@ void main() {
           host: ShipHost.fake(isMacOS: true),
           connection: AscConnection(
             transport: transport,
-            jwtSigner: _FakeJwtSigner(),
+            jwtSigner: FakeJwtSigner(),
             sleep: sleep ?? (_) async {},
           ),
         )(context);
@@ -2654,28 +2611,15 @@ void main() {
           ascApiKey: apiKeySpec,
         );
         var interrupted = false;
-        final ctx = VerbContext(
-          args: const [],
-          env: const {},
+        final ctx = testContext(
           root: tempRoot.path,
-          workingDirectory: tempRoot.path,
-          log: (_) {},
           isInterrupted: () => interrupted,
-          startWith:
-              (
-                argv, {
-                workingDirectory,
-                env,
-                unsetEnv,
-                includeParentEnvironment = true,
-                timeout,
-                stdin,
-              }) async {
-                if (argv.first == 'xcrun') {
-                  interrupted = true;
-                }
-                return ExitCode.success;
-              },
+          script: (call) {
+            if (call.argv.first == 'xcrun') {
+              interrupted = true;
+            }
+            return call.kind == VerbCallKind.run ? answer() : null;
+          },
         );
         final code = await appStoreUpload(
           macApp,
@@ -2717,7 +2661,7 @@ void main() {
                 privateKeyPem:
                     '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
               ),
-              signer: _FakeJwtSigner(),
+              signer: FakeJwtSigner(),
               transport: (request) async {
                 queries.add(request.uri.toString());
                 final path = request.uri.path;
@@ -3212,7 +3156,7 @@ void main() {
             host: ShipHost.fake(isMacOS: true),
             connection: AscConnection(
               transport: checkedAsc(f.transport),
-              jwtSigner: _FakeJwtSigner(),
+              jwtSigner: FakeJwtSigner(),
               sleep: (_) async {},
             ),
           )(
@@ -3284,7 +3228,7 @@ void main() {
         host: host ?? ShipHost.fake(isMacOS: true),
         connection: AscConnection(
           transport: transport,
-          jwtSigner: _FakeJwtSigner(),
+          jwtSigner: FakeJwtSigner(),
           sleep: (_) async {},
         ),
       )(context);
@@ -3378,34 +3322,13 @@ void main() {
       var interrupted = false;
       final logs = <String>[];
       final requests = <String>[];
-      final context = VerbContext(
-        args: const [],
-        env: const {},
+      final context = testContext(
         root: tempRoot.path,
-        workingDirectory: tempRoot.path,
-        isInterrupted: () => interrupted,
-        log: (line) {
-          logs.add(line);
-          interrupted |= line.startsWith('App Store Connect upload succeeded');
-        },
-        startWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async => ExitCode.success,
-        locateWith:
-            (
-              name, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-            }) => '/usr/bin/$name',
+        logs: logs,
+        isInterrupted: () => interrupted |= logs.any(
+          (line) => line.startsWith('App Store Connect upload succeeded'),
+        ),
+        which: (name) => '/usr/bin/$name',
       );
       final code = await run(context, postUpload(requests));
       expect(code, ExitCode.continuationFailed);
@@ -3453,7 +3376,7 @@ void main() {
         host: ShipHost.fake(isMacOS: true),
         connection: AscConnection(
           baseUri: Uri.parse('http://127.0.0.1:${server.port}/v1'),
-          jwtSigner: _FakeJwtSigner(),
+          jwtSigner: FakeJwtSigner(),
           sleep: (_) async {},
         ),
       )(makeContext(logs: logs));
