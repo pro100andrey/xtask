@@ -1212,6 +1212,255 @@ void main() {
     });
   });
 
+  group('the macOS packages, step by step', () {
+    const app = AppleApp(
+      bundleId: 'com.example.mac',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.macos,
+    );
+    const signedApp = AppleApp(
+      bundleId: 'com.example.mac',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.macos,
+      signing: AppleSigningConfig(
+        certificateP12: InlineSecret('p12'),
+        certificatePassword: InlineSecret('secret-pw'),
+        signingIdentity: 'Developer ID Application: Configured',
+        installerIdentity: 'Installer: Configured',
+      ),
+    );
+
+    late String appPath;
+    late String libPath;
+
+    setUp(() {
+      appPath = p.join(
+        tempRoot.path,
+        'build',
+        'macos',
+        'Build',
+        'Products',
+        'Release',
+        'MyApp.app',
+      );
+      libPath = p.join(appPath, 'Contents', 'Frameworks', 'liba.dylib');
+      File(libPath)
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(_machOBytes());
+      File(p.join(tempRoot.path, 'app.entitlements')).writeAsStringSync('e');
+    });
+
+    /// Every program but the keychain's own, with what differs between runs
+    /// named: the DMG staging directory and the session keychain.
+    Future<List<List<String>>> steps(
+      Future<int> Function(VerbContext context) run,
+    ) async {
+      final commands = <_RecordedCmd>[];
+      expect(await run(makeContext(commands: commands)), ExitCode.success);
+      return [
+        for (final command in commands)
+          if (!{'security', 'chmod'}.contains(command.argv.first))
+            [
+              for (var i = 0; i < command.argv.length; i++)
+                if (i > 0 && command.argv[i - 1] == '--keychain')
+                  '<keychain>'
+                else
+                  command.argv[i].replaceAll(
+                    RegExp(r'^.*[/\\]dmg_stage'),
+                    '<stage>',
+                  ),
+            ],
+      ];
+    }
+
+    const flutter = [
+      'flutter',
+      'build',
+      'macos',
+      '--release',
+      '--build-name=1.4.0',
+      '--build-number=12',
+      '--no-pub',
+    ];
+
+    List<String> signLib(String identity, {bool keychain = false}) => [
+      'codesign',
+      '--force',
+      '--sign',
+      identity,
+      '--timestamp',
+      '--options',
+      'runtime',
+      if (keychain) ...['--keychain', '<keychain>'],
+      libPath,
+    ];
+
+    List<String> signApp(String identity, {bool keychain = false}) => [
+      'codesign',
+      '--force',
+      '--sign',
+      identity,
+      '--timestamp',
+      '--options',
+      'runtime',
+
+      '--entitlements',
+      p.join(tempRoot.path, 'app.entitlements'),
+      if (keychain) ...['--keychain', '<keychain>'],
+      appPath,
+    ];
+
+    const version = AppVersion(versionName: '1.4.0', buildNumber: 12);
+    final mac = ShipHost.fake(isMacOS: true);
+
+    for (final signed in [false, true]) {
+      final session = signed ? 'in a signing session' : 'without signing';
+      final identity = signed
+          ? 'Developer ID Application: Configured'
+          : 'Developer ID Application: Given';
+
+      test('pkg $session: build, sign inside out, productbuild', () async {
+        final installer = signed ? 'Installer: Configured' : 'Installer: Given';
+        expect(
+          await steps(
+            (context) => buildMacosMasPkg(
+              context,
+              signed ? signedApp : app,
+              outputPkgPath: 'dist/MyApp.pkg',
+              version: version,
+              options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
+              signingIdentity: signed ? null : identity,
+              installerIdentity: signed ? null : installer,
+              entitlementsPath: 'app.entitlements',
+              host: mac,
+              homeDirectory: fakeHome,
+            ),
+          ),
+          [
+            flutter,
+            signLib(identity, keychain: signed),
+            signApp(identity, keychain: signed),
+            [
+              'productbuild',
+              '--component',
+              appPath,
+              '/Applications',
+              '--sign',
+              installer,
+              if (signed) ...['--keychain', '<keychain>'],
+              p.join(tempRoot.path, 'dist', 'MyApp.pkg'),
+            ],
+          ],
+        );
+      });
+
+      for (final extension in ['dmg', 'zip']) {
+        test('$extension $session: build, sign inside out, pack', () async {
+          final output = p.join(tempRoot.path, 'dist', 'MyApp.$extension');
+          expect(
+            await steps(
+              (context) => buildMacosDmg(
+                context,
+                signed ? signedApp : app,
+                outputPath: 'dist/MyApp.$extension',
+                version: version,
+                options: const FlutterBuildOptions(extraArgs: ['--no-pub']),
+                signingIdentity: signed ? null : identity,
+                entitlementsPath: 'app.entitlements',
+                host: mac,
+                homeDirectory: fakeHome,
+              ),
+            ),
+            [
+              flutter,
+              signLib(identity, keychain: signed),
+              signApp(identity, keychain: signed),
+              if (extension == 'zip')
+                ['ditto', '-c', '-k', '--keepParent', appPath, output]
+              else ...[
+                ['ditto', appPath, p.join('<stage>', 'MyApp.app')],
+                [
+                  'hdiutil',
+                  'create',
+                  '-volname',
+                  'MyApp',
+                  '-srcfolder',
+                  '<stage>',
+                  '-ov',
+                  '-format',
+                  'UDZO',
+                  output,
+                ],
+                [
+                  'codesign',
+                  '--force',
+                  '--sign',
+                  identity,
+                  '--timestamp',
+                  if (signed) ...['--keychain', '<keychain>'],
+                  output,
+                ],
+              ],
+            ],
+          );
+        });
+      }
+    }
+
+    test('a failed build or package step ends the run with its exit', () async {
+      for (final failing in ['flutter', 'productbuild', 'ditto', 'hdiutil']) {
+        final commands = <_RecordedCmd>[];
+        final context = makeContext(
+          commands: commands,
+          onRun: (argv, {workingDirectory}) async =>
+              argv.first == failing ? 7 : ExitCode.success,
+        );
+        final code = failing == 'productbuild' || failing == 'flutter'
+            ? await buildMacosMasPkg(
+                context,
+                app,
+                outputPkgPath: 'dist/MyApp.pkg',
+                installerIdentity: 'Installer: Given',
+                host: mac,
+              )
+            : await buildMacosDmg(
+                context,
+                app,
+                outputPath: 'dist/MyApp.dmg',
+                signingIdentity: 'Developer ID Application: Given',
+                host: mac,
+              );
+        expect(code, ExitCode.taskFailed, reason: failing);
+        expect(commands.last.argv.first, failing);
+      }
+    });
+
+    test(
+      'which refusal comes first: pkg asks for its installer identity '
+      'before the entitlements, dmg for its signing identity after',
+      () async {
+        final logs = <String>[];
+        await buildMacosMasPkg(
+          makeContext(logs: logs),
+          app,
+          outputPkgPath: 'dist/MyApp.pkg',
+          entitlementsPath: 'missing.entitlements',
+          host: mac,
+        );
+        expect(logs.single, contains('requires an installerIdentity'));
+        logs.clear();
+        await buildMacosDmg(
+          makeContext(logs: logs),
+          app,
+          outputPath: 'dist/MyApp.dmg',
+          entitlementsPath: 'missing.entitlements',
+          host: mac,
+        );
+        expect(logs.single, contains('entitlements file'));
+      },
+    );
+  });
+
   group('notarizeMacos & appleNotarize', () {
     const apiKey = AscApiKey(
       keyId: InlineSecret('KEY1234567'),

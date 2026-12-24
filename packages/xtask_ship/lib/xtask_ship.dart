@@ -105,6 +105,7 @@ export 'src/apple_store.dart'
         uploadToAppStore;
 export 'src/asc_auth.dart'
     show AscApiClient, AscApiKey, ResolvedAscApiKey, resolveAscApiKey;
+export 'src/asc_connection.dart' show AscConnection;
 export 'src/cert_vault.dart'
     show
         CertAuditFinding,

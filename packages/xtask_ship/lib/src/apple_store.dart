@@ -9,7 +9,7 @@ import '_internal.dart';
 import 'apple_build.dart';
 import 'apple_config.dart';
 import 'asc_auth.dart';
-import 'crypto.dart';
+import 'asc_connection.dart';
 import 'http_transport.dart';
 import 'platform.dart';
 import 'polling.dart';
@@ -1138,11 +1138,7 @@ Future<int> uploadToAppStore(
   AppStoreReleaseOptions? appStoreRelease,
   bool validateOnly = false,
   bool useUploadApp = false,
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
-  Future<void> Function(Duration delay)? sleep,
-  DateTime Function()? now,
+  AscConnection connection = const AscConnection(),
   ShipHost? host,
 }) async {
   DartIoShipHttpClient? ownedHttpClient;
@@ -1263,14 +1259,15 @@ Future<int> uploadToAppStore(
         return existing;
       }
       final effectiveTransport =
-          transport ?? (ownedHttpClient ??= DartIoShipHttpClient()).send;
+          connection.transport ??
+          (ownedHttpClient ??= DartIoShipHttpClient()).send;
       final ascApi = AscApiClient(
         key: resolvedKey,
         transport: effectiveTransport,
-        signer: jwtSigner,
-        baseUri: ascBaseUri,
-        now: now,
-        sleep: sleep,
+        signer: connection.jwtSigner,
+        baseUri: connection.baseUri,
+        now: connection.now,
+        sleep: connection.sleep,
       );
       return releaseClient = AppStoreConnectReleaseClient(ascApi);
     }
@@ -1411,7 +1408,7 @@ Future<int> uploadToAppStore(
         buildNumber: bundleVersion,
         platform: app.platform,
         waits: waits,
-        sleep: sleep,
+        sleep: connection.sleep,
         untilValid: untilValid,
       );
 
@@ -1423,7 +1420,7 @@ Future<int> uploadToAppStore(
         required:
             complianceRequired && verification.usesNonExemptEncryption == null,
         waits: waits,
-        sleep: sleep,
+        sleep: connection.sleep,
       );
 
       if (testFlight case final tfOptions?) {
@@ -1445,7 +1442,7 @@ Future<int> uploadToAppStore(
           version: shortVersion,
           options: releaseOptions,
           releaseNotesVersion: effectiveVersion.versionName,
-          sleep: sleep,
+          sleep: connection.sleep,
         );
       }
 
@@ -1505,11 +1502,7 @@ Verb appStoreUpload(
   AppStoreReleaseOptions? appStoreRelease,
   bool validateOnly = false,
   bool useUploadApp = false,
-  ShipHttpTransport? transport,
-  JwtSigner? jwtSigner,
-  Uri? ascBaseUri,
-  Future<void> Function(Duration delay)? sleep,
-  DateTime Function()? now,
+  AscConnection connection = const AscConnection(),
   ShipHost? host,
 }) =>
     (context) => uploadToAppStore(
@@ -1523,11 +1516,7 @@ Verb appStoreUpload(
       appStoreRelease: appStoreRelease,
       validateOnly: validateOnly,
       useUploadApp: useUploadApp,
-      transport: transport,
-      jwtSigner: jwtSigner,
-      ascBaseUri: ascBaseUri,
-      sleep: sleep,
-      now: now,
+      connection: connection,
       host: host,
     );
 

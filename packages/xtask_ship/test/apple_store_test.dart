@@ -9,6 +9,7 @@ import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/apple_store.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
+import 'package:xtask_ship/src/asc_connection.dart';
 import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
@@ -1764,10 +1765,12 @@ void main() {
             releaseNotes: InlineReleaseNotes({'en-US': 'App Store notes'}),
             waits: [Duration.zero],
           ),
-          transport: checkedAsc(fakeTransport),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: checkedAsc(fakeTransport),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
 
         expect(await verb(ctx), ExitCode.success);
@@ -1897,33 +1900,35 @@ void main() {
           betaGroups: ['grp-1'],
           waits: [Duration.zero],
         ),
-        transport: checkedAsc((req) async {
-          if (req.method == 'GET' && req.uri.path == '/v1/builds') {
+        host: ShipHost.fake(isMacOS: true),
+        connection: AscConnection(
+          transport: checkedAsc((req) async {
+            if (req.method == 'GET' && req.uri.path == '/v1/builds') {
+              return _jsonResponse({
+                'data': [
+                  {
+                    'type': 'builds',
+                    'id': 'build-42',
+                    'attributes': {'version': '42', 'processingState': 'VALID'},
+                  },
+                ],
+              });
+            }
+            // Fail TestFlight group lookup after upload already succeeded!
             return _jsonResponse({
-              'data': [
+              'errors': [
                 {
-                  'type': 'builds',
-                  'id': 'build-42',
-                  'attributes': {'version': '42', 'processingState': 'VALID'},
+                  'status': '403',
+                  'code': 'FORBIDDEN',
+                  'title': 'Not authorized',
+                  'detail': 'API key lacks TestFlight permission',
                 },
               ],
-            });
-          }
-          // Fail TestFlight group lookup after upload already succeeded!
-          return _jsonResponse({
-            'errors': [
-              {
-                'status': '403',
-                'code': 'FORBIDDEN',
-                'title': 'Not authorized',
-                'detail': 'API key lacks TestFlight permission',
-              },
-            ],
-          }, status: 403);
-        }),
-        jwtSigner: _FakeJwtSigner(),
-        sleep: (_) async {},
-        host: ShipHost.fake(isMacOS: true),
+            }, status: 403);
+          }),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+        ),
       );
 
       expect(code, ExitCode.continuationFailed);
@@ -2101,12 +2106,14 @@ void main() {
               appStoreRelease: submit
                   ? const AppStoreReleaseOptions(submitForReview: true)
                   : null,
-              transport: (_) async {
-                http++;
-                return _jsonResponse({'data': <Object?>[]});
-              },
-              jwtSigner: _FakeJwtSigner(),
               host: ShipHost.fake(isMacOS: true),
+              connection: AscConnection(
+                transport: (_) async {
+                  http++;
+                  return _jsonResponse({'data': <Object?>[]});
+                },
+                jwtSigner: _FakeJwtSigner(),
+              ),
             );
             expect(code, ExitCode.invalidFile, reason: 'submit=$submit');
             expect(commands, isEmpty, reason: 'no altool');
@@ -2133,10 +2140,12 @@ void main() {
             usesNonExemptEncryption: false,
             waits: [Duration.zero, Duration.zero],
           ),
-          transport: ascFake(calls: calls, patchBodies: patches),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: ascFake(calls: calls, patchBodies: patches),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
@@ -2163,10 +2172,12 @@ void main() {
             distributeExternal: true,
             waits: [Duration.zero],
           ),
-          transport: ascFake(calls: calls, buildAnswer: false),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: ascFake(calls: calls, buildAnswer: false),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
@@ -2189,10 +2200,12 @@ void main() {
               distributeExternal: true,
               waitForProcessing: false,
             ),
-            transport: ascFake(calls: calls, processingState: 'PROCESSING'),
-            jwtSigner: _FakeJwtSigner(),
-            sleep: (_) async {},
             host: ShipHost.fake(isMacOS: true),
+            connection: AscConnection(
+              transport: ascFake(calls: calls, processingState: 'PROCESSING'),
+              jwtSigner: _FakeJwtSigner(),
+              sleep: (_) async {},
+            ),
           );
           expect(code, ExitCode.success);
           expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
@@ -2212,10 +2225,12 @@ void main() {
             distributeExternal: true,
             waits: [Duration.zero],
           ),
-          transport: ascFake(calls: calls),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: ascFake(calls: calls),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(calls, isNot(contains('PATCH /v1/builds/build-42')));
@@ -2243,10 +2258,12 @@ void main() {
             distributeExternal: true,
             waitForProcessing: false,
           ),
-          transport: ascFake(calls: calls, processingState: 'PROCESSING'),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: ascFake(calls: calls, processingState: 'PROCESSING'),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(calls.where((c) => c.startsWith('PATCH')), isEmpty);
@@ -2278,10 +2295,12 @@ void main() {
             submitForReview: true,
             waits: [Duration.zero],
           ),
-          transport: ascFake(calls: <String>[]),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: ascFake(calls: <String>[]),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
         expect(code, ExitCode.continuationFailed);
         expect(commands.where((c) => c.argv.first == 'xcrun'), hasLength(1));
@@ -2316,10 +2335,12 @@ void main() {
           artifactPath: ipa.path,
           version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
           testFlight: const TestFlightOptions(waits: [Duration.zero]),
-          transport: checkedAsc(transport),
-          jwtSigner: _FakeJwtSigner(),
-          sleep: (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: checkedAsc(transport),
+            jwtSigner: _FakeJwtSigner(),
+            sleep: (_) async {},
+          ),
         );
       }
 
@@ -2429,10 +2450,12 @@ void main() {
             waitForProcessing: false,
             waits: [Duration.zero, Duration.zero, Duration.zero],
           ),
-          transport: transport,
-          jwtSigner: _FakeJwtSigner(),
-          sleep: sleep ?? (_) async {},
           host: ShipHost.fake(isMacOS: true),
+          connection: AscConnection(
+            transport: transport,
+            jwtSigner: _FakeJwtSigner(),
+            sleep: sleep ?? (_) async {},
+          ),
         );
       }
 
