@@ -261,7 +261,7 @@ void main() {
           context(),
           _ios,
           options: options,
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(),
           host: _mac,
         ),
         ExitCode.taskFailed,
@@ -316,7 +316,7 @@ void main() {
           await buildIosIpa(
             context(),
             app,
-            useXcodebuild: true,
+            buildMethod: const XcodebuildArchive(),
             host: _mac,
           ),
           ExitCode.invalidFile,

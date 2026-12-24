@@ -428,7 +428,7 @@ void main() {
       final code = await buildIosIpa(
         ctx,
         app,
-        useXcodebuild: true,
+        buildMethod: const XcodebuildArchive(),
         version: const AppVersion(versionName: '1.0.0', buildNumber: 7),
         host: ShipHost.fake(isMacOS: true),
       );
@@ -520,7 +520,7 @@ void main() {
         await buildIosIpa(
           manualCtx,
           manualApp,
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(),
           host: ShipHost.fake(isMacOS: true),
           homeDirectory: fakeHome,
           now: () => DateTime.utc(2026, 12, 2),
@@ -2386,7 +2386,7 @@ void main() {
             projectDir: tempRoot.path,
             scheme: '../escape',
           ),
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(),
           host: ShipHost.fake(isMacOS: true),
         ),
         ExitCode.invalidFile,
@@ -2401,14 +2401,14 @@ void main() {
             projectDir: tempRoot.path,
             workspace: '-workspace.xcworkspace',
           ),
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(),
           host: ShipHost.fake(isMacOS: true),
         ),
         ExitCode.invalidFile,
       );
     });
 
-    group('useXcodebuild configures the project before archiving', () {
+    group('XcodebuildArchive configures the project before archiving', () {
       const app = AppleApp(
         bundleId: 'com.example.app',
         teamId: 'TEAM123456',
@@ -2421,7 +2421,7 @@ void main() {
         final code = await buildIosIpa(
           makeContext(commands: commands),
           app,
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(extraArgs: ['FOO=bar']),
           version: const AppVersion(versionName: '2.0.0', buildNumber: 9),
           host: ShipHost.fake(isMacOS: true),
           options: const FlutterBuildOptions(
@@ -2429,7 +2429,7 @@ void main() {
             splitDebugInfo: 'build/symbols',
             dartDefines: {'API': 'live'},
             dartDefineFromFile: ['defines.json'],
-            extraArgs: ['FOO=bar'],
+            extraArgs: ['--no-pub'],
           ),
         );
         expect(code, ExitCode.success);
@@ -2453,9 +2453,11 @@ void main() {
           '--split-debug-info=build/symbols',
           '--dart-define=API=live',
           '--dart-define-from-file=defines.json',
+          '--no-pub',
         ]);
         expect(commands.first.workingDirectory, commands[1].workingDirectory);
         expect(commands[1].argv, contains('FOO=bar'));
+        expect(commands[1].argv, isNot(contains('--no-pub')));
       });
 
       test('configures for the mode the Xcode configuration names', () async {
@@ -2468,8 +2470,7 @@ void main() {
           await buildIosIpa(
             makeContext(commands: commands),
             app,
-            useXcodebuild: true,
-            configuration: configuration,
+            buildMethod: XcodebuildArchive(configuration: configuration),
             host: ShipHost.fake(isMacOS: true),
           );
           expect(commands.first.argv, contains(mode), reason: configuration);
@@ -2484,7 +2485,7 @@ void main() {
             onRun: (argv, {workingDirectory}) async => 65,
           ),
           app,
-          useXcodebuild: true,
+          buildMethod: const XcodebuildArchive(),
           host: ShipHost.fake(isMacOS: true),
         );
         expect(code, ExitCode.taskFailed);
@@ -2520,8 +2521,12 @@ void main() {
               ascApiKey: AscApiKey.env(),
               signing: signing,
             ),
-            useXcodebuild: automatic,
-            signingStyle: automatic ? 'automatic' : null,
+            buildMethod: automatic
+                ? const XcodebuildArchive()
+                : const FlutterIpaBuild(),
+            export: IosExportOptions(
+              signingStyle: automatic ? AppleSigningStyle.automatic : null,
+            ),
             host: ShipHost.fake(isMacOS: true),
             homeDirectory: fakeHome,
             now: () => DateTime.utc(2026, 12, 2),

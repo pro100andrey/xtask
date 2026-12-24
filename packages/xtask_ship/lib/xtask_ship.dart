@@ -76,8 +76,13 @@ export 'src/apple_config.dart'
         AppleExportMethod,
         ApplePlatform,
         AppleSigningConfig,
+        AppleSigningStyle,
+        FlutterIpaBuild,
+        IosBuildMethod,
+        IosExportOptions,
         NotarizationOptions,
         TestFlightOptions,
+        XcodebuildArchive,
         defaultAppleBuildProcessingWaits;
 export 'src/apple_provisioning.dart'
     show

@@ -75,18 +75,22 @@ point, dart defines and obfuscation go in `options:` (see
 [build options](../README.md#build-options)) and are passed to `flutter`. A
 flavor names an Xcode scheme, so `prod-free` will do.
 
-With `useXcodebuild: true` it runs `xcodebuild archive` and `-exportArchive`
-instead, for a project whose signing `flutter build ipa` does not handle.
-It first runs `flutter build ios --config-only` with the version and the
-options, so that the archive is built with them. Flutter looks for an Xcode scheme named after the flavor, or `Runner`
-without one; `AppleApp.scheme` names another, held to the same rule as a
-flavor. `options.extraArgs` go to `xcodebuild archive` in this mode, not
-to `flutter`.
-`signingStyle: 'automatic'` lets Xcode manage the profiles, using the API key.
-With manual signing the archive step passes `DEVELOPMENT_TEAM` when
-`signing:` is configured and otherwise signs as the Xcode project is set up
-— the config mainly shapes the export — so the Runner target has to be set up
-for manual signing in Xcode first.
+With `buildMethod: XcodebuildArchive()` it runs `xcodebuild archive` and
+`-exportArchive` instead, for a project whose signing `flutter build ipa` does
+not handle. It first runs `flutter build ios --config-only` with the version
+and the options, so that the archive is built with them. Flutter looks for an
+Xcode scheme named after the flavor, or `Runner` without one;
+`AppleApp.scheme` names another, held to the same rule as a flavor. The
+`configuration`, `archivePath` and `exportPath` are settings of that method,
+and its `extraArgs` go to `xcodebuild archive`, while `options.extraArgs`
+still go to `flutter`.
+
+What `ExportOptions.plist` says goes in `export: IosExportOptions(…)`;
+`signingStyle: AppleSigningStyle.automatic` there lets Xcode manage the
+profiles, using the API key. With manual signing the archive step passes
+`DEVELOPMENT_TEAM` when `signing:` is configured and otherwise signs as the
+Xcode project is set up — the config mainly shapes the export — so the Runner
+target has to be set up for manual signing in Xcode first.
 
 ## macOS
 

@@ -111,13 +111,7 @@ final class FlutterBuildOptions {
   }
 
   /// The arguments after `flutter build <what> --release`.
-  ///
-  /// [withExtraArgs] is false where [extraArgs] are for another program.
-  List<String> args({
-    String? buildName,
-    String? buildNumber,
-    bool withExtraArgs = true,
-  }) => [
+  List<String> args({String? buildName, String? buildNumber}) => [
     if (buildName != null) '--build-name=$buildName',
     if (buildNumber != null) '--build-number=$buildNumber',
     if (flavor case final name?) ...['--flavor', name],
@@ -128,7 +122,7 @@ final class FlutterBuildOptions {
     for (final file in dartDefineFromFile)
       '--dart-define-from-file=${file.trim()}',
     if (target case final path?) ...['--target', path],
-    if (withExtraArgs) ...extraArgs,
+    ...extraArgs,
   ];
 }
 

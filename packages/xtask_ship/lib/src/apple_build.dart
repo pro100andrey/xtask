@@ -119,26 +119,18 @@ final _safeNotarySubmissionId = RegExp(r'^[A-Za-z0-9-]+$');
 /// credentials via [withAppleSigning] when [AppleApp.signing] is configured.
 ///
 /// Writes an Xcode 15.4+ `ExportOptions.plist` into a scratch directory and
-/// invokes `flutter build ipa --release --export-options-plist=<path>` (or
+/// invokes `flutter build ipa --release --export-options-plist=<path>`, or
 /// `flutter build ios --config-only`, `xcodebuild archive` and
-/// `xcodebuild -exportArchive` when [useXcodebuild] is `true`). [options] go
-/// to `flutter`, except [FlutterBuildOptions.extraArgs] with [useXcodebuild],
-/// which go to `xcodebuild archive`.
+/// `xcodebuild -exportArchive` when [buildMethod] is an [XcodebuildArchive].
+/// [options] go to `flutter` either way.
 Future<int> buildIosIpa(
   VerbContext context,
   AppleApp app, {
   AppVersion? version,
   BuildNumberSource? buildNumber,
   FlutterBuildOptions options = const FlutterBuildOptions(),
-  bool useXcodebuild = false,
-  String configuration = 'Release',
-  String? archivePath,
-  String? exportPath,
-  Map<String, String>? provisioningProfiles,
-  String? signingStyle,
-  bool stripSwiftSymbols = true,
-  bool uploadSymbols = true,
-  bool manageAppVersionAndBuildNumber = false,
+  IosBuildMethod buildMethod = const FlutterIpaBuild(),
+  IosExportOptions export = const IosExportOptions(),
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -160,7 +152,11 @@ Future<int> buildIosIpa(
     }
 
     final flutter = options.withDefaultFlavor(app.flavor)..validate();
-    if (useXcodebuild) {
+    final xcode = switch (buildMethod) {
+      FlutterIpaBuild() => null,
+      final XcodebuildArchive archive => archive,
+    };
+    if (xcode != null) {
       if (app.scheme case final scheme?) {
         validateFlavorName(scheme, label: 'Xcode scheme');
       }
@@ -173,11 +169,12 @@ Future<int> buildIosIpa(
       buildNumber: buildNumber,
       host: effectiveHost,
     ))?.requireApple();
-    final effectiveSigningStyle =
-        signingStyle ??
+    final provisioningProfiles = export.provisioningProfiles;
+    final signingStyle =
+        export.signingStyle ??
         ((app.signing != null || (provisioningProfiles?.isNotEmpty ?? false))
-            ? 'manual'
-            : 'automatic');
+            ? AppleSigningStyle.manual
+            : AppleSigningStyle.automatic);
     if (app.teamId.trim().isEmpty &&
         (app.signing?.teamId?.trim().isEmpty ?? true)) {
       throw const ShipException(
@@ -185,15 +182,8 @@ Future<int> buildIosIpa(
         exitCode: ExitCode.invalidFile,
       );
     }
-    if (effectiveSigningStyle.trim().isEmpty) {
-      throw const ShipException(
-        'signingStyle must not be empty',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final isAutomatic =
-        effectiveSigningStyle.trim().toLowerCase() == 'automatic';
-    final isManual = effectiveSigningStyle.trim().toLowerCase() == 'manual';
+    final isAutomatic = signingStyle == AppleSigningStyle.automatic;
+    final isManual = signingStyle == AppleSigningStyle.manual;
     if (isManual &&
         (provisioningProfiles == null || provisioningProfiles.isEmpty) &&
         (app.signing?.provisioningProfiles.isEmpty ?? true)) {
@@ -219,18 +209,18 @@ Future<int> buildIosIpa(
         method: app.exportMethod,
         teamId: session?.teamId ?? app.teamId,
         provisioningProfiles: profileMap,
-        signingStyle: effectiveSigningStyle,
+        signingStyle: signingStyle.name,
         signingCertificate: isAutomatic
             ? null
             : (session?.signingIdentity ?? app.signing?.signingIdentity),
-        stripSwiftSymbols: stripSwiftSymbols,
-        uploadSymbols: uploadSymbols,
-        manageAppVersionAndBuildNumber: manageAppVersionAndBuildNumber,
+        stripSwiftSymbols: export.stripSwiftSymbols,
+        uploadSymbols: export.uploadSymbols,
+        manageAppVersionAndBuildNumber: export.manageAppVersionAndBuildNumber,
       );
       final plistFile = File(p.join(scratch.path, 'ExportOptions.plist'))
         ..writeAsStringSync(exportOptionsXml, flush: true);
 
-      if (!useXcodebuild) {
+      if (xcode == null) {
         final argv = <String>[
           'flutter',
           'build',
@@ -262,21 +252,18 @@ Future<int> buildIosIpa(
           exitCode: ExitCode.invalidFile,
         );
       }
-      final resolvedArchivePath = archivePath == null
-          ? p.join(scratch.path, '$scheme.xcarchive')
-          : resolveAgainstRoot(
-              context,
-              archivePath,
-              label: 'archivePath',
-            );
-      final resolvedExportPath = exportPath == null
-          ? p.join(projectDirectory.path, 'build', 'ios', 'ipa')
-          : resolveAgainstRoot(context, exportPath, label: 'exportPath');
+      final resolvedArchivePath = switch (xcode.archivePath) {
+        null => p.join(scratch.path, '$scheme.xcarchive'),
+        final path => resolveAgainstRoot(context, path, label: 'archivePath'),
+      };
+      final resolvedExportPath = switch (xcode.exportPath) {
+        null => p.join(projectDirectory.path, 'build', 'ios', 'ipa'),
+        final path => resolveAgainstRoot(context, path, label: 'exportPath'),
+      };
 
       // `xcodebuild` takes dart defines, obfuscation, split debug info and the
       // flavor only from `ios/Flutter/Generated.xcconfig`, which would
-      // otherwise hold what the last `flutter` run left there. `extraArgs` are
-      // `xcodebuild`'s in this mode, so `flutter` is not given them.
+      // otherwise hold what the last `flutter` run left there.
       final configureCode = await _runStep(
         context,
         <String>[
@@ -284,12 +271,11 @@ Future<int> buildIosIpa(
           'build',
           'ios',
           '--config-only',
-          _flutterBuildModeFlag(configuration),
+          _flutterBuildModeFlag(xcode.configuration),
           '--no-codesign',
           ...flutter.args(
             buildName: effectiveVersion?.iosShortVersion,
             buildNumber: effectiveVersion?.iosBundleVersion,
-            withExtraArgs: false,
           ),
         ],
         workingDirectory: app.projectDir,
@@ -350,7 +336,7 @@ Future<int> buildIosIpa(
         '-scheme',
         scheme,
         '-configuration',
-        configuration,
+        xcode.configuration,
         '-destination',
         'generic/platform=iOS',
         '-archivePath',
@@ -364,7 +350,7 @@ Future<int> buildIosIpa(
           'FLUTTER_BUILD_NUMBER=${effectiveVersion.iosBundleVersion}',
         ],
         if (app.signing != null) 'DEVELOPMENT_TEAM=$effectiveTeamId',
-        ...flutter.extraArgs,
+        ...xcode.extraArgs,
         'archive',
       ];
 
@@ -429,15 +415,8 @@ Verb appleBuildIpa(
   AppVersion? version,
   BuildNumberSource? buildNumber,
   FlutterBuildOptions options = const FlutterBuildOptions(),
-  bool useXcodebuild = false,
-  String configuration = 'Release',
-  String? archivePath,
-  String? exportPath,
-  Map<String, String>? provisioningProfiles,
-  String? signingStyle,
-  bool stripSwiftSymbols = true,
-  bool uploadSymbols = true,
-  bool manageAppVersionAndBuildNumber = false,
+  IosBuildMethod buildMethod = const FlutterIpaBuild(),
+  IosExportOptions export = const IosExportOptions(),
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -448,15 +427,8 @@ Verb appleBuildIpa(
       version: version,
       buildNumber: buildNumber,
       options: options,
-      useXcodebuild: useXcodebuild,
-      configuration: configuration,
-      archivePath: archivePath,
-      exportPath: exportPath,
-      provisioningProfiles: provisioningProfiles,
-      signingStyle: signingStyle,
-      stripSwiftSymbols: stripSwiftSymbols,
-      uploadSymbols: uploadSymbols,
-      manageAppVersionAndBuildNumber: manageAppVersionAndBuildNumber,
+      buildMethod: buildMethod,
+      export: export,
       host: host,
       homeDirectory: homeDirectory,
       now: now,

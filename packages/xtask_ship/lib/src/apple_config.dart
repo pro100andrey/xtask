@@ -144,6 +144,84 @@ final class AppleSigningConfig {
       'teamId: $teamId)';
 }
 
+/// How `buildIosIpa` turns the Flutter project into an `.ipa`.
+sealed class IosBuildMethod {
+  const IosBuildMethod();
+}
+
+/// `flutter build ipa`, which archives and exports in one step.
+final class FlutterIpaBuild extends IosBuildMethod {
+  /// Creates a [FlutterIpaBuild].
+  const FlutterIpaBuild();
+}
+
+/// `xcodebuild archive` and `-exportArchive`, for a project whose signing
+/// `flutter build ipa` does not handle.
+///
+/// `flutter build ios --config-only` runs first, so the archive is built with
+/// the version and the options of the run.
+final class XcodebuildArchive extends IosBuildMethod {
+  /// Creates an [XcodebuildArchive].
+  const XcodebuildArchive({
+    this.configuration = 'Release',
+    this.archivePath,
+    this.exportPath,
+    this.extraArgs = const [],
+  });
+
+  /// Xcode build configuration; its name also tells the `flutter` build mode.
+  final String configuration;
+
+  /// Where to keep the `.xcarchive`; a scratch directory when null.
+  final String? archivePath;
+
+  /// Where `-exportArchive` writes the `.ipa`; `build/ios/ipa` of the project
+  /// when null.
+  final String? exportPath;
+
+  /// Arguments appended to `xcodebuild archive`, such as `KEY=VALUE` build
+  /// settings. Those of `flutter` are `FlutterBuildOptions.extraArgs`.
+  final List<String> extraArgs;
+}
+
+/// Who picks the provisioning profiles of an export.
+enum AppleSigningStyle {
+  /// Xcode manages them.
+  automatic,
+
+  /// The run names them.
+  manual,
+}
+
+/// What `ExportOptions.plist` says beyond the method and team of the
+/// [AppleApp].
+final class IosExportOptions {
+  /// Creates [IosExportOptions].
+  const IosExportOptions({
+    this.signingStyle,
+    this.provisioningProfiles,
+    this.stripSwiftSymbols = true,
+    this.uploadSymbols = true,
+    this.manageAppVersionAndBuildNumber = false,
+  });
+
+  /// [AppleSigningStyle.manual] when null and the app has `signing` or
+  /// [provisioningProfiles] is not empty, else [AppleSigningStyle.automatic].
+  final AppleSigningStyle? signingStyle;
+
+  /// Profile name or UUID per bundle identifier, for manual signing.
+  final Map<String, String>? provisioningProfiles;
+
+  /// `stripSwiftSymbols` of the plist.
+  final bool stripSwiftSymbols;
+
+  /// `uploadSymbols` of the plist.
+  final bool uploadSymbols;
+
+  /// `manageAppVersionAndBuildNumber` of the plist.
+  final bool manageAppVersionAndBuildNumber;
+}
+
 /// Declarative descriptor of an iOS or macOS application to build, sign,
 /// notarize, or upload to App Store Connect.
 final class AppleApp {
