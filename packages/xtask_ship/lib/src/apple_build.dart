@@ -119,8 +119,8 @@ final _safeNotarySubmissionId = RegExp(r'^[A-Za-z0-9-]+$');
 ///
 /// Writes an Xcode 15.4+ `ExportOptions.plist` into a scratch directory and
 /// invokes `flutter build ipa --release --export-options-plist=<path>` (or
-/// `xcodebuild archive` + `xcodebuild -exportArchive` when [useXcodebuild] is
-/// `true`).
+/// `flutter build ios --config-only`, `xcodebuild archive` and
+/// `xcodebuild -exportArchive` when [useXcodebuild] is `true`).
 Future<int> buildIosIpa(
   VerbContext context,
   AppleApp app, {
@@ -278,6 +278,36 @@ Future<int> buildIosIpa(
       final resolvedExportPath = exportPath == null
           ? p.join(projectDirectory.path, 'build', 'ios', 'ipa')
           : _resolveWritablePath(context, exportPath);
+
+      // `xcodebuild` takes dart defines, obfuscation, split debug info and the
+      // flavor only from `ios/Flutter/Generated.xcconfig`, which would
+      // otherwise hold what the last `flutter` run left there. `extraArgs` are
+      // `xcodebuild`'s in this mode, so `flutter` is not given them.
+      final configureCode = await _runStep(
+        context,
+        <String>[
+          'flutter',
+          'build',
+          'ios',
+          '--config-only',
+          _flutterBuildModeFlag(configuration),
+          '--no-codesign',
+          ..._flutterCommonBuildArgs(
+            version: effectiveVersion,
+            flavor: effectiveFlavor,
+            obfuscate: obfuscate,
+            splitDebugInfo: splitDebugInfo,
+            dartDefines: dartDefines,
+            dartDefineFromFile: dartDefineFromFile,
+            extraArgs: const [],
+          ),
+        ],
+        workingDirectory: app.projectDir,
+        description: 'flutter build ios --config-only',
+      );
+      if (configureCode != ExitCode.success) {
+        return configureCode;
+      }
 
       final effectiveTeamId = session?.teamId ?? app.teamId;
 
@@ -2315,6 +2345,16 @@ void _validateFlutterBuildFlags({
       );
     }
   }
+}
+
+/// The `flutter build` mode of an Xcode [configuration], read from its name the
+/// way Flutter's Xcode build phase reads it.
+String _flutterBuildModeFlag(String configuration) {
+  final name = configuration.toLowerCase();
+  if (name.contains('debug')) {
+    return '--debug';
+  }
+  return name.contains('profile') ? '--profile' : '--release';
 }
 
 List<String> _flutterCommonBuildArgs({

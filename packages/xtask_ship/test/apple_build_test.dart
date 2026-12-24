@@ -2154,6 +2154,88 @@ void main() {
       );
     });
 
+    group('useXcodebuild configures the project before archiving', () {
+      const app = AppleApp(
+        bundleId: 'com.example.app',
+        teamId: 'TEAM123456',
+        platform: ApplePlatform.ios,
+        flavor: 'prod',
+      );
+
+      test('hands flutter every option the archive is built from', () async {
+        final commands = <_RecordedCmd>[];
+        final code = await buildIosIpa(
+          makeContext(commands: commands),
+          app,
+          useXcodebuild: true,
+          version: const AppVersion(versionName: '2.0.0', buildNumber: 9),
+          obfuscate: true,
+          splitDebugInfo: 'build/symbols',
+          dartDefines: const {'API': 'live'},
+          dartDefineFromFile: const ['defines.json'],
+          extraArgs: const ['FOO=bar'],
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.success);
+        expect(commands.map((c) => c.argv.first), [
+          'flutter',
+          'xcodebuild',
+          'xcodebuild',
+        ]);
+        expect(commands.first.argv, [
+          'flutter',
+          'build',
+          'ios',
+          '--config-only',
+          '--release',
+          '--no-codesign',
+          '--build-name=2.0.0',
+          '--build-number=9',
+          '--flavor',
+          'prod',
+          '--obfuscate',
+          '--split-debug-info=build/symbols',
+          '--dart-define=API=live',
+          '--dart-define-from-file=defines.json',
+        ]);
+        expect(commands.first.workingDirectory, commands[1].workingDirectory);
+        expect(commands[1].argv, contains('FOO=bar'));
+      });
+
+      test('configures for the mode the Xcode configuration names', () async {
+        for (final (configuration, mode) in [
+          ('Release-prod', '--release'),
+          ('Profile-prod', '--profile'),
+          ('Debug-prod', '--debug'),
+        ]) {
+          final commands = <_RecordedCmd>[];
+          await buildIosIpa(
+            makeContext(commands: commands),
+            app,
+            useXcodebuild: true,
+            configuration: configuration,
+            host: ShipHost.fake(isMacOS: true),
+          );
+          expect(commands.first.argv, contains(mode), reason: configuration);
+        }
+      });
+
+      test('archives nothing when flutter cannot configure', () async {
+        final commands = <_RecordedCmd>[];
+        final code = await buildIosIpa(
+          makeContext(
+            commands: commands,
+            onRun: (argv, {workingDirectory}) async => 65,
+          ),
+          app,
+          useXcodebuild: true,
+          host: ShipHost.fake(isMacOS: true),
+        );
+        expect(code, ExitCode.taskFailed);
+        expect(commands.map((c) => c.argv.first), ['flutter']);
+      });
+    });
+
     test('verifyAppleArtifact rejects multiple .app bundles in .ipa/.zip and '
         'validates .zip structure before ditto', () async {
       const plistXml =
