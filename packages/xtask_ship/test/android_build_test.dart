@@ -1138,4 +1138,558 @@ void main() {
       },
     );
   });
+
+  // What the APK and the bundle build share must happen in one order for both:
+  // what is refused before the version is looked up, before a secret is read,
+  // before the build runs.
+  group('the steps of a build', () {
+    /// Every tool lookup and every process of a build, in order.
+    late List<String> events;
+    late List<_RunCall> builds;
+
+    /// Signing files, as the environment of the build named them.
+    late List<String> scratchFiles;
+
+    setUp(() {
+      events = [];
+      builds = [];
+      scratchFiles = [];
+      File(
+        p.join(root.path, 'pubspec.yaml'),
+      ).writeAsStringSync('name: shop\nversion: 1.2.3+4\n');
+    });
+
+    void leaveArtifacts(List<String> argv) {
+      final apks = p.join(root.path, 'build/app/outputs/flutter-apk');
+      if (argv.contains('apk')) {
+        for (final name in [
+          if (argv.contains('--split-per-abi')) ...[
+            'app-arm64-v8a-release.apk',
+            'app-x86_64-release.apk',
+          ] else
+            'app-release.apk',
+        ]) {
+          _writeFakeApk(File(p.join(apks, name)));
+        }
+      } else {
+        _writeFakeAab(
+          File(
+            p.join(
+              root.path,
+              'build/app/outputs/bundle/release/app-release.aab',
+            ),
+          ),
+        );
+      }
+    }
+
+    VerbContext tracing({
+      List<String> args = const [],
+      int gitExit = 0,
+      int buildExit = 0,
+      Set<String> missing = const {},
+      bool Function()? isInterrupted,
+    }) => VerbContext(
+      args: args,
+      env: const {},
+      root: root.path,
+      workingDirectory: root.path,
+      log: logs.add,
+      isInterrupted: isInterrupted,
+      locateWith:
+          (
+            name, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+          }) {
+            events.add('locate $name');
+            return missing.contains(name) ? null : name;
+          },
+      startWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) async {
+            if (argv.first == 'chmod') {
+              return ExitCode.success;
+            }
+            events.add('run ${argv.first}');
+            builds.add((
+              argv: argv,
+              workingDirectory: workingDirectory,
+              env: env,
+            ));
+            final keystore = env?['ANDROID_KEYSTORE_PATH'];
+            if (keystore != null) {
+              final props = env?[androidKeyPropertiesPathEnvVar];
+              scratchFiles.addAll([keystore, ?props]);
+              expect(scratchFiles.every((f) => File(f).existsSync()), isTrue);
+            }
+            if (buildExit == 0) {
+              leaveArtifacts(argv);
+            }
+            return buildExit;
+          },
+      collectWith:
+          (
+            argv, {
+            workingDirectory,
+            env,
+            unsetEnv,
+            includeParentEnvironment = true,
+            timeout,
+            stdin,
+          }) async {
+            final step = switch (argv.first) {
+              'git' when argv.contains('ls-files') => 'read secret file',
+              'git' => 'version',
+              'keytool' => 'keytool',
+              _ => '${argv.first} ${p.basename(argv.last)}',
+            };
+            if (events.lastOrNull != step) {
+              events.add(step);
+            }
+            return (
+              exitCode: switch (argv.first) {
+                'git' when argv.contains('ls-files') => 1,
+                'git' => gitExit,
+                _ => 0,
+              },
+              stdout: switch (argv.first) {
+                'jarsigner' => 'jar verified.\n',
+                'git' when argv.contains('--is-shallow-repository') => 'false',
+                'git' => '42',
+                _ => '',
+              },
+              stderr: '',
+            );
+          },
+    );
+
+    AndroidKeystoreConfig signing({
+      bool properties = false,
+      SecretSource storePassword = const InlineSecret('store-secret'),
+      String storePathEnv = AndroidKeystoreConfig.defaultStorePathEnv,
+    }) => AndroidKeystoreConfig(
+      keystore: const InlineSecret('ks'),
+      storePassword: storePassword,
+      keyAlias: const InlineSecret('upload'),
+      keyPassword: const InlineSecret('key-secret'),
+      storePathEnv: storePathEnv,
+      writeScratchKeyProperties: properties,
+    );
+
+    AndroidApp app({
+      AndroidKeystoreConfig? keystore,
+      String packageName = 'com.example.shop',
+      String projectDir = '.',
+      String? flavor,
+    }) => AndroidApp(
+      packageName: packageName,
+      projectDir: projectDir,
+      keystore: keystore,
+      flavor: flavor,
+    );
+
+    Future<AndroidBuildResult> build(
+      String kind,
+      VerbContext context,
+      AndroidApp app, {
+      AppVersion? version,
+      BuildNumberSource? buildNumber,
+      FlutterBuildOptions options = const FlutterBuildOptions(),
+      bool splitPerAbi = false,
+      bool useGradle = false,
+      bool verifySignature = false,
+    }) => kind == 'apk'
+        ? buildAndroidApk(
+            context,
+            app,
+            version: version,
+            buildNumber: buildNumber,
+            options: options,
+            splitPerAbi: splitPerAbi,
+            verifySignature: verifySignature,
+            host: ShipHost.fake(isLinux: true),
+          )
+        : buildAndroidBundle(
+            context,
+            app,
+            version: version,
+            buildNumber: buildNumber,
+            options: options,
+            useGradle: useGradle,
+            verifySignature: verifySignature,
+            host: ShipHost.fake(isLinux: true),
+          );
+
+    Matcher refusal(String message, [int exitCode = ExitCode.invalidFile]) =>
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.message, 'message', contains(message))
+              .having((e) => e.exitCode, 'exitCode', exitCode),
+        );
+
+    /// The environment of the build, exactly; `scratchFiles` holds the paths.
+    Map<String, String> signingEnv({required bool properties}) => {
+      'ANDROID_KEYSTORE_PATH': scratchFiles.first,
+      'ANDROID_KEYSTORE_PASSWORD': 'store-secret',
+      'ANDROID_KEY_ALIAS': 'upload',
+      'ANDROID_KEY_PASSWORD': 'key-secret',
+      if (properties) ...{
+        'ANDROID_KEY_PROPERTIES_PATH': scratchFiles[1],
+        'ORG_GRADLE_PROJECT_keyPropertiesPath': scratchFiles[1],
+      },
+    };
+
+    for (final (kind, target, extension) in const [
+      ('apk', 'apk', 'apk'),
+      ('aab', 'appbundle', 'aab'),
+    ]) {
+      test('of the $kind: version, tool, secrets, keytool, build, '
+          'signature', () async {
+        File(p.join(root.path, 'password')).writeAsStringSync('store-secret');
+        final result = await build(
+          kind,
+          tracing(),
+          app(
+            keystore: signing(
+              properties: true,
+              storePassword: const FileSecret('password'),
+            ),
+          ),
+          buildNumber: const GitCommitCountBuildNumber(),
+          splitPerAbi: kind == 'apk',
+          verifySignature: true,
+        );
+
+        expect(events, [
+          'version',
+          'locate flutter',
+          'read secret file',
+          'locate keytool',
+          'keytool',
+          'run flutter',
+          if (kind == 'apk') ...[
+            'locate apksigner',
+            'apksigner app-arm64-v8a-release.apk',
+            'locate apksigner',
+            'apksigner app-x86_64-release.apk',
+          ] else ...[
+            'locate jarsigner',
+            'jarsigner app-release.aab',
+          ],
+        ]);
+        expect(builds.single.argv, [
+          'flutter',
+          'build',
+          target,
+          '--release',
+          if (kind == 'apk') '--split-per-abi',
+          '--build-name=1.2.3',
+          '--build-number=42',
+        ]);
+        expect(builds.single.workingDirectory, root.path);
+        expect(builds.single.env, signingEnv(properties: true));
+        expect(result.version.toString(), '1.2.3+42');
+        expect(result.verified, isTrue);
+        expect(scratchFiles.where((f) => File(f).existsSync()), isEmpty);
+      });
+
+      test('of the $kind: the environment of the build is the signing '
+          'session, and none without a keystore', () async {
+        await build(kind, tracing(), app(keystore: signing()));
+        expect(builds.single.env, signingEnv(properties: false));
+
+        builds.clear();
+        await build(kind, tracing(), app());
+        expect(builds.single.env, isNull);
+      });
+
+      test('a failed $kind build leaves no signing file', () async {
+        await expectLater(
+          build(
+            kind,
+            tracing(buildExit: 7),
+            app(keystore: signing(properties: true)),
+          ),
+          refusal(
+            'Android build failed (`flutter` exited with 7)',
+            ExitCode.taskFailed,
+          ),
+        );
+        expect(scratchFiles, hasLength(2));
+        expect(scratchFiles.where((f) => File(f).existsSync()), isEmpty);
+        await expectLater(
+          build(kind, tracing(buildExit: ExitCode.missingTool), app()),
+          refusal('`flutter` was not found on PATH', ExitCode.missingTool),
+        );
+      });
+
+      test('what the $kind build refuses first', () async {
+        const both = AppVersion(versionName: '1.0.0', buildNumber: 1);
+        const bad = FlutterBuildOptions(obfuscate: true);
+        const number = GitCommitCountBuildNumber();
+        final label = kind == 'apk' ? 'APK' : 'bundle';
+        const noFlutter =
+            'required tool `flutter` not found on PATH — install the Flutter '
+            'SDK and add it to PATH';
+
+        await expectLater(
+          build(
+            kind,
+            tracing(isInterrupted: () => true),
+            app(),
+            version: both,
+            buildNumber: number,
+          ),
+          throwsArgumentError,
+        );
+        await expectLater(
+          build(
+            kind,
+            tracing(isInterrupted: () => true),
+            app(packageName: 'bad'),
+          ),
+          refusal(
+            'interrupted before Android $label build',
+            ExitCode.taskFailed,
+          ),
+        );
+        await expectLater(
+          build(
+            kind,
+            tracing(),
+            app(packageName: 'bad', flavor: 'prod-free'),
+            options: bad,
+          ),
+          refusal('invalid Android packageName'),
+        );
+        await expectLater(
+          build(kind, tracing(), app(flavor: 'prod-free'), options: bad),
+          refusal('splitDebugInfo'),
+        );
+        await expectLater(
+          build(
+            kind,
+            tracing(),
+            app(flavor: 'prod-free', projectDir: 'nowhere'),
+          ),
+          refusal('invalid Android flavor'),
+        );
+        await expectLater(
+          build(
+            kind,
+            tracing(),
+            app(projectDir: 'nowhere'),
+            buildNumber: number,
+          ),
+          refusal('nowhere'),
+        );
+        expect(events, isEmpty);
+
+        await expectLater(
+          build(
+            kind,
+            tracing(gitExit: 1, missing: {'flutter'}),
+            app(),
+            buildNumber: number,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              contains('git rev-'),
+            ),
+          ),
+        );
+        await expectLater(
+          build(
+            kind,
+            tracing(missing: {'flutter'}),
+            app(),
+            version: const AppVersion(versionName: '-1', buildNumber: 1),
+          ),
+          refusal('invalid Android versionName'),
+        );
+        events.clear();
+        await expectLater(
+          build(
+            kind,
+            tracing(missing: {'flutter'}),
+            app(keystore: signing(storePathEnv: '1BAD')),
+          ),
+          refusal(noFlutter, ExitCode.missingTool),
+        );
+        expect(events, ['locate flutter']);
+        expect(builds, isEmpty);
+      });
+
+      test('the $kind verb answers in its own words', () async {
+        final name = kind == 'apk' ? 'androidBuildApk' : 'androidBuildBundle';
+        Verb verb() => kind == 'apk'
+            ? androidBuildApk(app(), host: ShipHost.fake(isLinux: true))
+            : androidBuildBundle(app(), host: ShipHost.fake(isLinux: true));
+
+        expect(
+          await verb()(tracing(args: const ['extra'])),
+          ExitCode.invalidFile,
+        );
+        expect(await verb()(tracing()), ExitCode.success);
+        final artifact = p.join(
+          root.path,
+          kind == 'apk'
+              ? 'build/app/outputs/flutter-apk/app-release.apk'
+              : 'build/app/outputs/bundle/release/app-release.aab',
+        );
+        final noArguments =
+            '$name takes no positional CLI arguments; configure options in '
+            'xtask.dart';
+        expect(logs, [
+          noArguments,
+          if (kind == 'apk')
+            'built Android APK(s): $artifact'
+          else
+            'built Android App Bundle: $artifact',
+        ]);
+      });
+
+      test('the $kind verb passes on the build number and both ways to '
+          'verify less', () async {
+        File(p.join(root.path, 'custom.$extension')).writeAsStringSync('no');
+        final verb = kind == 'apk'
+            ? androidBuildApk(
+                app(),
+                buildNumber: const GitCommitCountBuildNumber(),
+                verifyArtifact: false,
+                verifySignature: true,
+                fallbackToJarsigner: true,
+                outputPath: 'custom.apk',
+                host: ShipHost.fake(isLinux: true),
+              )
+            : androidBuildBundle(
+                app(),
+                buildNumber: const GitCommitCountBuildNumber(),
+                verifyArtifact: false,
+                verifySignature: true,
+                fallbackToJarsigner: true,
+                outputPath: 'custom.aab',
+                host: ShipHost.fake(isLinux: true),
+              );
+
+        expect(await verb(tracing(missing: {'apksigner'})), ExitCode.success);
+        expect(builds.single.argv, contains('--build-number=42'));
+        expect(events.last, 'jarsigner custom.$extension');
+      });
+
+      test('the $kind verb passes every option on', () async {
+        final out = File(p.join(root.path, 'custom.$extension'));
+        kind == 'apk' ? _writeFakeApk(out) : _writeFakeAab(out);
+        const version = AppVersion(versionName: '9.0.0', buildNumber: 9);
+        const options = FlutterBuildOptions(extraArgs: ['--no-pub']);
+        final verb = kind == 'apk'
+            ? androidBuildApk(
+                app(keystore: signing()),
+                version: version,
+                options: options,
+                splitPerAbi: true,
+                verifyKeystore: false,
+                verifySignature: true,
+                outputPath: 'custom.apk',
+                host: ShipHost.fake(isLinux: true),
+              )
+            : androidBuildBundle(
+                app(keystore: signing()),
+                version: version,
+                options: options,
+                verifyKeystore: false,
+                verifySignature: true,
+                outputPath: 'custom.aab',
+                host: ShipHost.fake(isLinux: true),
+              );
+
+        expect(await verb(tracing()), ExitCode.success);
+        expect(events.where((e) => e == 'keytool'), isEmpty);
+        expect(events.last, endsWith('custom.$extension'));
+        expect(builds.single.argv, [
+          'flutter',
+          'build',
+          target,
+          '--release',
+          if (kind == 'apk') '--split-per-abi',
+          '--build-name=9.0.0',
+          '--build-number=9',
+          '--no-pub',
+        ]);
+      });
+    }
+
+    test('a bundle built with Gradle: wrapper, keytool, bundleRelease, with '
+        'the signing session as its environment', () async {
+      final android = Directory(p.join(root.path, 'android'))..createSync();
+      File(p.join(android.path, 'gradlew')).writeAsStringSync('#!/bin/sh');
+
+      await build(
+        'aab',
+        tracing(),
+        app(keystore: signing(properties: true)),
+        useGradle: true,
+      );
+
+      expect(events, [
+        'locate ./gradlew',
+        'locate keytool',
+        'keytool',
+        'run ./gradlew',
+      ]);
+      expect(builds.single.argv, [
+        './gradlew',
+        'bundleRelease',
+        '-PkeyPropertiesPath=${scratchFiles[1]}',
+      ]);
+      expect(builds.single.workingDirectory, android.path);
+      expect(builds.single.env, signingEnv(properties: true));
+
+      await expectLater(
+        build('aab', tracing(missing: {'./gradlew'}), app(), useGradle: true),
+        refusal(
+          'ensure the Gradle wrapper exists in `${android.path}`',
+          ExitCode.missingTool,
+        ),
+      );
+    });
+
+    test('a Gradle bundle refuses the version, then the Flutter options, '
+        'then the flavor', () async {
+      await expectLater(
+        build(
+          'aab',
+          tracing(),
+          app(flavor: 'prod-free'),
+          useGradle: true,
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+          options: const FlutterBuildOptions(obfuscate: true),
+        ),
+        refusal('local.properties'),
+      );
+      await expectLater(
+        build(
+          'aab',
+          tracing(),
+          app(flavor: 'prod-free'),
+          useGradle: true,
+          options: const FlutterBuildOptions(obfuscate: true),
+        ),
+        refusal('apply only to `flutter build`'),
+      );
+      expect(events, isEmpty);
+    });
+  });
 }
