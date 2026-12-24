@@ -859,6 +859,165 @@ void main() {
     });
   });
 
+  group('what a signing session refuses, in order', () {
+    Future<void> refused(
+      AndroidKeystoreConfig config,
+      String message, {
+      bool windows = false,
+    }) async {
+      logs.clear();
+      await expectLater(
+        withAndroidSigning(
+          makeContext(env: const {'GITHUB_ACTIONS': 'true'}),
+          config,
+          (_) async => fail('a session was opened'),
+          host: windows
+              ? ShipHost.fake(isWindows: true)
+              : ShipHost.fake(isLinux: true),
+        ),
+        throwsA(
+          isA<SecretException>()
+              .having((e) => e.message, 'message', message)
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile),
+        ),
+      );
+      // Nothing is masked until all three credentials are good.
+      expect(logs, isEmpty);
+    }
+
+    AndroidKeystoreConfig config({
+      String storePathEnv = 'PATH_VAR',
+      String storePasswordEnv = 'STORE_VAR',
+      String keyAliasEnv = 'ALIAS_VAR',
+      String keyPasswordEnv = 'KEY_VAR',
+      bool properties = true,
+      String fileName = 'release.keystore',
+      String storePassword = 'store-pass',
+      String keyAlias = 'upload',
+      String keyPassword = 'key-pass',
+    }) => AndroidKeystoreConfig(
+      keystore: const InlineSecret('ks'),
+      storePassword: InlineSecret(storePassword),
+      keyAlias: InlineSecret(keyAlias),
+      keyPassword: InlineSecret(keyPassword),
+      storePathEnv: storePathEnv,
+      storePasswordEnv: storePasswordEnv,
+      keyAliasEnv: keyAliasEnv,
+      keyPasswordEnv: keyPasswordEnv,
+      writeScratchKeyProperties: properties,
+      keystoreFileName: fileName,
+    );
+
+    String badName(String field, String name) =>
+        'invalid environment variable name `$name` for `$field`: expected '
+        '`[A-Za-z_][A-Za-z0-9_]*`';
+    const distinct =
+        'Android signing environment variable names (`storePathEnv`, '
+        '`storePasswordEnv`, `keyAliasEnv`, `keyPasswordEnv`) must be '
+        'distinct';
+    const fileName =
+        'Android `keystoreFileName` must not be `key.properties` when '
+        '`writeScratchKeyProperties` is `true`';
+    String collides(String reserved) =>
+        'Android signing environment variable names must not collide with '
+        '`$reserved` when `writeScratchKeyProperties` is `true`';
+
+    test('the names, field by field, then distinctness, the file name and '
+        'the reserved variables, all before a secret is read', () async {
+      await refused(
+        config(
+          storePathEnv: '1a',
+          storePasswordEnv: '1b',
+          storePassword: '',
+        ),
+        badName('storePathEnv', '1a'),
+      );
+      await refused(
+        config(storePasswordEnv: '1b', keyAliasEnv: '1c'),
+        badName('storePasswordEnv', '1b'),
+      );
+      await refused(
+        config(keyAliasEnv: '1c', keyPasswordEnv: '1d'),
+        badName('keyAliasEnv', '1c'),
+      );
+      await refused(
+        config(
+          keyPasswordEnv: '1d',
+          keyAliasEnv: 'STORE_VAR',
+        ),
+        badName('keyPasswordEnv', '1d'),
+      );
+      await refused(
+        config(keyAliasEnv: 'STORE_VAR', fileName: 'key.properties'),
+        distinct,
+      );
+      await refused(
+        config(keyAliasEnv: 'store_var'),
+        distinct,
+        windows: true,
+      );
+      await refused(
+        config(
+          fileName: ' Key.Properties ',
+          storePathEnv: androidKeyPropertiesPathEnvVar,
+        ),
+        fileName,
+      );
+      await refused(
+        config(
+          storePathEnv: gradleKeyPropertiesProjectEnvVar,
+          storePasswordEnv: androidKeyPropertiesPathEnvVar,
+          storePassword: '',
+        ),
+        collides(androidKeyPropertiesPathEnvVar),
+      );
+      await refused(
+        config(
+          keyPasswordEnv: gradleKeyPropertiesProjectEnvVar.toUpperCase(),
+        ),
+        collides(gradleKeyPropertiesProjectEnvVar),
+        windows: true,
+      );
+    });
+
+    test('without key.properties the file name and the reserved variables '
+        'are free', () async {
+      var opened = false;
+      await withAndroidSigning(
+        makeContext(),
+        config(
+          properties: false,
+          storePathEnv: androidKeyPropertiesPathEnvVar,
+          fileName: 'key.properties',
+        ),
+        (session) async => opened = true,
+        verifyKeystore: false,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expect(opened, isTrue);
+    });
+
+    test('the store password, the alias, the key password, each checked '
+        'before the next is read, and masked only once all three are '
+        'good', () async {
+      const badStore =
+          'Android keystore `storePassword` must be non-empty and contain no '
+          'NUL bytes';
+      const badAlias =
+          'Android keystore `keyAlias` must be a non-empty single-line value '
+          'not starting with `-`';
+      const badKey =
+          'Android keystore `keyPassword` must be non-empty and contain no '
+          'NUL bytes';
+
+      await refused(config(storePassword: 'a\x00b', keyAlias: '-a'), badStore);
+      for (final alias in ['  ', '-a', 'a\nb', 'a\rb', 'a\x00b']) {
+        await refused(config(keyAlias: alias, keyPassword: ''), badAlias);
+      }
+      await refused(config(keyPassword: 'a\x00b'), badKey);
+    });
+  });
+
   group('verifyAndroidSignature', () {
     test('uses apksigner for .apk, jarsigner for .aab, supports optional '
         'fallback, and preserves ExitCode.missingTool (3)', () async {
