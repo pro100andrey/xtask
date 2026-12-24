@@ -20,39 +20,11 @@ import 'contracts/asc/asc_contract.dart';
 import 'support/jwt_signer.dart';
 import 'support/verb_context.dart';
 
-final class _FailingCommitBackend implements VaultBackend {
-  _FailingCommitBackend(this._delegate);
+/// Everything but the push goes to [delegate].
+abstract base class _DelegatingBackend implements VaultBackend {
+  _DelegatingBackend(this.delegate);
 
-  final MemoryVaultBackend _delegate;
-
-  @override
-  Future<Uint8List?> readEncrypted(String relativePath) =>
-      _delegate.readEncrypted(relativePath);
-
-  @override
-  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
-      _delegate.writeEncrypted(relativePath, bytes);
-
-  @override
-  Future<void> delete(String relativePath) => _delegate.delete(relativePath);
-
-  @override
-  Future<List<String>> listPaths({String? prefix}) =>
-      _delegate.listPaths(prefix: prefix);
-
-  @override
-  Future<void> commitAndPush(String message) =>
-      Future.error(const ShipException('git push rejected by remote'));
-}
-
-/// Stores in memory and fails the [failAt]th push with [error].
-final class _PushFailsBackend implements VaultBackend {
-  _PushFailsBackend(this.error, {this.failAt = 1});
-
-  final Object error;
-  final int failAt;
-  final delegate = MemoryVaultBackend();
-  var _pushes = 0;
+  final MemoryVaultBackend delegate;
 
   @override
   Future<Uint8List?> readEncrypted(String relativePath) =>
@@ -68,6 +40,24 @@ final class _PushFailsBackend implements VaultBackend {
   @override
   Future<List<String>> listPaths({String? prefix}) =>
       delegate.listPaths(prefix: prefix);
+}
+
+final class _FailingCommitBackend extends _DelegatingBackend {
+  _FailingCommitBackend(super.delegate);
+
+  @override
+  Future<void> commitAndPush(String message) =>
+      Future.error(const ShipException('git push rejected by remote'));
+}
+
+/// Stores in memory and fails the [failAt]th push with [error].
+final class _PushFailsBackend extends _DelegatingBackend {
+  _PushFailsBackend(this.error, {this.failAt = 1})
+    : super(MemoryVaultBackend());
+
+  final Object error;
+  final int failAt;
+  var _pushes = 0;
 
   @override
   Future<void> commitAndPush(String message) async {
@@ -80,60 +70,28 @@ final class _PushFailsBackend implements VaultBackend {
 }
 
 /// Pushes certificates, and answers for a profile that it cannot tell.
-final class _UnknownProfilePushBackend implements VaultBackend {
-  _UnknownProfilePushBackend(this._delegate);
+final class _UnknownProfilePushBackend extends _DelegatingBackend {
+  _UnknownProfilePushBackend(super.delegate);
 
-  final MemoryVaultBackend _delegate;
   var _pushes = 0;
 
   @override
-  Future<Uint8List?> readEncrypted(String relativePath) =>
-      _delegate.readEncrypted(relativePath);
-
-  @override
-  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
-      _delegate.writeEncrypted(relativePath, bytes);
-
-  @override
-  Future<void> delete(String relativePath) => _delegate.delete(relativePath);
-
-  @override
-  Future<List<String>> listPaths({String? prefix}) =>
-      _delegate.listPaths(prefix: prefix);
-
-  @override
   Future<void> commitAndPush(String message) => ++_pushes == 1
-      ? _delegate.commitAndPush(message)
+      ? delegate.commitAndPush(message)
       : Future.error(
           const VaultPushOutcomeUnknownException('the connection dropped'),
         );
 }
 
-final class _RecordingBackend implements VaultBackend {
-  _RecordingBackend(this._delegate, this.events);
+final class _RecordingBackend extends _DelegatingBackend {
+  _RecordingBackend(super.delegate, this.events);
 
-  final MemoryVaultBackend _delegate;
   final List<String> events;
-
-  @override
-  Future<Uint8List?> readEncrypted(String relativePath) =>
-      _delegate.readEncrypted(relativePath);
-
-  @override
-  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
-      _delegate.writeEncrypted(relativePath, bytes);
-
-  @override
-  Future<void> delete(String relativePath) => _delegate.delete(relativePath);
-
-  @override
-  Future<List<String>> listPaths({String? prefix}) =>
-      _delegate.listPaths(prefix: prefix);
 
   @override
   Future<void> commitAndPush(String message) async {
     events.add('push');
-    await _delegate.commitAndPush(message);
+    await delegate.commitAndPush(message);
   }
 }
 
@@ -146,12 +104,153 @@ ShipHttpResponse _jsonResponse(
   bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
 );
 
+/// The certificate [id] as App Store Connect answers it; [content] is sent only
+/// where the answer carries the certificate itself.
+Map<String, Object?> _certificate(
+  String id, {
+  String name = 'Dist',
+  String serial = 'SN',
+  String expires = '2027-12-01T00:00:00Z',
+  List<int>? content,
+}) => {
+  'id': id,
+  'type': 'certificates',
+  'attributes': {
+    'name': name,
+    'certificateType': 'DISTRIBUTION',
+    'serialNumber': serial,
+    'expirationDate': expires,
+    if (content != null) 'certificateContent': base64.encode(content),
+  },
+};
+
+Map<String, Object?> _profile(
+  String id, {
+  required String name,
+  required String uuid,
+  String type = 'IOS_APP_STORE',
+  String state = 'ACTIVE',
+  String? expires = '2027-12-01T00:00:00Z',
+  List<int>? content,
+}) => {
+  'id': id,
+  'type': 'profiles',
+  'attributes': {
+    'name': name,
+    'profileType': type,
+    'profileState': state,
+    'uuid': uuid,
+    'expirationDate': ?expires,
+    if (content != null) 'profileContent': base64.encode(content),
+  },
+};
+
+Map<String, Object?> _bundleId(
+  String id,
+  String identifier, {
+  required String name,
+}) => {
+  'id': id,
+  'type': 'bundleIds',
+  'attributes': {'identifier': identifier, 'name': name, 'platform': 'IOS'},
+};
+
+Map<String, Object?> _device(
+  String id, {
+  required Object? name,
+  required String udid,
+  Object? platform = 'IOS',
+  String status = 'ENABLED',
+}) => {
+  'id': id,
+  'type': 'devices',
+  'attributes': {
+    'name': name,
+    'udid': udid,
+    'platform': platform,
+    'status': status,
+  },
+};
+
+/// The answer to a list request.
+ShipHttpResponse _listing([List<Object?> resources = const []]) =>
+    _jsonResponse({'data': resources});
+
+/// The answer to a POST that made [resource].
+ShipHttpResponse _created(Map<String, Object?> resource) =>
+    _jsonResponse({'data': resource}, statusCode: 201);
+
 const _testAscKey = AscApiKey(
   keyId: InlineSecret('KEY1234567'),
   issuerId: InlineSecret('11111111-2222-3333-4444-555555555555'),
   privateKey: InlineSecret(
     '-----BEGIN PRIVATE KEY-----\nfake-p8\n-----END PRIVATE KEY-----',
   ),
+);
+
+/// `com.example.app`'s App Store profile under [_appStoreTarget]'s name.
+const _appStoreTarget = AppleCertSyncTarget(
+  bundleId: 'com.example.app',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.iosAppStore,
+  profileName: 'AppStore com.example.app',
+);
+const _appStoreTargetOfTeamA = AppleCertSyncTarget(
+  bundleId: 'com.example.app',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.iosAppStore,
+  profileName: 'AppStore com.example.app',
+  teamId: _teamA,
+);
+
+/// As [_appStoreTarget], with the profile named plainly `AppStore`.
+const _shortNamedTarget = AppleCertSyncTarget(
+  bundleId: 'com.example.app',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.iosAppStore,
+  profileName: 'AppStore',
+);
+
+/// What the vault says of the distribution certificate [id] saved for
+/// `com.example.app`.
+CertMetadata _appCertificate(
+  String id, {
+  required String displayName,
+  DateTime? expiresAt,
+  String? teamId,
+  String? keyPath,
+  String? p12Path,
+  String? p12PassPath,
+}) => CertMetadata(
+  id: id,
+  platform: VaultPlatform.apple,
+  kind: VaultEntryKind.appleCertificate,
+  identifier: 'com.example.app',
+  displayName: displayName,
+  expiresAt: expiresAt,
+  teamId: teamId,
+  extra: {
+    'certificateType': 'DISTRIBUTION',
+    'keyPath': ?keyPath,
+    'p12Path': ?p12Path,
+    'p12PassPath': ?p12PassPath,
+  },
+);
+
+/// What the vault says of the profile [id] saved for `com.example.app`.
+CertMetadata _appProfile(
+  String id, {
+  required String certificateId,
+  String profileType = 'IOS_APP_STORE',
+  String displayName = 'AppStore com.example.app',
+}) => CertMetadata(
+  id: id,
+  platform: VaultPlatform.apple,
+  kind: VaultEntryKind.appleProfile,
+  identifier: 'com.example.app',
+  displayName: displayName,
+  expiresAt: DateTime.utc(2027, 6),
+  extra: {'profileType': profileType, 'certificateId': certificateId},
 );
 
 // Self-signed certificates whose subject OU is a team id, as Apple's are:
@@ -263,6 +362,28 @@ ShipHttpTransport _fakeAsc(
   fail('unexpected request: ${request.method} ${request.uri}');
 });
 
+/// What an account with `com.example.app`'s bundle ID and no profile lists;
+/// null for any other request.
+ShipHttpResponse? _bundleWithoutProfile(ShipHttpRequest request) {
+  if (request.method != 'GET') {
+    return null;
+  }
+  final path = request.uri.path;
+  if (path.endsWith('/profiles')) {
+    return _listing();
+  }
+  if (path.endsWith('/bundleIds')) {
+    return _listing([_bundleId('BID1', 'com.example.app', name: 'App')]);
+  }
+  return null;
+}
+
+/// As [_bundleWithoutProfile], in an account with no certificate either.
+ShipHttpResponse? _emptyAccount(ShipHttpRequest request) =>
+    request.method == 'GET' && request.uri.path.endsWith('/certificates')
+    ? _listing()
+    : _bundleWithoutProfile(request);
+
 void main() {
   registerAscContractCheck();
 
@@ -299,6 +420,29 @@ void main() {
       startWith: startWith,
       collectWith: collectWith,
     ),
+  );
+
+  /// Records what is run for its exit code in [calls], and succeeds.
+  StartProcess recordingStart(List<List<String>> calls) =>
+      (
+        argv, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+        timeout,
+        stdin,
+      }) async {
+        calls.add(argv);
+        return ExitCode.success;
+      };
+
+  /// App Store Connect answering by [answering], held to its API's contract, as
+  /// a connection with the fake signer at [fixedNow].
+  AscConnection ascAnswering(ShipHttpTransport answering) => AscConnection(
+    transport: checkedAsc(answering),
+    jwtSigner: FakeJwtSigner(),
+    now: () => fixedNow,
   );
 
   /// Fake OpenSSL process handler that simulates `openssl req` and
@@ -339,6 +483,21 @@ void main() {
         return (exitCode: ExitCode.success, stdout: '', stderr: '');
       };
 
+  /// A readonly sync of [_appStoreTarget] from [backend], with no App Store
+  /// Connect key.
+  Future<int> syncReadonly(VaultBackend backend, [VerbContext? context]) =>
+      certsSync(
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('vault-passphrase'),
+          appleTargets: const [_appStoreTarget],
+          format: fastFormat,
+        ),
+        connection: AscConnection(now: () => fixedNow),
+        host: ShipHost.fake(isLinux: true),
+        now: () => fixedNow,
+      )(context ?? makeContext());
+
   group('certsSync (readonly: true)', () {
     test('verifies existing valid cert & profile, exports decrypted artifacts '
         'with chmod 0600 on p12, and never mutates vault or ASC', () async {
@@ -364,54 +523,25 @@ void main() {
       );
       await vault.writeMetadata(
         certPath,
-        CertMetadata(
-          id: 'CERT1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'CERT1',
           displayName: 'Apple Distribution',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'p12Path': p12Path,
-            'p12PassPath': p12PassPath,
-          },
+          p12Path: p12Path,
+          p12PassPath: p12PassPath,
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([7, 8, 9]));
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'PROF1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'CERT1',
-          },
-        ),
+        _appProfile('PROF1', certificateId: 'CERT1'),
       );
 
       var httpCalled = false;
       final chmodCalls = <List<String>>[];
       final ctx = makeContext(
         env: const {'GITHUB_ACTIONS': 'true'},
-        startWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              chmodCalls.add(argv);
-              return ExitCode.success;
-            },
+        startWith: recordingStart(chmodCalls),
       );
 
       final verb = certsSync(
@@ -419,12 +549,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           exportDirectory: 'build/certs_out',
           format: fastFormat,
@@ -493,24 +618,7 @@ void main() {
       final backend = MemoryVaultBackend(readonly: true);
       final ctx = makeContext();
 
-      final missingCode = await certsSync(
-        CertSyncConfig.backend(
-          backend: backend,
-          passphrase: const InlineSecret('vault-passphrase'),
-          appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
-          ],
-          format: fastFormat,
-        ),
-        connection: AscConnection(now: () => fixedNow),
-        host: ShipHost.fake(isLinux: true),
-        now: () => fixedNow,
-      )(ctx);
+      final missingCode = await syncReadonly(backend, ctx);
       expect(missingCode, ExitCode.taskFailed);
       expect(backend.commits, isEmpty);
 
@@ -554,50 +662,27 @@ void main() {
       await vault.writeBytes(p12Path, Uint8List.fromList([5, 6]));
       await vault.writeMetadata(
         certPath,
-        CertMetadata(
-          id: 'CERT1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'CERT1',
           displayName: 'Apple Distribution',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': keyPath,
-            'p12Path': p12Path,
-          },
+          keyPath: keyPath,
+          p12Path: p12Path,
         ),
       );
       await vault.writeBytes(storeProfilePath, Uint8List.fromList([10, 11]));
       await vault.writeMetadata(
         storeProfilePath,
-        CertMetadata(
-          id: 'PROF_STORE',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'CERT1',
-          },
-        ),
+        _appProfile('PROF_STORE', certificateId: 'CERT1'),
       );
       await vault.writeBytes(adhocProfilePath, Uint8List.fromList([20, 21]));
       await vault.writeMetadata(
         adhocProfilePath,
-        CertMetadata(
-          id: 'PROF_ADHOC',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
+        _appProfile(
+          'PROF_ADHOC',
+          certificateId: 'CERT1',
+          profileType: 'IOS_APP_ADHOC',
           displayName: 'AdHoc com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_ADHOC',
-            'certificateId': 'CERT1',
-          },
         ),
       );
 
@@ -606,12 +691,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
             AppleCertSyncTarget(
               bundleId: 'com.example.app',
               certificateType: AppleCertificateType.distribution,
@@ -663,56 +743,22 @@ void main() {
       await vault.writeBytes(certPath, Uint8List.fromList([1, 2]));
       await vault.writeMetadata(
         certPath,
-        CertMetadata(
-          id: 'CERT1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'CERT1',
           displayName: 'Apple Distribution',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': keyPath,
-            'p12Path': p12Path,
-          },
+          keyPath: keyPath,
+          p12Path: p12Path,
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([7, 8]));
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'PROF1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'CERT1',
-          },
-        ),
+        _appProfile('PROF1', certificateId: 'CERT1'),
       );
 
       // Missing both keyPath and p12Path -> must fail.
-      final missingBothCode = await certsSync(
-        CertSyncConfig.backend(
-          backend: backend,
-          passphrase: const InlineSecret('vault-passphrase'),
-          appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
-          ],
-          format: fastFormat,
-        ),
-        connection: AscConnection(now: () => fixedNow),
-        host: ShipHost.fake(isLinux: true),
-        now: () => fixedNow,
-      )(makeContext());
+      final missingBothCode = await syncReadonly(backend);
       expect(missingBothCode, ExitCode.taskFailed);
       expect(logs.join('\n'), contains('missing private key bytes'));
       expect(logs.join('\n'), contains('missing PKCS#12 bytes'));
@@ -720,47 +766,13 @@ void main() {
       // Adding keyPath while p12Path is still missing -> must still fail.
       logs.clear();
       await vault.writeBytes(keyPath, Uint8List.fromList([3, 4]));
-      final missingP12Code = await certsSync(
-        CertSyncConfig.backend(
-          backend: backend,
-          passphrase: const InlineSecret('vault-passphrase'),
-          appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
-          ],
-          format: fastFormat,
-        ),
-        connection: AscConnection(now: () => fixedNow),
-        host: ShipHost.fake(isLinux: true),
-        now: () => fixedNow,
-      )(makeContext());
+      final missingP12Code = await syncReadonly(backend);
       expect(missingP12Code, ExitCode.taskFailed);
       expect(logs.join('\n'), contains('missing PKCS#12 bytes'));
 
       // Adding p12Path completes the bundle -> must now succeed!
       await vault.writeBytes(p12Path, Uint8List.fromList([5, 6]));
-      final completeCode = await certsSync(
-        CertSyncConfig.backend(
-          backend: backend,
-          passphrase: const InlineSecret('vault-passphrase'),
-          appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
-          ],
-          format: fastFormat,
-        ),
-        connection: AscConnection(now: () => fixedNow),
-        host: ShipHost.fake(isLinux: true),
-        now: () => fixedNow,
-      )(makeContext());
+      final completeCode = await syncReadonly(backend);
       expect(completeCode, ExitCode.success);
     });
 
@@ -790,58 +802,29 @@ void main() {
       await vault.writeBytes(undatedPath, Uint8List.fromList([9, 9]));
       await vault.writeMetadata(
         undatedPath,
-        CertMetadata(
-          id: 'AAA_UNDATED',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
-          displayName: 'Undated Cert',
-          extra: const {'certificateType': 'DISTRIBUTION'},
-        ),
+        _appCertificate('AAA_UNDATED', displayName: 'Undated Cert'),
       );
       await vault.writeBytes(datedPath, Uint8List.fromList([1, 2]));
       await vault.writeBytes(p12Path, Uint8List.fromList([3, 4]));
       await vault.writeMetadata(
         datedPath,
-        CertMetadata(
-          id: 'ZZZ_DATED',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'ZZZ_DATED',
           displayName: 'Dated Cert',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'p12Path': p12Path,
-            'p12PassPath': p12PassPath,
-          },
+          p12Path: p12Path,
+          p12PassPath: p12PassPath,
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([5, 6]));
       // Intentionally bind profile to the wrong cert ID and omit p12PassPath.
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'PROF1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: const {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'WRONG_CERT_ID',
-          },
-        ),
+        _appProfile('PROF1', certificateId: 'WRONG_CERT_ID'),
       );
 
       const targets = [
-        AppleCertSyncTarget(
-          bundleId: 'com.example.app',
-          certificateType: AppleCertificateType.distribution,
-          profileType: AppleProfileType.iosAppStore,
-          profileName: 'AppStore com.example.app',
-        ),
+        _appStoreTarget,
       ];
 
       logs.clear();
@@ -870,18 +853,7 @@ void main() {
       );
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'PROF1',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: const {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'ZZZ_DATED',
-          },
-        ),
+        _appProfile('PROF1', certificateId: 'ZZZ_DATED'),
       );
 
       // Verify RUNNER_TEMP genuinely allows paths outside BOTH context.root
@@ -990,116 +962,69 @@ void main() {
             ],
             format: fastFormat,
           ),
-          connection: AscConnection(
-            transport: checkedAsc((request) async {
-              ascRequests.add(request);
-              final path = request.uri.path;
-              if (request.method == 'GET' && path.endsWith('/certificates')) {
-                return _jsonResponse({'data': const <Object>[]});
-              }
-              if (request.method == 'POST' && path.endsWith('/certificates')) {
-                return _jsonResponse(
-                  {
-                    'data': {
-                      'id': 'NEWCERT1',
-                      'type': 'certificates',
-                      'attributes': {
-                        'name': 'Apple Distribution: Example',
-                        'certificateType': 'DISTRIBUTION',
-                        'serialNumber': 'SN001',
-                        'expirationDate': '2027-12-01T00:00:00Z',
-                        'certificateContent': base64.encode([0x30, 0x82, 0x01]),
-                      },
-                    },
-                  },
-                  statusCode: 201,
-                );
-              }
-              if (request.method == 'GET' && path.endsWith('/profiles')) {
-                return _jsonResponse({'data': const <Object>[]});
-              }
-              if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-                return _jsonResponse({
-                  'data': [
-                    {
-                      'id': 'BUNDLE1',
-                      'type': 'bundleIds',
-                      'attributes': {
-                        'identifier': 'com.example.app',
-                        'name': 'Example App',
-                        'platform': 'IOS',
-                      },
-                    },
-                  ],
-                });
-              }
-              if (request.method == 'GET' && path.endsWith('/devices')) {
-                return _jsonResponse({
-                  'data': [
-                    {
-                      'id': 'DEV_ENABLED',
-                      'type': 'devices',
-                      'attributes': {
-                        'name': 'iPhone 16',
-                        'udid': 'UDID-1',
-                        'platform': 'IOS',
-                        'status': 'ENABLED',
-                      },
-                    },
-                    {
-                      'id': 'DEV_DISABLED',
-                      'type': 'devices',
-                      'attributes': {
-                        'name': 'Old iPhone',
-                        'udid': 'UDID-2',
-                        'platform': 'IOS',
-                        'status': 'DISABLED',
-                      },
-                    },
-                  ],
-                });
-              }
-              if (request.method == 'POST' && path.endsWith('/profiles')) {
-                final body =
-                    jsonDecode(utf8.decode(request.bodyBytes!))
-                        as Map<String, Object?>;
-                final rels =
-                    (body['data']! as Map<String, Object?>)['relationships']!
-                        as Map<String, Object?>;
-                final deviceData =
-                    (rels['devices']! as Map<String, Object?>)['data']!
-                        as List<Object?>;
-                // Only ENABLED devices should be included.
-                expect(deviceData, hasLength(1));
-                expect(
-                  (deviceData.single! as Map<String, Object?>)['id'],
-                  'DEV_ENABLED',
-                );
-                return _jsonResponse(
-                  {
-                    'data': {
-                      'id': 'NEWPROF1',
-                      'type': 'profiles',
-                      'attributes': {
-                        'name': 'AdHoc com.example.app',
-                        'profileType': 'IOS_APP_ADHOC',
-                        'profileState': 'ACTIVE',
-                        'uuid': 'uuid-adhoc-1',
-                        'expirationDate': '2027-12-01T00:00:00Z',
-                        'profileContent': base64.encode(
-                          utf8.encode('MOBILEPROVISION-ADHOC'),
-                        ),
-                      },
-                    },
-                  },
-                  statusCode: 201,
-                );
-              }
-              fail('unexpected request: ${request.method} ${request.uri}');
-            }),
-            jwtSigner: FakeJwtSigner(),
-            now: () => fixedNow,
-          ),
+          connection: ascAnswering((request) async {
+            ascRequests.add(request);
+            final path = request.uri.path;
+            if (request.method == 'GET' && path.endsWith('/certificates')) {
+              return _listing();
+            }
+            if (request.method == 'POST' && path.endsWith('/certificates')) {
+              return _created(
+                _certificate(
+                  'NEWCERT1',
+                  name: 'Apple Distribution: Example',
+                  serial: 'SN001',
+                  content: [0x30, 0x82, 0x01],
+                ),
+              );
+            }
+            if (request.method == 'GET' && path.endsWith('/profiles')) {
+              return _listing();
+            }
+            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+              return _listing([
+                _bundleId('BUNDLE1', 'com.example.app', name: 'Example App'),
+              ]);
+            }
+            if (request.method == 'GET' && path.endsWith('/devices')) {
+              return _listing([
+                _device('DEV_ENABLED', name: 'iPhone 16', udid: 'UDID-1'),
+                _device(
+                  'DEV_DISABLED',
+                  name: 'Old iPhone',
+                  udid: 'UDID-2',
+                  status: 'DISABLED',
+                ),
+              ]);
+            }
+            if (request.method == 'POST' && path.endsWith('/profiles')) {
+              final body =
+                  jsonDecode(utf8.decode(request.bodyBytes!))
+                      as Map<String, Object?>;
+              final rels =
+                  (body['data']! as Map<String, Object?>)['relationships']!
+                      as Map<String, Object?>;
+              final deviceData =
+                  (rels['devices']! as Map<String, Object?>)['data']!
+                      as List<Object?>;
+              // Only ENABLED devices should be included.
+              expect(deviceData, hasLength(1));
+              expect(
+                (deviceData.single! as Map<String, Object?>)['id'],
+                'DEV_ENABLED',
+              );
+              return _created(
+                _profile(
+                  'NEWPROF1',
+                  name: 'AdHoc com.example.app',
+                  type: 'IOS_APP_ADHOC',
+                  uuid: 'uuid-adhoc-1',
+                  content: utf8.encode('MOBILEPROVISION-ADHOC'),
+                ),
+              );
+            }
+            fail('unexpected request: ${request.method} ${request.uri}');
+          }),
           host: ShipHost.fake(isLinux: true),
           now: () => fixedNow,
         )(ctx);
@@ -1192,36 +1117,19 @@ void main() {
       await vault.writeBytes(oldP12Path, Uint8List.fromList([3]));
       await vault.writeMetadata(
         oldCertPath,
-        CertMetadata(
-          id: 'OLDCERT',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'OLDCERT',
           displayName: 'Expired Cert',
           expiresAt: DateTime.utc(2026, 11),
           teamId: _teamA,
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': oldKeyPath,
-            'p12Path': oldP12Path,
-          },
+          keyPath: oldKeyPath,
+          p12Path: oldP12Path,
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([4]));
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'OLDPROF',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'OLDCERT',
-          },
-        ),
+        _appProfile('OLDPROF', certificateId: 'OLDCERT'),
       );
 
       final deletedProfiles = <String>[];
@@ -1235,101 +1143,58 @@ void main() {
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-              teamId: _teamA,
-            ),
+            _appStoreTargetOfTeamA,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'FRESH_CERT',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Apple Distribution Fresh',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN2',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'certificateContent': base64.encode([9, 9, 9]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'OLDPROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'INVALID',
-                      'uuid': 'old-uuid',
-                      'expirationDate': '2027-06-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'DELETE' &&
-                path.endsWith('/profiles/OLDPROF')) {
-              deletedProfiles.add('OLDPROF');
-              return ShipHttpResponse(statusCode: 204);
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'FRESH_PROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'fresh-uuid',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'profileContent': base64.encode([8, 8, 8]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing();
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            return _created(
+              _certificate(
+                'FRESH_CERT',
+                name: 'Apple Distribution Fresh',
+                serial: 'SN2',
+                content: [9, 9, 9],
+              ),
+            );
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _listing([
+              _profile(
+                'OLDPROF',
+                name: 'AppStore com.example.app',
+                state: 'INVALID',
+                uuid: 'old-uuid',
+                expires: '2027-06-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/profiles/OLDPROF')) {
+            deletedProfiles.add('OLDPROF');
+            return ShipHttpResponse(statusCode: 204);
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _listing([
+              _bundleId('BID1', 'com.example.app', name: 'App'),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _created(
+              _profile(
+                'FRESH_PROF',
+                name: 'AppStore com.example.app',
+                uuid: 'fresh-uuid',
+                content: [8, 8, 8],
+              ),
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(ctx);
@@ -1391,35 +1256,18 @@ void main() {
       await vault.writeBytes(p12Path, Uint8List.fromList([5, 6]));
       await vault.writeMetadata(
         certPath,
-        CertMetadata(
-          id: 'KEEP_CERT',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'KEEP_CERT',
           displayName: 'Valid Dist',
           expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': keyPath,
-            'p12Path': p12Path,
-          },
+          keyPath: keyPath,
+          p12Path: p12Path,
         ),
       );
       await vault.writeBytes(profilePath, Uint8List.fromList([7, 8]));
       await vault.writeMetadata(
         profilePath,
-        CertMetadata(
-          id: 'KEEP_PROF',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.app',
-          displayName: 'AppStore com.example.app',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: {
-            'profileType': 'IOS_APP_STORE',
-            'certificateId': 'KEEP_CERT',
-          },
-        ),
+        _appProfile('KEEP_PROF', certificateId: 'KEEP_CERT'),
       );
 
       var mutatingHttpCalls = 0;
@@ -1430,55 +1278,33 @@ void main() {
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.method != 'GET') {
-              mutatingHttpCalls++;
-            }
-            if (request.uri.path.endsWith('/certificates')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'KEEP_CERT',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Valid Dist',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN1',
-                      'expirationDate': '2027-06-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            return _jsonResponse({
-              'data': [
-                {
-                  'id': 'KEEP_PROF',
-                  'type': 'profiles',
-                  'attributes': {
-                    'name': 'AppStore com.example.app',
-                    'profileType': 'IOS_APP_STORE',
-                    'profileState': 'ACTIVE',
-                    'uuid': 'u-keep',
-                    'expirationDate': '2027-06-01T00:00:00Z',
-                  },
-                },
-              ],
-            });
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          if (request.method != 'GET') {
+            mutatingHttpCalls++;
+          }
+          if (request.uri.path.endsWith('/certificates')) {
+            return _listing([
+              _certificate(
+                'KEEP_CERT',
+                name: 'Valid Dist',
+                serial: 'SN1',
+                expires: '2027-06-01T00:00:00Z',
+              ),
+            ]);
+          }
+          return _listing([
+            _profile(
+              'KEEP_PROF',
+              name: 'AppStore com.example.app',
+              uuid: 'u-keep',
+              expires: '2027-06-01T00:00:00Z',
+            ),
+          ]);
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext());
@@ -1523,80 +1349,47 @@ void main() {
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              certPosts++;
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'SHARED_CERT',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Shared Dist',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'certificateContent': base64.encode([1, 2, 3]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            if (request.method == 'DELETE' &&
-                path.endsWith('/certificates/SHARED_CERT')) {
-              return onRevoke();
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              final idFilter =
-                  request.uri.queryParameters['filter[identifier]']!;
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID_$idFilter',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': idFilter,
-                      'name': idFilter,
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              profilePosts++;
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'PROF_$profilePosts',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore $profilePosts',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'u-$profilePosts',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'profileContent': base64.encode([7, 7]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing();
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certPosts++;
+            return _created(
+              _certificate(
+                'SHARED_CERT',
+                name: 'Shared Dist',
+                content: [1, 2, 3],
+              ),
+            );
+          }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/certificates/SHARED_CERT')) {
+            return onRevoke();
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _listing();
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            final idFilter = request.uri.queryParameters['filter[identifier]']!;
+            return _listing([
+              _bundleId('BID_$idFilter', idFilter, name: idFilter),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            profilePosts++;
+            return _created(
+              _profile(
+                'PROF_$profilePosts',
+                name: 'AppStore $profilePosts',
+                uuid: 'u-$profilePosts',
+                content: [7, 7],
+              ),
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(ctx);
@@ -1644,109 +1437,70 @@ void main() {
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore',
-            ),
+            _shortNamedTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            final key =
-                '${request.method} ${path.split('/').skip(2).join('/')}';
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              events.add(key);
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          final key = '${request.method} ${path.split('/').skip(2).join('/')}';
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing();
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            events.add(key);
+            return _created(
+              _certificate(
+                'NEW_CERT',
+                content: [1, 2, 3],
+              ),
+            );
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _listing([
+              _profile(
+                'OLD_PROF',
+                name: 'AppStore',
+                state: 'INVALID',
+                uuid: 'old',
+                expires: '2027-06-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _listing([
+              _bundleId('BID', 'com.example.app', name: 'App'),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            events.add(key);
+            if (profilePostStatus != 201) {
               return _jsonResponse({
-                'data': {
-                  'id': 'NEW_CERT',
-                  'type': 'certificates',
-                  'attributes': {
-                    'name': 'Dist',
-                    'certificateType': 'DISTRIBUTION',
-                    'serialNumber': 'SN',
-                    'expirationDate': '2027-12-01T00:00:00Z',
-                    'certificateContent': base64.encode([1, 2, 3]),
-                  },
-                },
-              }, statusCode: 201);
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({
-                'data': [
+                'errors': [
                   {
-                    'id': 'OLD_PROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'INVALID',
-                      'uuid': 'old',
-                      'expirationDate': '2027-06-01T00:00:00Z',
-                    },
+                    'status': '$profilePostStatus',
+                    'code': 'ENTITY_ERROR',
+                    'title': 'There is a problem with the request entity',
+                    'detail': 'A profile with this name already exists.',
                   },
                 ],
-              });
+              }, statusCode: profilePostStatus);
             }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              events.add(key);
-              if (profilePostStatus != 201) {
-                return _jsonResponse({
-                  'errors': [
-                    {
-                      'status': '$profilePostStatus',
-                      'code': 'ENTITY_ERROR',
-                      'title': 'There is a problem with the request entity',
-                      'detail': 'A profile with this name already exists.',
-                    },
-                  ],
-                }, statusCode: profilePostStatus);
-              }
-              return _jsonResponse({
-                'data': {
-                  'id': 'NEW_PROF',
-                  'type': 'profiles',
-                  'attributes': {
-                    'name': 'AppStore',
-                    'profileType': 'IOS_APP_STORE',
-                    'profileState': 'ACTIVE',
-                    'uuid': 'new',
-                    'expirationDate': '2027-12-01T00:00:00Z',
-                    'profileContent': base64.encode([7, 7]),
-                  },
-                },
-              }, statusCode: 201);
-            }
-            if (request.method == 'DELETE') {
-              events.add(key);
-              return ShipHttpResponse(statusCode: 204);
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+            return _created(
+              _profile(
+                'NEW_PROF',
+                name: 'AppStore',
+                uuid: 'new',
+                content: [7, 7],
+              ),
+            );
+          }
+          if (request.method == 'DELETE') {
+            events.add(key);
+            return ShipHttpResponse(statusCode: 204);
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext(collectWith: fakeOpenSsl(calls: openSslCalls)));
@@ -1790,12 +1544,7 @@ void main() {
           passphrase: const InlineSecret('p'),
           readonly: false,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore',
-            ),
+            _shortNamedTarget,
           ],
           format: fastFormat,
         ),
@@ -1828,37 +1577,18 @@ void main() {
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore',
-            ),
+            _shortNamedTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.uri.path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            return _jsonResponse({'data': const <Object>[]});
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          if (request.uri.path.endsWith('/bundleIds')) {
+            return _listing([
+              _bundleId('BID1', 'com.example.app', name: 'App'),
+            ]);
+          }
+          return _listing();
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(missingOpenSslCtx);
@@ -1893,51 +1623,32 @@ void main() {
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.method != 'GET') {
-              mutatingCalls++;
+        connection: ascAnswering((request) async {
+          if (request.method != 'GET') {
+            mutatingCalls++;
+          }
+          if (request.uri.path.endsWith('/profiles')) {
+            return _listing([
+              _profile(
+                'EXISTING_P',
+                name: 'AppStore Valid',
+                state: 'INVALID',
+                uuid: 'u-old',
+                expires: null,
+              ),
+            ]);
+          }
+          if (request.uri.path.endsWith('/bundleIds')) {
+            final filter = request.uri.queryParameters['filter[identifier]'];
+            if (filter == 'com.example.valid') {
+              return _listing([
+                _bundleId('BID_VALID', 'com.example.valid', name: 'Valid'),
+              ]);
             }
-            if (request.uri.path.endsWith('/profiles')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'EXISTING_P',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore Valid',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'INVALID',
-                      'uuid': 'u-old',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.uri.path.endsWith('/bundleIds')) {
-              final filter = request.uri.queryParameters['filter[identifier]'];
-              if (filter == 'com.example.valid') {
-                return _jsonResponse({
-                  'data': [
-                    {
-                      'id': 'BID_VALID',
-                      'type': 'bundleIds',
-                      'attributes': {
-                        'identifier': 'com.example.valid',
-                        'name': 'Valid',
-                        'platform': 'IOS',
-                      },
-                    },
-                  ],
-                });
-              }
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            return _jsonResponse({'data': const <Object>[]});
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+            return _listing();
+          }
+          return _listing();
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext(collectWith: fakeOpenSsl(calls: [])));
@@ -1962,47 +1673,27 @@ void main() {
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.method != 'GET') {
-              mutatingCalls++;
-            }
-            if (request.uri.path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID_VALID',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.valid',
-                      'name': 'Valid',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.uri.path.endsWith('/devices')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'DEV_OFF',
-                    'type': 'devices',
-                    'attributes': {
-                      'name': 'Disabled iPhone',
-                      'udid': '00008030-0011223344556677',
-                      'platform': 'IOS',
-                      'status': 'DISABLED',
-                    },
-                  },
-                ],
-              });
-            }
-            return _jsonResponse({'data': const <Object>[]});
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          if (request.method != 'GET') {
+            mutatingCalls++;
+          }
+          if (request.uri.path.endsWith('/bundleIds')) {
+            return _listing([
+              _bundleId('BID_VALID', 'com.example.valid', name: 'Valid'),
+            ]);
+          }
+          if (request.uri.path.endsWith('/devices')) {
+            return _listing([
+              _device(
+                'DEV_OFF',
+                name: 'Disabled iPhone',
+                udid: '00008030-0011223344556677',
+                status: 'DISABLED',
+              ),
+            ]);
+          }
+          return _listing();
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext(collectWith: fakeOpenSsl(calls: [])));
@@ -2030,18 +1721,12 @@ void main() {
       await vault.writeBytes(p12Path, Uint8List.fromList([3]));
       await vault.writeMetadata(
         certPath,
-        CertMetadata(
-          id: 'STALE_LIVE',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'STALE_LIVE',
           displayName: 'Stale Live Cert',
           expiresAt: DateTime.utc(2028),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': keyPath,
-            'p12Path': p12Path,
-          },
+          keyPath: keyPath,
+          p12Path: p12Path,
         ),
       );
 
@@ -2061,114 +1746,65 @@ void main() {
           ascApiKey: _testAscKey,
           exportDirectory: 'export_conflict',
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'STALE_LIVE',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Stale Live Cert',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN0',
-                      'expirationDate': '2026-11-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              certCreated = true;
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'RENEWED_CERT',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Renewed Dist',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN1',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'certificateContent': base64.encode([0x30, 0x82, 0x01]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'DUP_PROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'u-dup',
-                      'expirationDate': '2027-06-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'DELETE' &&
-                path.endsWith('/profiles/DUP_PROF')) {
-              deletedProfileIds.add('DUP_PROF');
-              return ShipHttpResponse(statusCode: 204);
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'NEW_PROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'u-new',
-                      'expirationDate': '2027-12-01T00:00:00Z',
-                      'profileContent': base64.encode([7, 8, 9]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing([
+              _certificate(
+                'STALE_LIVE',
+                name: 'Stale Live Cert',
+                serial: 'SN0',
+                expires: '2026-11-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certCreated = true;
+            return _created(
+              _certificate(
+                'RENEWED_CERT',
+                name: 'Renewed Dist',
+                serial: 'SN1',
+                content: [0x30, 0x82, 0x01],
+              ),
+            );
+          }
+          if (request.method == 'GET' && path.endsWith('/profiles')) {
+            return _listing([
+              _profile(
+                'DUP_PROF',
+                name: 'AppStore com.example.app',
+                uuid: 'u-dup',
+                expires: '2027-06-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (request.method == 'DELETE' &&
+              path.endsWith('/profiles/DUP_PROF')) {
+            deletedProfileIds.add('DUP_PROF');
+            return ShipHttpResponse(statusCode: 204);
+          }
+          if (request.method == 'GET' && path.endsWith('/bundleIds')) {
+            return _listing([
+              _bundleId('BID1', 'com.example.app', name: 'App'),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _created(
+              _profile(
+                'NEW_PROF',
+                name: 'AppStore com.example.app',
+                uuid: 'u-new',
+                content: [7, 8, 9],
+              ),
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext(collectWith: fakeOpenSsl(calls: [])));
@@ -2199,19 +1835,13 @@ void main() {
       await vault.writeBytes(oldP12Path, Uint8List.fromList([3]));
       await vault.writeMetadata(
         oldCertPath,
-        CertMetadata(
-          id: 'MISS_PASS',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleCertificate,
-          identifier: 'com.example.app',
+        _appCertificate(
+          'MISS_PASS',
           displayName: 'Missing Pass Cert',
           expiresAt: DateTime.utc(2028),
-          extra: {
-            'certificateType': 'DISTRIBUTION',
-            'keyPath': oldKeyPath,
-            'p12Path': oldP12Path,
-            'p12PassPath': '$oldP12Path.pass',
-          },
+          keyPath: oldKeyPath,
+          p12Path: oldP12Path,
+          p12PassPath: '$oldP12Path.pass',
         ),
       );
 
@@ -2219,19 +1849,7 @@ void main() {
       var certPosts = 0;
       final ctx = makeContext(
         env: const {'GITHUB_ACTIONS': 'true'},
-        startWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              chmodCalls.add(argv);
-              return ExitCode.success;
-            },
+        startWith: recordingStart(chmodCalls),
         collectWith: fakeOpenSsl(calls: []),
       );
 
@@ -2243,95 +1861,50 @@ void main() {
           ascApiKey: _testAscKey,
           exportDirectory: 'build/mutable_out',
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'MISS_PASS',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Missing Pass Cert',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN0',
-                      'expirationDate': '2028-01-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              certPosts++;
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'REBUILT_CERT',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Rebuilt Dist',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN2',
-                      'expirationDate': '2028-01-01T00:00:00Z',
-                      'certificateContent': base64.encode([0x30, 0x82, 0x01]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'REBUILT_PROF',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'u-rebuilt',
-                      'expirationDate': '2028-01-01T00:00:00Z',
-                      'profileContent': base64.encode([7, 8, 9]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing([
+              _certificate(
+                'MISS_PASS',
+                name: 'Missing Pass Cert',
+                serial: 'SN0',
+                expires: '2028-01-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certPosts++;
+            return _created(
+              _certificate(
+                'REBUILT_CERT',
+                name: 'Rebuilt Dist',
+                serial: 'SN2',
+                expires: '2028-01-01T00:00:00Z',
+                content: [0x30, 0x82, 0x01],
+              ),
+            );
+          }
+          if (_bundleWithoutProfile(request) case final answer?) {
+            return answer;
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _created(
+              _profile(
+                'REBUILT_PROF',
+                name: 'AppStore com.example.app',
+                uuid: 'u-rebuilt',
+                expires: '2028-01-01T00:00:00Z',
+                content: [7, 8, 9],
+              ),
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(ctx);
@@ -2417,6 +1990,26 @@ void main() {
           extra: {
             'profileType': 'IOS_APP_STORE',
             'certificateId': certificateId,
+          },
+        ),
+      );
+    }
+
+    /// An Ad Hoc profile of `com.example.b` under `CERT_B`, saved at [path].
+    Future<void> seedAdhocProfile(CertVault vault, String path) async {
+      await vault.writeBytes(path, Uint8List.fromList([6]));
+      await vault.writeMetadata(
+        path,
+        CertMetadata(
+          id: 'PROF2',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleProfile,
+          identifier: 'com.example.b',
+          displayName: 'B AdHoc',
+          expiresAt: DateTime.utc(2027, 6),
+          extra: const {
+            'profileType': 'IOS_APP_ADHOC',
+            'certificateId': 'CERT_B',
           },
         ),
       );
@@ -2947,22 +2540,7 @@ void main() {
         'ios_app_adhoc',
         'com.example.b',
       );
-      await vault.writeBytes(otherProfile, Uint8List.fromList([6]));
-      await vault.writeMetadata(
-        otherProfile,
-        CertMetadata(
-          id: 'PROF2',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.b',
-          displayName: 'B AdHoc',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: const {
-            'profileType': 'IOS_APP_ADHOC',
-            'certificateId': 'CERT_B',
-          },
-        ),
-      );
+      await seedAdhocProfile(vault, otherProfile);
       const adhoc = AppleCertSyncTarget(
         bundleId: 'com.example.b',
         certificateType: AppleCertificateType.distribution,
@@ -2996,22 +2574,7 @@ void main() {
         'ios_app_adhoc',
         'com.example.b',
       );
-      await vault.writeBytes(direct, Uint8List.fromList([6]));
-      await vault.writeMetadata(
-        direct,
-        CertMetadata(
-          id: 'PROF2',
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: 'com.example.b',
-          displayName: 'B AdHoc',
-          expiresAt: DateTime.utc(2027, 6),
-          extra: const {
-            'profileType': 'IOS_APP_ADHOC',
-            'certificateId': 'CERT_B',
-          },
-        ),
-      );
+      await seedAdhocProfile(vault, direct);
 
       final code = await sync(backend, [
         target(teamId: _teamB),
@@ -3505,15 +3068,8 @@ void main() {
     test('a certificate that expires now is expired, and one at the edge of '
         'the warning window is expiring soon', () async {
       ShipHttpTransport portal() => checkedAsc((request) async {
-        Map<String, Object?> cert(String id, DateTime expires) => {
-          'id': id,
-          'type': 'certificates',
-          'attributes': {
-            'name': id,
-            'certificateType': 'DISTRIBUTION',
-            'expirationDate': expires.toIso8601String(),
-          },
-        };
+        Map<String, Object?> cert(String id, DateTime expires) =>
+            _certificate(id, name: id, expires: expires.toIso8601String());
         return _jsonResponse({
           'data': request.uri.path.endsWith('/certificates')
               ? [
@@ -3563,43 +3119,27 @@ void main() {
           auditWholeTeam: true,
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.uri.path.endsWith('/certificates')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'LIVE_C1',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Live Cert',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN1',
-                      'expirationDate': '2027-10-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            return _jsonResponse({
-              'data': [
-                {
-                  'id': 'LIVE_P1',
-                  'type': 'profiles',
-                  'attributes': {
-                    'name': 'Broken Profile',
-                    'profileType': 'IOS_APP_STORE',
-                    'profileState': 'INVALID',
-                    'uuid': 'u-broken',
-                    'expirationDate': '2027-10-01T00:00:00Z',
-                  },
-                },
-              ],
-            });
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          if (request.uri.path.endsWith('/certificates')) {
+            return _listing([
+              _certificate(
+                'LIVE_C1',
+                name: 'Live Cert',
+                serial: 'SN1',
+                expires: '2027-10-01T00:00:00Z',
+              ),
+            ]);
+          }
+          return _listing([
+            _profile(
+              'LIVE_P1',
+              name: 'Broken Profile',
+              state: 'INVALID',
+              uuid: 'u-broken',
+              expires: '2027-10-01T00:00:00Z',
+            ),
+          ]);
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(ctx);
@@ -3621,45 +3161,37 @@ void main() {
         final query = request.uri.queryParameters;
         if (request.uri.path.endsWith('/certificates')) {
           final type = query['filter[certificateType]'];
-          return _jsonResponse({
-            'data': [
-              for (final (id, certType, expires) in [
-                ('MINE_CERT', 'DISTRIBUTION', '2027-10-01T00:00:00Z'),
-                ('OTHER_CERT', 'DEVELOPMENT', '2026-01-01T00:00:00Z'),
-              ])
-                if (type == null || type == certType)
-                  {
-                    'id': id,
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': id,
-                      'certificateType': certType,
-                      'serialNumber': 'SN',
-                      'expirationDate': expires,
-                    },
-                  },
-            ],
-          });
-        }
-        return _jsonResponse({
-          'data': [
-            for (final (id, name, state) in [
-              ('MINE_PROF', 'AppStore', 'ACTIVE'),
-              ('OTHER_PROF', 'Someone else', 'INVALID'),
+          return _listing([
+            for (final (id, certType, expires) in [
+              ('MINE_CERT', 'DISTRIBUTION', '2027-10-01T00:00:00Z'),
+              ('OTHER_CERT', 'DEVELOPMENT', '2026-01-01T00:00:00Z'),
             ])
-              {
-                'id': id,
-                'type': 'profiles',
-                'attributes': {
-                  'name': name,
-                  'profileType': 'IOS_APP_STORE',
-                  'profileState': state,
-                  'uuid': id,
-                  'expirationDate': '2027-10-01T00:00:00Z',
+              if (type == null || type == certType)
+                {
+                  'id': id,
+                  'type': 'certificates',
+                  'attributes': {
+                    'name': id,
+                    'certificateType': certType,
+                    'serialNumber': 'SN',
+                    'expirationDate': expires,
+                  },
                 },
-              },
-          ],
-        });
+          ]);
+        }
+        return _listing([
+          for (final (id, name, state) in [
+            ('MINE_PROF', 'AppStore', 'ACTIVE'),
+            ('OTHER_PROF', 'Someone else', 'INVALID'),
+          ])
+            _profile(
+              id,
+              name: name,
+              state: state,
+              uuid: id,
+              expires: '2027-10-01T00:00:00Z',
+            ),
+        ]);
       }
 
       Future<int> check({required bool wholeTeam}) {
@@ -3670,21 +3202,12 @@ void main() {
             passphrase: const InlineSecret('check-pass'),
             ascApiKey: _testAscKey,
             appleTargets: const [
-              AppleCertSyncTarget(
-                bundleId: 'com.example.app',
-                certificateType: AppleCertificateType.distribution,
-                profileType: AppleProfileType.iosAppStore,
-                profileName: 'AppStore',
-              ),
+              _shortNamedTarget,
             ],
             auditWholeTeam: wholeTeam,
             format: fastFormat,
           ),
-          connection: AscConnection(
-            transport: checkedAsc(transport),
-            jwtSigner: FakeJwtSigner(),
-            now: () => fixedNow,
-          ),
+          connection: ascAnswering(transport),
           host: ShipHost.fake(isLinux: true),
           now: () => fixedNow,
         )(makeContext());
@@ -3780,19 +3303,14 @@ void main() {
         connection: AscConnection(
           transport: checkedAsc(
             (request) async => request.method == 'GET'
-                ? _jsonResponse({'data': const <Object>[]})
-                : _jsonResponse({
-                    'data': {
-                      'id': 'DEV',
-                      'type': 'devices',
-                      'attributes': {
-                        'name': 'QA',
-                        'udid': '00008030-0011223344556677',
-                        'platform': 'IOS',
-                        'status': 'ENABLED',
-                      },
-                    },
-                  }, statusCode: 201),
+                ? _listing()
+                : _created(
+                    _device(
+                      'DEV',
+                      name: 'QA',
+                      udid: '00008030-0011223344556677',
+                    ),
+                  ),
           ),
           jwtSigner: FakeJwtSigner(),
         ),
@@ -3910,66 +3428,44 @@ udid,name,platform
           ascApiKey: _testAscKey,
           devicesFile: p.relative(devicesFile.path, from: root.path),
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.method == 'GET' &&
-                request.uri.path.endsWith('/devices')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'DEV_EX',
-                    'type': 'devices',
-                    'attributes': {
-                      'name': 'Already Registered',
-                      'udid': '00008030-0011223344556677',
-                      'platform': 'IOS',
-                      'status': 'ENABLED',
-                    },
-                  },
-                  {
-                    'id': 'DEV_DIS',
-                    'type': 'devices',
-                    'attributes': {
-                      'name': 'Old QA Phone',
-                      'udid': '00008030-1122334455667788',
-                      'platform': 'IOS',
-                      'status': 'DISABLED',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' &&
-                request.uri.path.endsWith('/devices')) {
-              final body =
-                  jsonDecode(utf8.decode(request.bodyBytes!))
-                      as Map<String, Object?>;
-              final attrs =
-                  (body['data']! as Map<String, Object?>)['attributes']!
-                      as Map<String, Object?>;
-              final udid = attrs['udid']! as String;
-              registeredUdids.add(udid);
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'DEV_NEW',
-                    'type': 'devices',
-                    'attributes': {
-                      'name': attrs['name'],
-                      'udid': udid,
-                      'platform': attrs['platform'],
-                      'status': 'ENABLED',
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          if (request.method == 'GET' &&
+              request.uri.path.endsWith('/devices')) {
+            return _listing([
+              _device(
+                'DEV_EX',
+                name: 'Already Registered',
+                udid: '00008030-0011223344556677',
+              ),
+              _device(
+                'DEV_DIS',
+                name: 'Old QA Phone',
+                udid: '00008030-1122334455667788',
+                status: 'DISABLED',
+              ),
+            ]);
+          }
+          if (request.method == 'POST' &&
+              request.uri.path.endsWith('/devices')) {
+            final body =
+                jsonDecode(utf8.decode(request.bodyBytes!))
+                    as Map<String, Object?>;
+            final attrs =
+                (body['data']! as Map<String, Object?>)['attributes']!
+                    as Map<String, Object?>;
+            final udid = attrs['udid']! as String;
+            registeredUdids.add(udid);
+            return _created(
+              _device(
+                'DEV_NEW',
+                name: attrs['name'],
+                udid: udid,
+                platform: attrs['platform'],
+              ),
+            );
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
       );
 
@@ -3987,7 +3483,7 @@ udid,name,platform
       var httpCalls = 0;
       Future<ShipHttpResponse> transport(ShipHttpRequest _) async {
         httpCalls++;
-        return _jsonResponse({'data': const <Object>[]});
+        return _listing();
       }
 
       // Invalid programmatic UDID -> ExitCode.invalidFile, 0 HTTP calls.
@@ -4058,7 +3554,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: checkedAsc(
-            (_) async => _jsonResponse({'data': const <Object>[]}),
+            (_) async => _listing(),
           ),
           jwtSigner: FakeJwtSigner(),
         ),
@@ -4080,46 +3576,34 @@ udid,name,platform
             ),
           ],
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            if (request.method == 'GET') {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            postCount++;
-            if (postCount == 1) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'D1',
-                    'type': 'devices',
-                    'attributes': {
-                      'name': 'First Device',
-                      'udid': '00008030-0000000000000001',
-                      'platform': 'IOS',
-                      'status': 'ENABLED',
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            return _jsonResponse(
-              {
-                'errors': [
-                  {
-                    'status': '409',
-                    'code': 'ENTITY_ERROR',
-                    'title': 'Device limit reached',
-                    'detail': 'The device limit for this team is reached',
-                  },
-                ],
-              },
-              statusCode: 409,
+        connection: ascAnswering((request) async {
+          if (request.method == 'GET') {
+            return _listing();
+          }
+          postCount++;
+          if (postCount == 1) {
+            return _created(
+              _device(
+                'D1',
+                name: 'First Device',
+                udid: '00008030-0000000000000001',
+              ),
             );
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+          }
+          return _jsonResponse(
+            {
+              'errors': [
+                {
+                  'status': '409',
+                  'code': 'ENTITY_ERROR',
+                  'title': 'Device limit reached',
+                  'detail': 'The device limit for this team is reached',
+                },
+              ],
+            },
+            statusCode: 409,
+          );
+        }),
       )(ctx);
       expect(partialCode, ExitCode.continuationFailed);
     });
@@ -4133,12 +3617,7 @@ udid,name,platform
         backend: MemoryVaultBackend(readonly: true),
         passphrase: const InlineSecret('pw'),
         appleTargets: const [
-          AppleCertSyncTarget(
-            bundleId: 'com.example.app',
-            certificateType: AppleCertificateType.distribution,
-            profileType: AppleProfileType.iosAppStore,
-            profileName: 'AppStore com.example.app',
-          ),
+          _appStoreTarget,
         ],
         exportDirectory: exportDirectory,
         format: fastFormat,
@@ -4205,47 +3684,20 @@ udid,name,platform
           ascApiKey: _testAscKey,
           p12ExportPassword: const EnvSecret('MISSING_P12_PASS'),
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/certificates')) {
-              certPosts++;
-            }
-            return _jsonResponse({'data': const <Object>[]});
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (_emptyAccount(request) case final answer?) {
+            return answer;
+          }
+          if (request.method == 'POST' && path.endsWith('/certificates')) {
+            certPosts++;
+          }
+          return _listing();
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext(collectWith: fakeOpenSsl(calls: [])));
@@ -4294,80 +3746,42 @@ udid,name,platform
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [
-            AppleCertSyncTarget(
-              bundleId: 'com.example.app',
-              certificateType: AppleCertificateType.distribution,
-              profileType: AppleProfileType.iosAppStore,
-              profileName: 'AppStore com.example.app',
-            ),
+            _appStoreTarget,
           ],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: checkedAsc((request) async {
-            final path = request.uri.path;
-            if (request.method == 'GET' && path.endsWith('/certificates')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'C_VALID',
-                    'type': 'certificates',
-                    'attributes': {
-                      'name': 'Valid Cert',
-                      'certificateType': 'DISTRIBUTION',
-                      'serialNumber': 'SN1',
-                      'expirationDate': '2028-01-01T00:00:00Z',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'GET' && path.endsWith('/profiles')) {
-              return _jsonResponse({'data': const <Object>[]});
-            }
-            if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-              return _jsonResponse({
-                'data': [
-                  {
-                    'id': 'BID1',
-                    'type': 'bundleIds',
-                    'attributes': {
-                      'identifier': 'com.example.app',
-                      'name': 'App',
-                      'platform': 'IOS',
-                    },
-                  },
-                ],
-              });
-            }
-            if (request.method == 'POST' && path.endsWith('/profiles')) {
-              return _jsonResponse(
-                {
-                  'data': {
-                    'id': 'P_NEW',
-                    'type': 'profiles',
-                    'attributes': {
-                      'name': 'AppStore com.example.app',
-                      'profileType': 'IOS_APP_STORE',
-                      'profileState': 'ACTIVE',
-                      'uuid': 'u-new',
-                      'expirationDate': '2028-01-01T00:00:00Z',
-                      'profileContent': base64.encode([7, 8, 9]),
-                    },
-                  },
-                },
-                statusCode: 201,
-              );
-            }
-            if (request.method == 'DELETE' && path.contains('/profiles/')) {
-              deletedProfileId = path.split('/').last;
-              return ShipHttpResponse(statusCode: 204);
-            }
-            fail('unexpected request: ${request.method} ${request.uri}');
-          }),
-          jwtSigner: FakeJwtSigner(),
-          now: () => fixedNow,
-        ),
+        connection: ascAnswering((request) async {
+          final path = request.uri.path;
+          if (request.method == 'GET' && path.endsWith('/certificates')) {
+            return _listing([
+              _certificate(
+                'C_VALID',
+                name: 'Valid Cert',
+                serial: 'SN1',
+                expires: '2028-01-01T00:00:00Z',
+              ),
+            ]);
+          }
+          if (_bundleWithoutProfile(request) case final answer?) {
+            return answer;
+          }
+          if (request.method == 'POST' && path.endsWith('/profiles')) {
+            return _created(
+              _profile(
+                'P_NEW',
+                name: 'AppStore com.example.app',
+                uuid: 'u-new',
+                expires: '2028-01-01T00:00:00Z',
+                content: [7, 8, 9],
+              ),
+            );
+          }
+          if (request.method == 'DELETE' && path.contains('/profiles/')) {
+            deletedProfileId = path.split('/').last;
+            return ShipHttpResponse(statusCode: 204);
+          }
+          fail('unexpected request: ${request.method} ${request.uri}');
+        }),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(makeContext());
@@ -4413,82 +3827,39 @@ udid,name,platform
             readonly: false,
             ascApiKey: _testAscKey,
             appleTargets: const [
-              AppleCertSyncTarget(
-                bundleId: 'com.example.app',
-                certificateType: AppleCertificateType.distribution,
-                profileType: AppleProfileType.iosAppStore,
-                profileName: 'AppStore com.example.app',
-                teamId: _teamA,
-              ),
+              _appStoreTargetOfTeamA,
             ],
             format: fastFormat,
           ),
-          connection: AscConnection(
-            transport: checkedAsc((request) async {
-              final path = request.uri.path;
-              if (request.method == 'GET' && path.endsWith('/certificates')) {
-                return _jsonResponse({'data': const <Object>[]});
-              }
-              if (request.method == 'GET' && path.endsWith('/profiles')) {
-                return _jsonResponse({'data': const <Object>[]});
-              }
-              if (request.method == 'GET' && path.endsWith('/bundleIds')) {
-                return _jsonResponse({
-                  'data': [
-                    {
-                      'id': 'BID1',
-                      'type': 'bundleIds',
-                      'attributes': {
-                        'identifier': 'com.example.app',
-                        'name': 'App',
-                        'platform': 'IOS',
-                      },
-                    },
-                  ],
-                });
-              }
-              if (request.method == 'POST' && path.endsWith('/certificates')) {
-                return _jsonResponse(
-                  {
-                    'data': {
-                      'id': 'NEW_CERT',
-                      'type': 'certificates',
-                      'attributes': {
-                        'name': 'New Cert',
-                        'certificateType': 'DISTRIBUTION',
-                        'serialNumber': 'SN2',
-                        'expirationDate': '2028-01-01T00:00:00Z',
-                        'certificateContent': base64.encode([9, 9]),
-                      },
-                    },
-                  },
-                  statusCode: 201,
-                );
-              }
-              if (request.method == 'POST' && path.endsWith('/profiles')) {
-                return _jsonResponse(
-                  {
-                    'data': {
-                      'id': 'NEW_PROF',
-                      'type': 'profiles',
-                      'attributes': {
-                        'name': 'AppStore com.example.app',
-                        'profileType': 'IOS_APP_STORE',
-                        'profileState': 'ACTIVE',
-                        'uuid': 'u-new',
-                        'expirationDate': '2028-01-01T00:00:00Z',
-                        'profileContent': base64.encode([7, 8, 9]),
-                      },
-                    },
-                  },
-                  statusCode: 201,
-                );
-              }
-              fail('unexpected request: ${request.method} ${request.uri}');
-            }),
-            jwtSigner: FakeJwtSigner(),
-            now: () => fixedNow,
-          ),
+          connection: ascAnswering((request) async {
+            final path = request.uri.path;
+            if (_emptyAccount(request) case final answer?) {
+              return answer;
+            }
+            if (request.method == 'POST' && path.endsWith('/certificates')) {
+              return _created(
+                _certificate(
+                  'NEW_CERT',
+                  name: 'New Cert',
+                  serial: 'SN2',
+                  expires: '2028-01-01T00:00:00Z',
+                  content: [9, 9],
+                ),
+              );
+            }
+            if (request.method == 'POST' && path.endsWith('/profiles')) {
+              return _created(
+                _profile(
+                  'NEW_PROF',
+                  name: 'AppStore com.example.app',
+                  uuid: 'u-new',
+                  expires: '2028-01-01T00:00:00Z',
+                  content: [7, 8, 9],
+                ),
+              );
+            }
+            fail('unexpected request: ${request.method} ${request.uri}');
+          }),
           host: ShipHost.fake(isLinux: true),
           now: () => fixedNow,
         )(makeContext(collectWith: fakeOpenSsl(calls: [])));
@@ -4504,12 +3875,7 @@ udid,name,platform
   });
 
   group('App Store Connect key masking', () {
-    const target = AppleCertSyncTarget(
-      bundleId: 'com.example.app',
-      certificateType: AppleCertificateType.distribution,
-      profileType: AppleProfileType.iosAppStore,
-      profileName: 'AppStore com.example.app',
-    );
+    const target = _appStoreTarget;
 
     VerbContext actionsContext() => makeContext(
       env: const {'GITHUB_ACTIONS': 'true'},
@@ -4523,6 +3889,13 @@ udid,name,platform
 
     ShipHttpTransport unavailableAsc() => checkedAsc(
       (_) async => _jsonResponse({'errors': const <Object>[]}, statusCode: 503),
+    );
+
+    AscConnection unavailableConnection() => AscConnection(
+      transport: unavailableAsc(),
+      jwtSigner: FakeJwtSigner(),
+      sleep: sleep,
+      now: () => fixedNow,
     );
 
     // The workflow command takes one line, so each line of the PEM is its own.
@@ -4548,12 +3921,7 @@ udid,name,platform
           appleTargets: const [target],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: unavailableAsc(),
-          jwtSigner: FakeJwtSigner(),
-          sleep: sleep,
-          now: () => fixedNow,
-        ),
+        connection: unavailableConnection(),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(actionsContext());
@@ -4569,12 +3937,7 @@ udid,name,platform
           appleTargets: const [target],
           format: fastFormat,
         ),
-        connection: AscConnection(
-          transport: unavailableAsc(),
-          jwtSigner: FakeJwtSigner(),
-          sleep: sleep,
-          now: () => fixedNow,
-        ),
+        connection: unavailableConnection(),
         host: ShipHost.fake(isLinux: true),
         now: () => fixedNow,
       )(actionsContext());
@@ -4592,12 +3955,7 @@ udid,name,platform
             ),
           ],
         ),
-        connection: AscConnection(
-          transport: unavailableAsc(),
-          jwtSigner: FakeJwtSigner(),
-          sleep: sleep,
-          now: () => fixedNow,
-        ),
+        connection: unavailableConnection(),
         host: ShipHost.fake(isLinux: true),
       )(actionsContext());
       expectKeyMasked();
