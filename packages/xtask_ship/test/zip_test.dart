@@ -1058,24 +1058,6 @@ void main() {
       );
     });
 
-    test('surfaces POSIX symlink entries via isSymlink', () {
-      final zipBytes = Uint8List.fromList(
-        writeZipBytes([
-          ZipEntry(name: 'link', bytes: utf8.encode('/etc/passwd')),
-        ]),
-      );
-      // Locate Central Directory header and set POSIX S_IFLNK (0xa1ff << 16).
-      final bd = ByteData.sublistView(zipBytes);
-      for (var i = 0; i <= zipBytes.length - 46; i++) {
-        if (bd.getUint32(i, Endian.little) == 0x02014b50) {
-          bd.setUint32(i + 38, 0xa1ff << 16, Endian.little);
-          break;
-        }
-      }
-      final reader = ZipReader.fromBytes(zipBytes);
-      expect(reader.listEntries().single.isSymlink, isTrue);
-    });
-
     test('writeStreamedFiles round-trips multiple files', () {
       final tmp = Directory.systemTemp.createTempSync('xtask_zip_reg_');
       addTearDown(() => tmp.deleteSync(recursive: true));

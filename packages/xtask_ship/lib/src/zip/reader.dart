@@ -447,7 +447,6 @@ final class ZipReader {
         if (_readU32Le(cdBuffer, pos) != sigCentralDirHeader) {
           throw const ZipException('Invalid Central Directory entry signature');
         }
-        final versionMadeBy = _readU16Le(cdBuffer, pos + 4);
         final flags = _readU16Le(cdBuffer, pos + 8);
         if ((flags & _flagEncrypted) != 0) {
           throw const ZipException('Encrypted ZIP entries are not supported');
@@ -463,11 +462,7 @@ final class ZipReader {
         final extraLen = _readU16Le(cdBuffer, pos + 30);
         final commentLen = _readU16Le(cdBuffer, pos + 32);
         var entryDisk = _readU16Le(cdBuffer, pos + 34);
-        final externalAttrs = _readU32Le(cdBuffer, pos + 38);
         var localHeaderOffset = _readU32Le(cdBuffer, pos + 42);
-        final isSymlink =
-            (versionMadeBy >> 8) == 3 &&
-            ((externalAttrs >>> 16) & 0xf000) == 0xa000;
 
         if (entryDisk != 0 && entryDisk != 0xffff) {
           throw const ZipException('Multi-disk ZIP entries are not supported');
@@ -554,7 +549,6 @@ final class ZipReader {
               uncompressedSize: uncompressedSize,
               crc32: expectedCrc,
               lastModified: decodeDosDateTime(dosTime, dosDate),
-              isSymlink: isSymlink,
             ),
             localHeaderOffset: localHeaderOffset,
             rawNameBytes: Uint8List.fromList(rawNameBytes),

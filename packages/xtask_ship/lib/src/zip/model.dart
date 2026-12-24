@@ -129,7 +129,6 @@ final class ZipEntryHeader {
     required this.uncompressedSize,
     required this.crc32,
     required this.lastModified,
-    this.isSymlink = false,
   });
 
   /// Relative POSIX entry path inside the archive.
@@ -149,9 +148,6 @@ final class ZipEntryHeader {
 
   /// Entry modification timestamp in UTC.
   final DateTime lastModified;
-
-  /// Whether POSIX `externalFileAttributes` marks this entry as a symlink.
-  final bool isSymlink;
 
   /// Whether this entry represents a directory.
   bool get isDirectory => name.endsWith('/');
