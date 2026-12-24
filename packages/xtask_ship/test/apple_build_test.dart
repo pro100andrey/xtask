@@ -12,6 +12,7 @@ import 'package:xtask_ship/src/apple/build_macos.dart';
 import 'package:xtask_ship/src/apple/codesign.dart';
 import 'package:xtask_ship/src/apple/config.dart';
 import 'package:xtask_ship/src/apple/notarize.dart';
+import 'package:xtask_ship/src/apple/plist.dart';
 import 'package:xtask_ship/src/apple/verify.dart';
 import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/common/flutter_build.dart';
@@ -1865,6 +1866,358 @@ void main() {
         expect(logs.single, contains('entitlements file'));
       },
     );
+  });
+
+  group('the profiles of a Mac App Store package', () {
+    const sandbox = 'com.apple.security.app-sandbox';
+    const appIdKey = 'com.apple.application-identifier';
+    const teamKey = 'com.apple.developer.team-identifier';
+    const identifiers = {
+      appIdKey: 'TEAM123456.com.example.mac',
+      teamKey: 'TEAM123456',
+    };
+
+    /// What `security cms -D` answers for a macOS profile; a profile is that
+    /// text here, so what is embedded can be told apart.
+    String profile({
+      String name = 'MAS',
+      String uuid = 'AAAA-1111',
+      String id = 'com.example.mac',
+      String team = 'TEAM123456',
+      String platform = 'OSX',
+      String extra = '',
+      String expires = '2029-01-01T00:00:00Z',
+    }) =>
+        '<?xml version="1.0" encoding="UTF-8"?> <plist version="1.0"><dict> '
+        '<key>UUID</key><string>$uuid</string>'
+        '<key>Name</key><string>$name</string>'
+        '<key>Platform</key><array><string>$platform</string></array>'
+        '<key>TeamIdentifier</key><array><string>$team</string></array>'
+        '<key>ExpirationDate</key><date>$expires</date>$extra'
+        '<key>Entitlements</key><dict>'
+        '<key>$appIdKey</key><string>$team.$id</string>'
+        '<key>$teamKey</key><string>$team</string>'
+        '</dict></dict></plist>';
+
+    AppleApp app([List<String> profiles = const []]) => AppleApp(
+      bundleId: 'com.example.mac',
+      teamId: 'TEAM123456',
+      platform: ApplePlatform.macos,
+      signing: AppleSigningConfig(
+        certificateP12: const InlineSecret('p12'),
+        certificatePassword: const InlineSecret('secret-pw'),
+        provisioningProfiles: [for (final xml in profiles) InlineSecret(xml)],
+        signingIdentity: 'Apple Distribution: Example',
+        installerIdentity: 'Installer: Example',
+      ),
+    );
+
+    late Directory bundle;
+
+    setUp(() {
+      bundle = Directory(
+        p.join(
+          tempRoot.path,
+          'build',
+          'macos',
+          'Build',
+          'Products',
+          'Release',
+          'MyApp.app',
+        ),
+      )..createSync(recursive: true);
+    });
+
+    String embeddedIn(String path) => p.join(
+      path,
+      'Contents',
+      'embedded.provisionprofile',
+    );
+
+    Directory extension(String id) {
+      final appex = Directory(
+        p.join(bundle.path, 'Contents', 'PlugIns', 'Share.appex'),
+      );
+      File(p.join(appex.path, 'Contents', 'Info.plist'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(_infoPlistXml(bundleId: id));
+      return appex;
+    }
+
+    /// Runs the pkg build. [signed] is what `codesign -d` answers for every
+    /// bundle; [sealed] gets, per bundle name, the entitlements it was signed
+    /// with, `null` for those it had.
+    Future<int> build(
+      AppleApp app, {
+      Map<String, Object?> signed = const {sandbox: true},
+      Map<String, Map<String, Object?>?>? sealed,
+      Map<String, String>? entitlementsFiles,
+      MacosSignOptions sign = const MacosSignOptions(),
+      List<String>? logs,
+      List<_RecordedCmd>? commands,
+      bool dmg = false,
+    }) {
+      final context = makeContext(
+        logs: logs,
+        commands: commands,
+        onCapture: (argv, {workingDirectory, timeout, stdin}) async {
+          var stdout = '';
+          if (argv[0] == 'security' && argv[1] == 'cms') {
+            stdout = File(argv.last).readAsStringSync();
+          } else if (argv[0] == 'security' &&
+              argv[1] == 'list-keychains' &&
+              !argv.contains('-s')) {
+            stdout = '    "/Users/ci/Library/Keychains/login.keychain-db"\n';
+          } else if (argv[0] == 'codesign' && argv[1] == '-d') {
+            stdout = encodePlistXml(signed);
+          } else if (argv[0] == 'codesign') {
+            final at = argv.indexOf('--entitlements');
+            sealed?[p.basename(argv.last)] = at < 0
+                ? null
+                : parsePlistBytes(File(argv[at + 1]).readAsBytesSync())!
+                      as Map<String, Object?>;
+            entitlementsFiles?[p.basename(argv.last)] = at < 0
+                ? ''
+                : argv[at + 1];
+          }
+          return (exitCode: 0, stdout: stdout, stderr: '');
+        },
+      );
+      return shipVerb(
+        'build',
+        (c) => dmg
+            ? buildMacosArchive(
+                c,
+                app,
+                outputPath: 'dist/MyApp.dmg',
+                sign: sign,
+                host: ShipHost.fake(isMacOS: true),
+                homeDirectory: fakeHome,
+              )
+            : buildMacosMasPkg(
+                c,
+                app,
+                outputPkgPath: 'dist/MyApp.pkg',
+                sign: sign,
+                host: ShipHost.fake(isMacOS: true),
+                homeDirectory: fakeHome,
+              ),
+      )(context);
+    }
+
+    File writeEntitlements(Map<String, Object?> entitlements) => File(
+      p.join(tempRoot.path, 'app.entitlements'),
+    )..writeAsStringSync(encodePlistXml(entitlements));
+
+    test('the fitting profile is in the app before it is signed, and its '
+        'identifiers are added to what the app was built with', () async {
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      final xml = profile();
+      final code = await build(app([xml]), sealed: sealed, logs: logs);
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(File(embeddedIn(bundle.path)).readAsStringSync(), xml);
+      expect(sealed['MyApp.app'], {sandbox: true, ...identifiers});
+      expect(logs.join('\n'), contains('$appIdKey=TEAM123456.com.example.mac'));
+    });
+
+    test('an entitlements file is added to in a copy, and left as it '
+        'is', () async {
+      final given = writeEntitlements({sandbox: true});
+      final before = given.readAsStringSync();
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      final code = await build(
+        app([profile()]),
+        sealed: sealed,
+        logs: logs,
+        sign: const MacosSignOptions(entitlementsPath: 'app.entitlements'),
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(sealed['MyApp.app'], {sandbox: true, ...identifiers});
+      expect(given.readAsStringSync(), before);
+      expect(logs.join('\n'), contains('left as it is'));
+    });
+
+    test('an entitlements file that has the identifiers is signed with as it '
+        'is', () async {
+      final given = writeEntitlements({sandbox: true, ...identifiers});
+      final files = <String, String>{};
+      final code = await build(
+        app([profile()]),
+        entitlementsFiles: files,
+        sign: const MacosSignOptions(entitlementsPath: 'app.entitlements'),
+      );
+      expect(code, ExitCode.success);
+      expect(files['MyApp.app'], given.path);
+    });
+
+    test('an entitlements file that names another app is refused before the '
+        'build', () async {
+      writeEntitlements({appIdKey: 'TEAM123456.com.example.other'});
+      final logs = <String>[];
+      final commands = <_RecordedCmd>[];
+      final code = await build(
+        app([profile()]),
+        logs: logs,
+        commands: commands,
+        sign: const MacosSignOptions(entitlementsPath: 'app.entitlements'),
+      );
+      expect(code, ExitCode.invalidFile);
+      expect(commands.where((c) => c.argv.first == 'flutter'), isEmpty);
+      expect(logs.join('\n'), contains('com.example.other'));
+    });
+
+    for (final (what, xml, says) in [
+      ('an iOS profile', profile(platform: 'iOS'), 'not a macOS profile'),
+      (
+        'a development profile',
+        profile(extra: '<key>ProvisionedDevices</key><array/>'),
+        'development',
+      ),
+      (
+        'a Developer ID profile',
+        profile(extra: '<key>ProvisionsAllDevices</key><true/>'),
+        'Developer ID',
+      ),
+      ('another team', profile(team: 'OTHER12345'), 'OTHER12345'),
+      ('another app', profile(id: 'com.example.other'), 'com.example.other'),
+    ]) {
+      test('$what given alone is refused with 2 before the build', () async {
+        final logs = <String>[];
+        final commands = <_RecordedCmd>[];
+        final code = await build(app([xml]), logs: logs, commands: commands);
+        expect(code, ExitCode.invalidFile, reason: logs.join('\n'));
+        expect(commands.where((c) => c.argv.first == 'flutter'), isEmpty);
+        expect(logs.join('\n'), allOf(contains('`MAS`'), contains(says)));
+      });
+    }
+
+    test('an exact profile goes before a wildcard, which fits '
+        'too', () async {
+      final wildcard = profile(name: 'Any', uuid: 'BBBB-2222', id: '*');
+      final exact = profile();
+      expect(await build(app([wildcard, exact])), ExitCode.success);
+      expect(File(embeddedIn(bundle.path)).readAsStringSync(), exact);
+      expect(await build(app([wildcard])), ExitCode.success);
+      expect(File(embeddedIn(bundle.path)).readAsStringSync(), wildcard);
+    });
+
+    test('an app extension gets the profile of its own identifier', () async {
+      final appex = extension('com.example.mac.share');
+      final own = profile(
+        name: 'Share',
+        uuid: 'CCCC-3333',
+        id: 'com.example.mac.share',
+      );
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      final code = await build(
+        app([profile(), own]),
+        sealed: sealed,
+        logs: logs,
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(File(embeddedIn(appex.path)).readAsStringSync(), own);
+      expect(sealed['Share.appex'], {
+        sandbox: true,
+        appIdKey: 'TEAM123456.com.example.mac.share',
+        teamKey: 'TEAM123456',
+      });
+    });
+
+    test('an app extension no profile fits is signed as before, and the log '
+        'says it has none', () async {
+      final appex = extension('com.example.mac.share');
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      final code = await build(app([profile()]), sealed: sealed, logs: logs);
+      expect(code, ExitCode.success);
+      expect(File(embeddedIn(appex.path)).existsSync(), isFalse);
+      expect(sealed['Share.appex'], isNull);
+      expect(
+        logs.join('\n'),
+        contains('`Share.appex` carries no provisioning profile'),
+      );
+    });
+
+    test('with none given, what Xcode embedded stays and its identifiers are '
+        'signed', () async {
+      final xcodes = profile(name: 'Xcode');
+      File(embeddedIn(bundle.path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(xcodes);
+      final sealed = <String, Map<String, Object?>?>{};
+      expect(await build(app(), sealed: sealed), ExitCode.success);
+      expect(File(embeddedIn(bundle.path)).readAsStringSync(), xcodes);
+      expect(sealed['MyApp.app'], {sandbox: true, ...identifiers});
+    });
+
+    test('a development profile Xcode embedded stays, and the log says '
+        'TestFlight does not take it', () async {
+      File(embeddedIn(bundle.path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          profile(extra: '<key>ProvisionedDevices</key><array/>'),
+        );
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      expect(
+        await build(app(), sealed: sealed, logs: logs),
+        ExitCode.success,
+      );
+      expect(sealed['MyApp.app'], isNull);
+      expect(
+        logs.join('\n'),
+        allOf(contains('development'), contains('TestFlight')),
+      );
+    });
+
+    test('with no profile anywhere, the log says the package is not one for '
+        'TestFlight', () async {
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      expect(
+        await build(app(), sealed: sealed, logs: logs),
+        ExitCode.success,
+      );
+      expect(sealed['MyApp.app'], isNull);
+      expect(File(embeddedIn(bundle.path)).existsSync(), isFalse);
+      expect(
+        logs.join('\n'),
+        allOf(
+          contains('carries no provisioning profile'),
+          contains('not for TestFlight'),
+        ),
+      );
+    });
+
+    test('a .dmg takes no profile and refuses none', () async {
+      final sealed = <String, Map<String, Object?>?>{};
+      final logs = <String>[];
+      final code = await build(
+        app([profile(platform: 'iOS')]),
+        sealed: sealed,
+        logs: logs,
+        dmg: true,
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(File(embeddedIn(bundle.path)).existsSync(), isFalse);
+      expect(sealed['MyApp.app'], isNull);
+    });
+
+    test('a plist that is written reads back as it was', () {
+      final value = <String, Object?>{
+        'a': 'x<&>y\r\n',
+        'b': true,
+        'c': 7,
+        'd': 1.5,
+        'e': [false, <String, Object?>{}],
+        'f': Uint8List.fromList([1, 2, 3]),
+        'g': DateTime.utc(2029, 3, 4, 5, 6, 7),
+      };
+      expect(parsePlistXml(encodePlistXml(value)), value);
+    });
   });
 
   group('notarizeMacos & appleNotarize', () {

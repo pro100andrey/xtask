@@ -120,7 +120,8 @@ final class AppleSigningConfig {
   final List<SecretSource> wwdrCertificates;
 
   /// Optional `.mobileprovision` / `.provisionprofile` files to inspect and
-  /// install for the signing session.
+  /// install for the signing session. A Mac App Store `.pkg` also carries the
+  /// one that fits the app and each app extension in it.
   final List<SecretSource> provisioningProfiles;
 
   /// Code signing identity name or SHA-1 hash (for example

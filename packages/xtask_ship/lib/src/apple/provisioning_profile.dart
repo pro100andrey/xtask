@@ -26,6 +26,8 @@ final class ProvisioningProfileInfo {
     this.bundleIdPattern,
     Map<String, Object?> entitlements = const {},
     List<String> platforms = const [],
+    this.listsDevices = false,
+    this.provisionsAllDevices = false,
   }) : teamIds = List.unmodifiable(teamIds),
        entitlements = Map.unmodifiable(entitlements),
        platforms = List.unmodifiable(platforms);
@@ -52,6 +54,14 @@ final class ProvisioningProfileInfo {
 
   /// Target platforms declared in the plist `Platform` array (if any).
   final List<String> platforms;
+
+  /// Whether the profile lists `ProvisionedDevices`: a development or ad hoc
+  /// profile, not one for a store.
+  final bool listsDevices;
+
+  /// Whether the profile has `ProvisionsAllDevices`: a Developer ID or an
+  /// in-house one, not one for a store.
+  final bool provisionsAllDevices;
 
   /// Whether this profile is expired at [instant] (inclusive of exact expiry).
   bool isExpiredAt(DateTime instant) =>
@@ -174,6 +184,8 @@ ProvisioningProfileInfo _parseProvisioningProfileMap(
     expirationDate: expirationDate,
     entitlements: entitlements,
     platforms: platforms,
+    listsDevices: decoded['ProvisionedDevices'] is List<Object?>,
+    provisionsAllDevices: decoded['ProvisionsAllDevices'] == true,
   );
 }
 

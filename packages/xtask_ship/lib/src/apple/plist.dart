@@ -102,6 +102,62 @@ Object? parsePlistXml(String xml) {
   return _XmlPlistParser(source).parseDocument();
 }
 
+/// Writes [value], of the types [parsePlistBytes] returns, as an XML plist.
+///
+/// Throws an [ArgumentError] on a value no plist can hold.
+String encodePlistXml(Object? value) {
+  final out = StringBuffer()
+    ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+    ..writeln(
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+      '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    )
+    ..writeln('<plist version="1.0">');
+  _writePlistValue(out, value);
+  out.writeln('</plist>');
+  return out.toString();
+}
+
+String _escapeXml(String text) => text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\r', '&#13;');
+
+void _writePlistValue(StringSink out, Object? value) {
+  switch (value) {
+    case final Map<String, Object?> map:
+      out.writeln('<dict>');
+      for (final MapEntry(:key, :value) in map.entries) {
+        out.writeln('<key>${_escapeXml(key)}</key>');
+        _writePlistValue(out, value);
+      }
+      out.writeln('</dict>');
+    // Before lists: a byte list is one too.
+    case final Uint8List data:
+      out.writeln('<data>${base64.encode(data)}</data>');
+    case final List<Object?> list:
+      out.writeln('<array>');
+      for (final item in list) {
+        _writePlistValue(out, item);
+      }
+      out.writeln('</array>');
+    case final String text:
+      out.writeln('<string>${_escapeXml(text)}</string>');
+    case final bool flag:
+      out.writeln(flag ? '<true/>' : '<false/>');
+    case final int number:
+      out.writeln('<integer>$number</integer>');
+    case final double number:
+      out.writeln('<real>$number</real>');
+    case final DateTime date:
+      final iso = date.toUtc().toIso8601String();
+      out.writeln('<date>${iso.substring(0, 19)}Z</date>');
+    default:
+      throw ArgumentError.value(value, 'value', 'not a plist value');
+  }
+}
+
 /// Parses an Apple binary `bplist00` property list from [bytes].
 ///
 /// Enforces header/trailer bounds checks, offset-table bounds checks, cycle

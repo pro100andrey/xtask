@@ -3,6 +3,7 @@
 library;
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
@@ -23,7 +24,9 @@ final class AppleSigningSession {
     required List<ProvisioningProfileInfo> profiles,
     this.teamId,
     this.signingIdentity,
-  }) : installedProfilePaths = List.unmodifiable(installedProfilePaths),
+    List<Uint8List> profileBytes = const [],
+  }) : profileBytes = List.unmodifiable(profileBytes),
+       installedProfilePaths = List.unmodifiable(installedProfilePaths),
        profiles = List.unmodifiable(profiles);
 
   /// Path to the ephemeral keychain created inside the scratch directory.
@@ -38,6 +41,9 @@ final class AppleSigningSession {
 
   /// Decoded metadata for each provisioning profile configured in this session.
   final List<ProvisioningProfileInfo> profiles;
+
+  /// The files of [profiles], in the same order.
+  final List<Uint8List> profileBytes;
 
   /// Optional code signing identity from [AppleSigningConfig.signingIdentity].
   final String? signingIdentity;
@@ -154,6 +160,7 @@ Future<T> withAppleSigning<T>(
           teamId: resolvedTeamId,
           installedProfilePaths: installation.installedPaths,
           profiles: profiles,
+          profileBytes: [for (final staged in material.profiles) staged.bytes],
           signingIdentity: config.signingIdentity,
         ),
       );

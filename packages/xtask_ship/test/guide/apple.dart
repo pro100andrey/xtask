@@ -53,6 +53,12 @@ const macStoreApp = AppleApp(
     installerCertificatePassword: EnvSecret('APPLE_INSTALLER_P12_PASSWORD'),
     installerIdentity:
         '3rd Party Mac Developer Installer: Example Inc (ABCDE12345)',
+    provisioningProfiles: [
+      EnvSecret(
+        'APPLE_MAC_PROVISIONING_PROFILE_BASE64',
+        encoding: SecretEncoding.base64,
+      ),
+    ],
   ),
 );
 

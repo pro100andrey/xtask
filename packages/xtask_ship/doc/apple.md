@@ -42,7 +42,7 @@ The [example](#example) has one `AppleApp` per distribution:
 | For | Certificate | Secrets |
 | --- | --- | --- |
 | iOS, App Store and TestFlight | Apple Distribution, with an App Store provisioning profile | `APPLE_DIST_P12_BASE64`, `APPLE_DIST_P12_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` |
-| Mac App Store | Apple Distribution and Mac Installer Distribution | `APPLE_DIST_P12_*`, `APPLE_INSTALLER_P12_BASE64`, `APPLE_INSTALLER_P12_PASSWORD` |
+| Mac App Store | Apple Distribution and Mac Installer Distribution, with a Mac App Store provisioning profile | `APPLE_DIST_P12_*`, `APPLE_INSTALLER_P12_BASE64`, `APPLE_INSTALLER_P12_PASSWORD`, `APPLE_MAC_PROVISIONING_PROFILE_BASE64` |
 | A `.dmg` or `.zip` of your own | [Developer ID Application](https://developer.apple.com/help/account/certificates/create-developer-id-certificates), which the Account Holder creates | `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD` |
 
 The verbs take the signing identity as written in `signingIdentity` and
@@ -110,6 +110,35 @@ will not accept.
 The Mac App Store `.pkg` is signed with an installer certificate
 (**Mac Installer Distribution**), given as `installerCertificateP12` and
 `installerCertificatePassword` beside the application certificate.
+
+### The provisioning profile of a `.pkg`
+
+TestFlight [always requires a profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles);
+the App Store itself only for an app that claims an entitlement a profile has
+to authorize. Before signing, `appleBuildMacosPkg` writes into the app, as
+`Contents/embedded.provisionprofile`, the profile of
+`AppleSigningConfig.provisioningProfiles` that fits it: a Mac App Store
+distribution profile of the team and the bundle identifier, a wildcard
+included, and not expired. One for the exact identifier goes before a
+wildcard. App extensions and helper `.app` bundles inside the app get the
+profile that fits their own identifier in the same way; XPC services and
+frameworks get none. Profiles that are given and none of which fits the app
+refuse with `2` before the build.
+
+Without a profile of your own, the one Xcode embedded stays. That is often a
+development profile, which TestFlight does not take, and the log says so, as
+it does when there is no profile at all.
+
+The signature of a bundle with a profile has to name the app and the team, so
+`com.apple.application-identifier` and
+`com.apple.developer.team-identifier` are added, from the profile, to the
+entitlements it is signed with when they are not there. The file of
+`entitlementsPath` or `nestedEntitlements` is not changed, and one that names
+another app or team is refused with `2`. The log says what was added.
+
+A `.dmg` or `.zip` is signed as before: `appleBuildMacosArchive` puts no
+profile into the app. If yours needs a Developer ID profile, for an entitlement
+that has to be authorized, have Xcode embed it.
 
 ## Notarization
 
@@ -286,6 +315,12 @@ const macStoreApp = AppleApp(
     installerCertificatePassword: EnvSecret('APPLE_INSTALLER_P12_PASSWORD'),
     installerIdentity:
         '3rd Party Mac Developer Installer: Example Inc (ABCDE12345)',
+    provisioningProfiles: [
+      EnvSecret(
+        'APPLE_MAC_PROVISIONING_PROFILE_BASE64',
+        encoding: SecretEncoding.base64,
+      ),
+    ],
   ),
 );
 
@@ -364,6 +399,7 @@ secret-env:
   - APPLE_DIST_P12_BASE64
   - APPLE_DIST_P12_PASSWORD
   - APPLE_PROVISIONING_PROFILE_BASE64
+  - APPLE_MAC_PROVISIONING_PROFILE_BASE64
   - APPLE_INSTALLER_P12_BASE64
   - APPLE_INSTALLER_P12_PASSWORD
   - APPLE_DEVELOPER_ID_P12_BASE64
@@ -440,7 +476,7 @@ variables, and `privateKeyEncoding`, `SecretEncoding.base64` by default.
 | --- | --- | --- |
 | `certificateP12`, `certificatePassword` | The application certificate and its password. | required |
 | `installerCertificateP12`, `installerCertificatePassword` | The installer certificate of a `.pkg`. | none |
-| `provisioningProfiles` | Profiles installed for the build. | none |
+| `provisioningProfiles` | Profiles installed for the build; a `.pkg` also [carries](#the-provisioning-profile-of-a-pkg) the ones that fit. | none |
 | `wwdrCertificates` | Apple intermediate certificates to import too. | none |
 | `signingIdentity`, `installerIdentity` | The identities `codesign` and `productbuild` sign with. | none |
 | `teamId` | The team, where it differs from `AppleApp.teamId`. | none |

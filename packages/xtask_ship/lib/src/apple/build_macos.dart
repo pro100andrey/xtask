@@ -16,6 +16,7 @@ import 'codesign.dart';
 import 'common.dart';
 import 'config.dart';
 import 'signing_session.dart';
+import 'store_profile.dart';
 
 /// Archive format produced by [buildMacosArchive] /
 /// [appleBuildMacosArchive].
@@ -33,6 +34,14 @@ enum MacosArchiveFormat {
 /// `.app` (unless [MacosSignOptions.skipBuild]), code-signing it inside-out
 /// when an identity is known, and running
 /// `productbuild --component <app> /Applications --sign <installerIdentity>`.
+///
+/// Before signing, the Mac App Store profile of
+/// [AppleSigningConfig.provisioningProfiles] that fits the app is written into
+/// it as `Contents/embedded.provisionprofile`, and likewise into each app
+/// extension and helper `.app` that one fits; where none is given, what Xcode
+/// embedded stays. The entitlements a bundle with a profile is signed with get
+/// its application and team identifier. Profiles that are given and do not fit
+/// the app refuse with `ExitCode.invalidFile` before anything is built.
 ///
 /// [installerIdentity], or [AppleSigningConfig.installerIdentity], is
 /// required.
@@ -81,6 +90,7 @@ Future<File> buildMacosMasPkg(
     );
     return (
       output: File(output),
+      forAppStore: true,
       appIdentity: () =>
           (session) => nonEmptyOrNull(
             sign.signingIdentity ??
@@ -196,6 +206,7 @@ Future<File> buildMacosArchive(
     late final String identity;
     return (
       output: File(output),
+      forAppStore: false,
       appIdentity: () {
         final given = nonEmptyOrNull(
           sign.signingIdentity ?? app.signing?.signingIdentity,
@@ -275,6 +286,10 @@ typedef _MacosPackaging = ({
   /// The package [pack] writes.
   File output,
 
+  /// Whether the package goes to App Store Connect, which asks for
+  /// provisioning profiles in it.
+  bool forAppStore,
+
   /// Called once every path of [MacosSignOptions] is checked; answers who
   /// signs the app inside a session, null to leave it as built.
   String? Function(AppleSigningSession? session) Function() appIdentity,
@@ -338,6 +353,10 @@ Future<File> _withSignedMacosApp(
   ))?.requireApple();
 
   Future<void> runBuild(AppleSigningSession? session) async {
+    final profiles = packaging.forAppStore
+        ? StoreProfiles(app, session, now: (now ?? DateTime.now)().toUtc())
+        : null;
+    profiles?.check(context, resolvedEntitlements);
     if (!sign.skipBuild) {
       await runStep(
         context,
@@ -363,17 +382,37 @@ Future<File> _withSignedMacosApp(
       flavor: flutter.flavor,
     );
 
-    if (appIdentity(session) case final identity?) {
-      await codesignInsideOut(
-        context,
-        appBundle,
-        identity: identity,
-        keychainPath: session?.keychainPath,
-        entitlementsPath: resolvedEntitlements,
-        nestedEntitlements: resolvedNestedEntitlements,
-        hardenedRuntime: sign.hardenedRuntime,
-        host: effectiveHost,
-      );
+    final identity = appIdentity(session);
+    if (identity == null) {
+      if (profiles?.anyGiven ?? false) {
+        context.log(
+          'no signing identity, so the app is left as built: no provisioning '
+          'profile is put into it',
+        );
+      }
+    } else {
+      await context.withScratchDir((scratch) async {
+        final added = await profiles?.embed(
+          context,
+          appBundle,
+          entitlementsPath: resolvedEntitlements,
+          nestedEntitlements: resolvedNestedEntitlements,
+          scratch: scratch,
+        );
+        await codesignInsideOut(
+          context,
+          appBundle,
+          identity: identity,
+          keychainPath: session?.keychainPath,
+          entitlementsPath: added?.entitlements ?? resolvedEntitlements,
+          nestedEntitlements: {
+            ...resolvedNestedEntitlements,
+            ...?added?.nested,
+          },
+          hardenedRuntime: sign.hardenedRuntime,
+          host: effectiveHost,
+        );
+      }, prefix: 'xtask_macos_sign_');
     }
 
     return packaging.pack(appBundle, session);
