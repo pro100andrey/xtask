@@ -352,6 +352,21 @@ void main() {
         );
       });
 
+      test('a comma a glob reads as part of the pattern does not split it', () {
+        for (final pattern in [
+          'packages/[,a]*',
+          r'packages/a\,b',
+          'packages/[{]x',
+          r'packages/\{x',
+        ]) {
+          final request =
+              parseArguments(['a', '--only', 'p=$pattern,tools/*']) as RunTask;
+          expect(request.only, {
+            'p': [pattern, 'tools/*'],
+          }, reason: pattern);
+        }
+      });
+
       test('and a dry run is narrowed as the run would be', () {
         final request =
             parseArguments(['--dry-run', 'a', '--only', 's=x']) as DryRunTask;
@@ -1379,6 +1394,17 @@ tasks:
           ExitCode.invalidFile,
         );
         expect(complained(), contains('is not a valid pattern'));
+      });
+
+      test('and a class holding a comma is one pattern', () async {
+        expect(
+          await run(['pkg-test', '--only', 'pkgs=packages/twk[,_]rich']),
+          ExitCode.success,
+          reason: complained(),
+        );
+        expect(starter.started.map((s) => p.basename(s.workingDirectory)), [
+          'twk_rich',
+        ]);
       });
 
       test('`--dry-run` prints the narrowed plan', () async {

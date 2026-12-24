@@ -1162,9 +1162,10 @@ Every `each:` and `all:` in the plan that names the set gets only the members
 a pattern matches, in the set's order. A pattern is a glob, read against the
 member as text: `packages/ui` keeps that one and not `packages/ui_kit`, and
 `packages/ui*` keeps both, as does `packages/{ui,ui_kit}`, where the comma is
-the pattern's and not a separator. Written again for the same set, the patterns
-add up. `--dry-run` prints the narrowed plan, and the summary says how much of
-the set ran: `2 of 17 members` on the task's row.
+the pattern's and not a separator — as it is inside `[...]` and after a `\`.
+Written again for the same set, the patterns add up. `--dry-run` prints the
+narrowed plan, and the summary says how much of the set ran: `2 of 17 members`
+on the task's row.
 
 Refused with `2`: no `=`, no set name, an empty pattern, a pattern that is not
 a glob, a set the file has not got, a set nothing in the plan expands, a

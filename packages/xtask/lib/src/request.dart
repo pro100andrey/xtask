@@ -196,26 +196,42 @@ final class ShowUsage extends Request {
   final String? problem;
 }
 
-/// The modes, exactly the usage's list.
+/// What a mode reads after its own name.
+enum Operand { none, name, optionalName }
+
+/// The modes, in the order of the usage's list.
+///
+/// An enum, so that a mode added here and not turned into a [Request] does not
+/// compile, where it would otherwise fall through to running a task.
+enum Mode {
+  checkCi('--check-ci'),
+  list('--list'),
+  why('--why', Operand.name),
+  graph('--graph', Operand.optionalName),
+  gateMembers('--gate-members', Operand.name),
+  validate('--validate'),
+  dryRun('--dry-run', Operand.name),
+  emitSchema('--emit-schema'),
+  checkSchema('--check-schema', Operand.name),
+  names('--names'),
+  completion('--completion', Operand.name),
+  version('--version');
+
+  const Mode(this.flag, [this.operand = Operand.none]);
+
+  /// As it is written on the command line.
+  final String flag;
+
+  final Operand operand;
+}
+
+/// The modes as written, exactly the usage's list.
 ///
 /// Public because the usage text has to name every one of them, and a test
 /// that checked it against a list of its own would be a third copy of this —
 /// drift between the parser and its own help being the sort that survives
 /// review, since both halves read plausibly on their own.
-const modes = {
-  '--check-ci',
-  '--list',
-  '--why',
-  '--graph',
-  '--gate-members',
-  '--validate',
-  '--dry-run',
-  '--emit-schema',
-  '--check-schema',
-  '--names',
-  '--completion',
-  '--version',
-};
+final Set<String> modes = {for (final mode in Mode.values) mode.flag};
 
 /// The options that are not modes: how a run happens, or what `--list`
 /// narrows to. With [modes], every option the usage names.
@@ -231,20 +247,21 @@ const completionShells = ['bash', 'zsh', 'fish'];
 ///
 /// The rest take none, and the sentence for those is that they take none.
 /// Public because a completion script has to know what follows each one.
-const modesTakingAName = {
-  '--why',
-  '--gate-members',
-  '--dry-run',
-  '--check-schema',
-  '--completion',
-};
+final Set<String> modesTakingAName = _modesTaking(Operand.name);
 
 /// The modes that may be given a name and may be given none.
 ///
 /// Apart from [modesTakingAName] because bare is a request of its own —
 /// `--graph` alone draws every gate set — and yet written with an `=`, a
 /// name was meant, so `--graph=` is refused as a missing one.
-const modesTakingAnOptionalName = {'--graph'};
+final Set<String> modesTakingAnOptionalName = _modesTaking(
+  Operand.optionalName,
+);
+
+Set<String> _modesTaking(Operand operand) => {
+  for (final mode in Mode.values)
+    if (mode.operand == operand) mode.flag,
+};
 
 /// How wide `-j auto` may go, whatever the machine is.
 ///
@@ -262,6 +279,24 @@ const autoJobsCap = 8;
 /// cap could not be proved to fire from a machine narrower than the cap.
 int hostProcessors() => Platform.numberOfProcessors;
 
+/// The words of a command line, sorted, before any mode is asked what it makes
+/// of them.
+final class _Words {
+  final modes = <Mode>[];
+  final operands = <String>[];
+
+  /// What followed `--`; [separated] tells an empty one from none at all.
+  final passed = <String>[];
+  var separated = false;
+
+  String? gate;
+  final only = <String, List<String>>{};
+  String? report;
+  var keepGoing = false;
+  var concurrency = 1;
+  var jobsWritten = false;
+}
+
 /// What [args] asked for, or a [ShowUsage] naming what was wrong with it.
 ///
 /// Hand-written rather than configured into a general parser: the grammar is
@@ -276,20 +311,17 @@ Request parseArguments(
   if (args.isEmpty) {
     return const ShowUsage('nothing to do');
   }
+  final words = _Words();
+  return _scan(args, words, processors) ?? _toRequest(words);
+}
 
-  final written = <String>[];
-  final operands = <String>[];
-  String? gate;
-  var narrowed = false;
-  var keepGoing = false;
-  var concurrency = 1;
-  var jobsWritten = false;
-  final only = <String, List<String>>{};
-  String? report;
-
-  final passed = <String>[];
-  var separated = false;
-
+/// Sorts [args] into [words], or answers at the first word that settles the
+/// invocation by itself: a request for help, or one that cannot be read.
+ShowUsage? _scan(
+  List<String> args,
+  _Words words,
+  int Function() processors,
+) {
   final rest = [...args];
   while (rest.isNotEmpty) {
     final argument = rest.removeAt(0);
@@ -299,8 +331,8 @@ Request parseArguments(
     // the body with `--name` intact, and a parser that kept looking at these
     // would refuse the first one it did not recognise.
     if (argument == '--') {
-      separated = true;
-      passed.addAll(rest);
+      words.separated = true;
+      words.passed.addAll(rest);
       rest.clear();
       continue;
     }
@@ -310,24 +342,16 @@ Request parseArguments(
     }
 
     if (argument == '--gate' || argument.startsWith('--gate=')) {
-      narrowed = true;
-      gate = argument.startsWith('--gate=')
-          ? argument.substring('--gate='.length)
-          : rest.isNotEmpty && !rest.first.startsWith('-')
-          ? rest.removeAt(0)
-          : null;
+      final gate = _valueOf(argument, '--gate', rest);
       if (gate == null || gate.isEmpty) {
         return const ShowUsage('`--gate` needs the name of a gate set');
       }
+      words.gate = gate;
       continue;
     }
 
     if (argument == '--only' || argument.startsWith('--only=')) {
-      final asked = argument == '--only'
-          ? rest.isNotEmpty && !rest.first.startsWith('-')
-                ? rest.removeAt(0)
-                : null
-          : argument.substring('--only='.length);
+      final asked = _valueOf(argument, '--only', rest);
       final refusal = _narrowingRefusal(asked);
       if (refusal != null) {
         return ShowUsage(refusal);
@@ -335,29 +359,26 @@ Request parseArguments(
       final at = asked!.indexOf('=');
       // Written twice for one set, the patterns add up: the second says
       // which more members to keep, never which of the first to drop.
-      only
+      words.only
           .putIfAbsent(asked.substring(0, at), () => [])
           .addAll(_patterns(asked.substring(at + 1)));
       continue;
     }
 
     if (argument == '--keep-going') {
-      keepGoing = true;
+      words.keepGoing = true;
       continue;
     }
 
     if (argument == '--report' || argument.startsWith('--report=')) {
-      report = argument == '--report'
-          ? rest.isNotEmpty && !rest.first.startsWith('-')
-                ? rest.removeAt(0)
-                : null
-          : argument.substring('--report='.length);
+      final report = _valueOf(argument, '--report', rest);
       if (report == null || report.isEmpty) {
         return const ShowUsage(
           '`--report` needs the file to write the run to, such as '
           '`--report run.json`',
         );
       }
+      words.report = report;
       continue;
     }
 
@@ -370,9 +391,6 @@ Request parseArguments(
         argument == '--jobs' ||
         argument.startsWith('-j') ||
         argument.startsWith('--jobs=')) {
-      // Named `asked` rather than `written`: the enclosing `written` is the
-      // list of modes, and shadowing it here made it unreachable by its own
-      // name inside this block.
       final asked = switch (argument) {
         '-j' || '--jobs' => rest.isNotEmpty ? rest.removeAt(0) : null,
         final a when a.startsWith('--jobs=') => a.substring('--jobs='.length),
@@ -385,23 +403,21 @@ Request parseArguments(
           'other machine',
         );
       }
-      jobsWritten = true;
+      words.jobsWritten = true;
       if (!isAJobCount(asked)) {
         return ShowUsage(
           '`-j $asked` is not a number of jobs. Write `-j <n>` with n at '
           'least 1, or `-j auto`',
         );
       }
-      if (asked == 'auto') {
-        concurrency = processors().clamp(1, autoJobsCap);
-        continue;
-      }
-      concurrency = int.parse(asked);
+      words.concurrency = asked == 'auto'
+          ? processors().clamp(1, autoJobsCap)
+          : int.parse(asked);
       continue;
     }
 
-    if (modes.contains(argument)) {
-      written.add(argument);
+    if (_modeWritten(argument) case final mode?) {
+      words.modes.add(mode);
       continue;
     }
 
@@ -410,28 +426,27 @@ Request parseArguments(
     // "not an option xtask has" would deny the flag exists rather than name
     // the form it wants. The value joins the operands, where the mode below
     // reads it as if it had been written as its own word.
-    final joined = modes.firstWhere(
-      (mode) => argument.startsWith('$mode='),
-      orElse: () => '',
-    );
-    if (joined.isNotEmpty) {
-      written.add(joined);
-      final value = argument.substring(joined.length + 1);
+    final equals = argument.indexOf('=');
+    final joined = equals < 0
+        ? null
+        : _modeWritten(argument.substring(0, equals));
+    if (joined != null) {
+      words.modes.add(joined);
+      final value = argument.substring(equals + 1);
       // **Refused here for every mode, in the mode's own terms.** `--why=`
       // names nothing, and `--list=` joins a value to a mode that takes none.
       // An empty value is a mistake in both cases; what differs is which
       // mistake, and neither is "there is no task called ``".
       if (value.isEmpty) {
         return ShowUsage(
-          modesTakingAName.contains(joined) ||
-                  modesTakingAnOptionalName.contains(joined)
-              ? '`$joined` needs a name after it, and there is nothing after '
-                    'the `=`'
-              : '`$joined` takes no name, so there is nothing for the `=` to '
-                    'join to it',
+          joined.operand == Operand.none
+              ? '`${joined.flag}` takes no name, so there is nothing for the '
+                    '`=` to join to it'
+              : '`${joined.flag}` needs a name after it, and there is nothing '
+                    'after the `=`',
         );
       }
-      operands.add(value);
+      words.operands.add(value);
       continue;
     }
 
@@ -439,19 +454,44 @@ Request parseArguments(
       return ShowUsage('`$argument` is not an option xtask has');
     }
 
-    operands.add(argument);
+    words.operands.add(argument);
   }
+  return null;
+}
 
-  if (written.length > 1) {
+/// The value of [option], which [argument] is: what follows its `=`, or else
+/// the next word of [rest], taken from it, unless that reads as an option.
+String? _valueOf(String argument, String option, List<String> rest) {
+  if (argument != option) {
+    return argument.substring(option.length + 1);
+  }
+  return rest.isNotEmpty && !rest.first.startsWith('-')
+      ? rest.removeAt(0)
+      : null;
+}
+
+Mode? _modeWritten(String argument) {
+  for (final mode in Mode.values) {
+    if (mode.flag == argument) {
+      return mode;
+    }
+  }
+  return null;
+}
+
+/// What the [words] ask for together.
+Request _toRequest(_Words words) {
+  if (words.modes.length > 1) {
     return ShowUsage(
-      '`${written[0]}` and `${written[1]}` ask for different things; '
+      '`${words.modes[0].flag}` and `${words.modes[1].flag}` ask for '
+      'different things; '
       'write one',
     );
   }
 
-  final mode = written.isEmpty ? null : written.single;
+  final mode = words.modes.isEmpty ? null : words.modes.single;
 
-  if (narrowed && mode != '--list') {
+  if (words.gate != null && mode != Mode.list) {
     // `--gate` is a modifier, not a mode: written without `--list` it has to
     // be answered rather than quietly ignored or listed past.
     return const ShowUsage(
@@ -460,144 +500,116 @@ Request parseArguments(
     );
   }
 
-  if (jobsWritten && mode != null) {
+  if (words.jobsWritten && mode != null) {
     // **Whether it was WRITTEN, not what it came to.** Testing the number
     // would let `--list -j 1` through in silence, and make `--list -j auto` a
     // refusal on an eight-core machine and an acceptance on a one-core runner
     // — the same command line answering differently depending on the host.
     return ShowUsage(
-      '`-j` is about a run, and `$mode` does not run anything',
+      '`-j` is about a run, and `${mode.flag}` does not run anything',
     );
   }
 
-  if (only.isNotEmpty && mode != null && mode != '--dry-run') {
+  if (words.only.isNotEmpty && mode != null && mode != Mode.dryRun) {
     // A set is expanded by a run, and `--dry-run` is the same expansion
     // printed. Every other mode answers from the file without expanding
     // one — what `--why` says reaches a task does not depend on its members.
     return ShowUsage(
-      '`--only` narrows the sets a run expands, and `$mode` expands none',
+      '`--only` narrows the sets a run expands, and `${mode.flag}` expands '
+      'none',
     );
   }
 
-  if (report != null && mode != null) {
+  if (words.report != null && mode != null) {
     // `--dry-run` included: it resolves a plan and runs none of it, and a
     // report of a run that did not happen is one a program would read as a
     // run in which nothing did.
     return ShowUsage(
-      '`--report` writes what a run came to, and `$mode` does not run '
+      '`--report` writes what a run came to, and `${mode.flag}` does not run '
       'anything',
     );
   }
 
-  if (keepGoing && mode != null) {
+  if (words.keepGoing && mode != null) {
     // It changes what a RUN does when something fails, and none of the modes
     // run anything. `--validate` in particular already collects every problem
     // it can find, which is the argument this flag borrows.
     return ShowUsage(
-      '`--keep-going` is about a run, and `$mode` does not run anything',
+      '`--keep-going` is about a run, and `${mode.flag}` does not run anything',
     );
   }
 
-  if (separated && mode != null && mode != '--dry-run') {
+  if (words.separated && mode != null && mode != Mode.dryRun) {
     // Only a body can take arguments, and only running or resolving one
     // reaches a body. `--list -- --name x` has nothing to hand them to, and
     // arguments that reach nothing are the silence this tool exists against.
     return ShowUsage(
-      '`$mode` does not run anything, so there is nothing for the arguments '
-      'after `--` to be arguments to',
+      '`${mode.flag}` does not run anything, so there is nothing for the '
+      'arguments after `--` to be arguments to',
     );
   }
 
-  if (mode == '--list') {
-    return operands.isEmpty
-        ? ListTasks(gate)
-        : ShowUsage(
-            '`--list` takes no task name — to narrow it, write '
-            '`--list --gate <name>`, and it was given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--version') {
-    return operands.isEmpty
-        ? const ShowVersion()
-        : ShowUsage(
-            '`--version` says which engine this is and takes nothing else, '
-            'and it was given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--emit-schema') {
-    return operands.isEmpty
-        ? const EmitSchema()
-        : ShowUsage(
-            '`--emit-schema` describes the file format and takes nothing '
-            'else, and it was given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--check-schema') {
-    return operands.length == 1
-        ? CheckSchema(operands.single)
-        : ShowUsage(
-            operands.isEmpty
-                ? '`--check-schema` compares one file with the schema this '
-                      'engine emits — write its path after it'
-                : '`--check-schema` compares one file, and it was given '
-                      '${operands.length}',
-          );
-  }
-
-  if (mode == '--names') {
-    return operands.isEmpty
-        ? const ListNames()
-        : ShowUsage(
-            '`--names` lists the whole file and takes no name, and it was '
-            'given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--completion') {
-    if (operands.length != 1) {
-      return ShowUsage(
-        '`--completion` writes the script for one shell — '
-        '${_shells()}',
-      );
-    }
-    final shell = operands.single;
-    return completionShells.contains(shell)
-        ? ShowCompletion(shell)
-        : ShowUsage(
-            '`--completion $shell` is not a shell it writes for — '
-            '${_shells()}',
-          );
-  }
-
-  if (mode == '--check-ci') {
-    return operands.isEmpty
-        ? const CheckCi()
-        : ShowUsage(
-            '`--check-ci` checks the whole workflow and takes no name, and it '
-            'was given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--validate') {
-    return operands.isEmpty
-        ? const Validate()
-        : ShowUsage(
-            '`--validate` checks the whole file and takes no task name, and '
-            'it was given `${operands.first}`',
-          );
-  }
-
-  if (mode == '--why') {
-    return operands.length == 1
-        ? WhyTask(operands.single)
-        : const ShowUsage('`--why` needs the name of one task');
-  }
-
-  if (mode == '--graph') {
-    return switch (operands) {
+  final operands = words.operands;
+  return switch (mode) {
+    null => _runRequest(words),
+    Mode.list =>
+      operands.isEmpty
+          ? ListTasks(words.gate)
+          : ShowUsage(
+              '`--list` takes no task name — to narrow it, write '
+              '`--list --gate <name>`, and it was given `${operands.first}`',
+            ),
+    Mode.version =>
+      operands.isEmpty
+          ? const ShowVersion()
+          : ShowUsage(
+              '`--version` says which engine this is and takes nothing else, '
+              'and it was given `${operands.first}`',
+            ),
+    Mode.emitSchema =>
+      operands.isEmpty
+          ? const EmitSchema()
+          : ShowUsage(
+              '`--emit-schema` describes the file format and takes nothing '
+              'else, and it was given `${operands.first}`',
+            ),
+    Mode.checkSchema =>
+      operands.length == 1
+          ? CheckSchema(operands.single)
+          : ShowUsage(
+              operands.isEmpty
+                  ? '`--check-schema` compares one file with the schema this '
+                        'engine emits — write its path after it'
+                  : '`--check-schema` compares one file, and it was given '
+                        '${operands.length}',
+            ),
+    Mode.names =>
+      operands.isEmpty
+          ? const ListNames()
+          : ShowUsage(
+              '`--names` lists the whole file and takes no name, and it was '
+              'given `${operands.first}`',
+            ),
+    Mode.completion => _completionRequest(operands),
+    Mode.checkCi =>
+      operands.isEmpty
+          ? const CheckCi()
+          : ShowUsage(
+              '`--check-ci` checks the whole workflow and takes no name, and '
+              'it was given `${operands.first}`',
+            ),
+    Mode.validate =>
+      operands.isEmpty
+          ? const Validate()
+          : ShowUsage(
+              '`--validate` checks the whole file and takes no task name, and '
+              'it was given `${operands.first}`',
+            ),
+    Mode.why =>
+      operands.length == 1
+          ? WhyTask(operands.single)
+          : const ShowUsage('`--why` needs the name of one task'),
+    Mode.graph => switch (operands) {
       [] => const ShowGraph(),
       [final name] => ShowGraph(name),
       _ => ShowUsage(
@@ -605,22 +617,42 @@ Request parseArguments(
         'none, and it was given '
         '${operands.map((o) => '`$o`').join(' and ')}',
       ),
-    };
-  }
+    },
+    Mode.gateMembers =>
+      operands.length == 1
+          ? GateMembers(operands.single)
+          : const ShowUsage('`--gate-members` needs the name of one gate set'),
+    Mode.dryRun =>
+      operands.length == 1
+          ? DryRunTask(
+              operands.single,
+              words.passed,
+              Map.unmodifiable(words.only),
+            )
+          : const ShowUsage('`--dry-run` needs one task to resolve'),
+  };
+}
 
-  if (mode == '--gate-members') {
-    return operands.length == 1
-        ? GateMembers(operands.single)
-        : const ShowUsage('`--gate-members` needs the name of one gate set');
+Request _completionRequest(List<String> operands) {
+  if (operands.length != 1) {
+    return ShowUsage(
+      '`--completion` writes the script for one shell — '
+      '${_shells()}',
+    );
   }
+  final shell = operands.single;
+  return completionShells.contains(shell)
+      ? ShowCompletion(shell)
+      : ShowUsage(
+          '`--completion $shell` is not a shell it writes for — '
+          '${_shells()}',
+        );
+}
 
-  if (mode == '--dry-run') {
-    return operands.length == 1
-        ? DryRunTask(operands.single, passed, Map.unmodifiable(only))
-        : const ShowUsage('`--dry-run` needs one task to resolve');
-  }
-
-  if (operands.isEmpty && separated) {
+/// The run the [words] ask for, where they name no mode.
+Request _runRequest(_Words words) {
+  final operands = words.operands;
+  if (operands.isEmpty && words.separated) {
     return const ShowUsage(
       'the arguments after `--` belong to one task, and no task was named',
     );
@@ -639,11 +671,11 @@ Request parseArguments(
   return operands.length == 1
       ? RunTask(
           operands.single,
-          arguments: passed,
-          keepGoing: keepGoing,
-          concurrency: concurrency,
-          only: Map.unmodifiable(only),
-          report: report,
+          arguments: words.passed,
+          keepGoing: words.keepGoing,
+          concurrency: words.concurrency,
+          only: Map.unmodifiable(words.only),
+          report: words.report,
         )
       : ShowUsage(
           'xtask runs one task at a time, and it was given '
@@ -682,11 +714,9 @@ Request parseArguments(
         rest.removeAt(0);
       }
     } else if (runOptionsTakingAValue.contains(argument)) {
-      if (rest.isNotEmpty && !rest.first.startsWith('-')) {
-        final value = rest.removeAt(0);
-        if (argument == '--report') {
-          path = value;
-        }
+      final value = _valueOf(argument, argument, rest);
+      if (argument == '--report') {
+        path = value ?? path;
       }
     } else if (modes.contains(argument) ||
         modes.any((name) => argument.startsWith('$name='))) {
@@ -704,17 +734,31 @@ Request parseArguments(
   );
 }
 
-/// [written] split into patterns at each comma outside braces.
+/// [written] split into patterns at each comma a glob would not read as part
+/// of one.
 ///
 /// **Not at every comma**, because a glob set's own patterns take braces and
 /// `--only` reads the same patterns: `packages/{core,cli}` is one pattern
-/// for two packages, and split at its comma it was two broken ones.
+/// for two packages, and split at its comma it was two broken ones. A class
+/// (`[,;]`) and an escape (`\,`) hold a comma the same way.
 List<String> _patterns(String written) {
   final patterns = <String>[];
   var depth = 0;
+  var inClass = false;
   var start = 0;
   for (var at = 0; at < written.length; at++) {
-    switch (written[at]) {
+    final character = written[at];
+    if (character == r'\') {
+      at++;
+      continue;
+    }
+    if (inClass) {
+      inClass = character != ']';
+      continue;
+    }
+    switch (character) {
+      case '[':
+        inClass = true;
       case '{':
         depth++;
       case '}' when depth > 0:

@@ -16,6 +16,8 @@
   set, instead of refusing `>>` and the file name as extra task names.
 - `--check-ci` no longer reports a step as a command for `|`, `;` or `&&`
   inside a quoted argument.
+- `--only` no longer splits a pattern at a comma inside `[...]` or after a
+  `\`, which left two halves refused as not a valid pattern.
 
 ## 0.6.0
 
