@@ -3185,6 +3185,99 @@ void main() {
       ],
     });
 
+    test('notes are read before the upload, and what was read then is what '
+        'is published', () async {
+      final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+      _writeValidIpa(ipa);
+      final changelog = File(p.join(tempRoot.path, 'CHANGELOG.md'))
+        ..writeAsStringSync('## 1.2.3\n\nread before the upload\n');
+      final f = recorded((req) async {
+        if (req.uri.path == '/v1/builds') {
+          return validBuild();
+        }
+        if (req.uri.path == '/v1/apps/123456789/appStoreVersions') {
+          return _jsonResponse({
+            'data':
+                req.uri.queryParameters.containsKey(
+                  'filter[appVersionState]',
+                )
+                ? <Object?>[]
+                : [
+                    _appVersion('v-old', '1.0.0', 'READY_FOR_DISTRIBUTION'),
+                    _appVersion('ok', '1.2.3', 'PREPARE_FOR_SUBMISSION'),
+                  ],
+          });
+        }
+        return req.method == 'GET'
+            ? _jsonResponse({'data': <Object?>[]})
+            : null;
+      });
+      final logs = <String>[];
+      final code = await uploadToAppStore(
+        makeContext(
+          logs: logs,
+          onRun: (argv, {env}) async {
+            if (argv.contains('altool')) {
+              changelog.deleteSync();
+            }
+            return ExitCode.success;
+          },
+        ),
+        uploadApp,
+        artifactPath: ipa.path,
+        version: const AppVersion(versionName: '1.2.3', buildNumber: 42),
+        testFlight: const TestFlightOptions(
+          releaseNotes: ChangelogReleaseNotes(),
+          waits: [Duration.zero],
+        ),
+        appStoreRelease: const AppStoreReleaseOptions(
+          releaseNotes: ChangelogReleaseNotes(),
+        ),
+        host: ShipHost.fake(isMacOS: true),
+        connection: AscConnection(
+          transport: checkedAsc(f.transport),
+          jwtSigner: _FakeJwtSigner(),
+          sleep: (_) async {},
+        ),
+      );
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(
+        [
+          for (final body in f.bodies)
+            if (body case {
+              'data': {'attributes': {'whatsNew': final String text}},
+            })
+              text,
+        ],
+        ['read before the upload', 'read before the upload'],
+      );
+    });
+
+    test('notes passed in are published instead of the configured source, '
+        'and are held to the limit', () async {
+      final f = recorded(
+        (req) async =>
+            req.method == 'GET' ? _jsonResponse({'data': <Object?>[]}) : null,
+      );
+      Future<void> configure(String text) =>
+          makeReleaseClient(f.transport).configureTestFlight(
+            makeContext(),
+            buildId: 'build-1',
+            version: '1.0.0',
+            options: const TestFlightOptions(
+              releaseNotes: ChangelogReleaseNotes(),
+            ),
+            notes: LocalizedNotes({'de-DE': text}),
+          );
+      await expectLater(
+        configure('x' * (appStoreReleaseNotesMaxChars + 1)),
+        throwsA(isA<ShipException>()),
+      );
+      expect(f.requests, isEmpty);
+      await configure('de');
+      expect(f.bodies.last, containsPair('data', contains('attributes')));
+    });
+
     Future<int> run(
       VerbContext context,
       ShipHttpTransport transport, {

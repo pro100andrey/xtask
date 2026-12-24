@@ -14,6 +14,7 @@ import '../release_notes.dart';
 import '../secret.dart';
 import '../version.dart';
 import 'client.dart';
+import 'localizations.dart';
 
 /// Uploads an iOS `.ipa` or macOS `.pkg` artifact to App Store Connect via
 /// `xcrun altool` using an ephemeral scratch `.p8` key, and optionally runs
@@ -106,6 +107,8 @@ typedef _Upload = ({
   bool needsPostUpload,
   bool? complianceAnswer,
   bool complianceRequired,
+  LocalizedNotes? testFlightNotes,
+  LocalizedNotes? appStoreNotes,
 });
 
 /// The App Store Connect client of one upload, made when first asked for, with
@@ -220,35 +223,26 @@ Future<_Upload> _preflight(
     );
   }
 
-  // Pre-flight release notes validation BEFORE uploading binary (skipped
-  // when validateOnly is true / no post-upload steps will run).
+  // Release notes are read and checked BEFORE uploading the binary, and what
+  // was read is what gets published (skipped when validateOnly is true / no
+  // post-upload steps will run).
+  LocalizedNotes? testFlightNotes;
+  LocalizedNotes? appStoreNotes;
   if (needsPostUpload) {
     final notesVersion =
         effectiveVersion?.versionName ?? verification.shortVersion ?? '';
-    if (testFlight?.releaseNotes case final tfNotes?) {
-      final loaded = await loadReleaseNotes(
-        context,
-        tfNotes,
-        version: notesVersion,
-      );
-      assertValidReleaseNotes(
-        loaded,
-        maxChars: appStoreReleaseNotesMaxChars,
-        storeName: 'TestFlight',
-      );
-    }
-    if (appStoreRelease?.releaseNotes case final asNotes?) {
-      final loaded = await loadReleaseNotes(
-        context,
-        asNotes,
-        version: notesVersion,
-      );
-      assertValidReleaseNotes(
-        loaded,
-        maxChars: appStoreReleaseNotesMaxChars,
-        storeName: 'App Store',
-      );
-    }
+    testFlightNotes = await storeNotes(
+      context,
+      testFlight?.releaseNotes,
+      version: notesVersion,
+      storeName: 'TestFlight',
+    );
+    appStoreNotes = await storeNotes(
+      context,
+      appStoreRelease?.releaseNotes,
+      version: notesVersion,
+      storeName: 'App Store',
+    );
   }
 
   final resolvedKey = await resolveAscApiKey(
@@ -300,6 +294,8 @@ Future<_Upload> _preflight(
     // An answer in the `.ipa`'s Info.plist is App Store Connect's to read.
     complianceRequired:
         complianceRequired && verification.usesNonExemptEncryption == null,
+    testFlightNotes: testFlightNotes,
+    appStoreNotes: appStoreNotes,
   );
 }
 
@@ -442,6 +438,7 @@ Future<int> _postUpload(
         options: tfOptions,
         version: version.versionName,
         appId: appId,
+        notes: upload.testFlightNotes,
       );
     }
 
@@ -454,6 +451,7 @@ Future<int> _postUpload(
         version: shortVersion,
         options: releaseOptions,
         releaseNotesVersion: version.versionName,
+        notes: upload.appStoreNotes,
         sleep: connection.sleep,
       );
     }

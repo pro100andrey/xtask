@@ -75,6 +75,9 @@ mixin AscVersions {
   /// absent, updates localized `whatsNew`, and optionally submits a
   /// `reviewSubmissions` record idempotently when
   /// [AppStoreReleaseOptions.submitForReview] is `true` (`false` by default).
+  ///
+  /// [notes] are release notes the caller has read already; they are published
+  /// in place of [AppStoreReleaseOptions.releaseNotes], which is not read.
   Future<AppStoreReleaseResult> prepareAppStoreRelease(
     VerbContext context, {
     required String appId,
@@ -83,6 +86,7 @@ mixin AscVersions {
     required String version,
     required AppStoreReleaseOptions options,
     String? releaseNotesVersion,
+    LocalizedNotes? notes,
     Future<void> Function(Duration delay)? sleep,
   }) async {
     final safeAppId = validateResourceId(appId, 'appId');
@@ -95,19 +99,13 @@ mixin AscVersions {
       );
     }
 
-    LocalizedNotes? notes;
-    if (options.releaseNotes case final notesSource?) {
-      notes = await loadReleaseNotes(
-        context,
-        notesSource,
-        version: releaseNotesVersion ?? trimmedVersion,
-      );
-      assertValidReleaseNotes(
-        notes,
-        maxChars: appStoreReleaseNotesMaxChars,
-        storeName: 'App Store',
-      );
-    }
+    final whatsNew = await storeNotes(
+      context,
+      options.releaseNotes,
+      version: releaseNotesVersion ?? trimmedVersion,
+      storeName: 'App Store',
+      loaded: notes,
+    );
 
     final existingVersions = await api.getPaginated(
       context,
@@ -256,7 +254,7 @@ mixin AscVersions {
     // Codemagic, the first version is the only one the app has for the
     // platform.
     var skipNotes = false;
-    if (notes != null && notes.isNotEmpty) {
+    if (whatsNew != null && whatsNew.isNotEmpty) {
       final knownVersions = await api.getJson(
         context,
         '/apps/$safeAppId/appStoreVersions',
@@ -272,7 +270,7 @@ mixin AscVersions {
       }
     }
 
-    if (notes != null && notes.isNotEmpty && !skipNotes) {
+    if (whatsNew != null && whatsNew.isNotEmpty && !skipNotes) {
       await upsertLocalizations(
         context,
         api,
@@ -281,7 +279,7 @@ mixin AscVersions {
         parentId: versionId,
         relationship: 'appStoreVersion',
         idLabel: 'appStoreVersionLocalizationId',
-        notes: notes,
+        notes: whatsNew,
       );
     }
 

@@ -27,6 +27,9 @@ mixin AscTestFlight {
   /// matched by either beta group ID or group name via `GET /v1/betaGroups`.
   /// When [appId] is omitted, entries are used directly as beta group IDs.
   ///
+  /// [notes] are release notes the caller has read already; they are published
+  /// in place of [TestFlightOptions.releaseNotes], which is not read.
+  ///
   /// The export-compliance answer is not handled here; call
   /// `ensureExportCompliance` first.
   Future<void> configureTestFlight(
@@ -35,20 +38,19 @@ mixin AscTestFlight {
     required TestFlightOptions options,
     required String version,
     String? appId,
+    LocalizedNotes? notes,
   }) async {
     final safeBuildId = validateResourceId(buildId, 'buildId');
 
-    LocalizedNotes? notes;
-    if (options.releaseNotes case final notesSource?) {
-      notes = await loadReleaseNotes(context, notesSource, version: version);
-      assertValidReleaseNotes(
-        notes,
-        maxChars: appStoreReleaseNotesMaxChars,
-        storeName: 'TestFlight',
-      );
-    }
+    final whatsNew = await storeNotes(
+      context,
+      options.releaseNotes,
+      version: version,
+      storeName: 'TestFlight',
+      loaded: notes,
+    );
 
-    if (notes != null && notes.isNotEmpty) {
+    if (whatsNew != null && whatsNew.isNotEmpty) {
       await upsertLocalizations(
         context,
         api,
@@ -57,7 +59,7 @@ mixin AscTestFlight {
         parentId: safeBuildId,
         relationship: 'build',
         idLabel: 'betaBuildLocalizationId',
-        notes: notes,
+        notes: whatsNew,
       );
     }
 

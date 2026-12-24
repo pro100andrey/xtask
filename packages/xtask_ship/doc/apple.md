@@ -174,7 +174,8 @@ which answers `4`.
 
 Before the upload, release notes are checked against the App Store's
 4,000-character limit, and the version and the artifact's type against the
-platform; either refuses with `2`.
+platform; either refuses with `2`. The notes are read then, once: a file
+changed or removed during the upload does not change what is published.
 
 Once the upload has happened, it cannot be repeated: App Store Connect
 refuses a build number it has seen. Every failure after it answers `4`, and

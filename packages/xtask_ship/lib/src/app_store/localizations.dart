@@ -8,6 +8,31 @@ import '../asc_auth.dart';
 import '../release_notes.dart';
 import 'json.dart';
 
+/// The notes to publish for [version]: [loaded] if the caller has read them
+/// already, else what [source] holds, or `null` with neither. Either is refused
+/// over App Store Connect's limit, naming [storeName].
+Future<LocalizedNotes?> storeNotes(
+  VerbContext context,
+  ReleaseNotesSource? source, {
+  required String version,
+  required String storeName,
+  LocalizedNotes? loaded,
+}) async {
+  final notes =
+      loaded ??
+      (source == null
+          ? null
+          : await loadReleaseNotes(context, source, version: version));
+  if (notes != null) {
+    assertValidReleaseNotes(
+      notes,
+      maxChars: appStoreReleaseNotesMaxChars,
+      storeName: storeName,
+    );
+  }
+  return notes;
+}
+
 /// Writes [notes] as the `whatsNew` of the [type] localizations of one
 /// resource, the [parentType] [parentId], which a new localization names as
 /// [relationship]. A locale that has a localization is updated, any other gets
