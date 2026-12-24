@@ -816,7 +816,10 @@ void main() {
           return (exitCode: ExitCode.success, stdout: '', stderr: '');
         },
       );
+      // One file with a backslash in its name, or on Windows `1.zip` in the
+      // directory `app`.
       final asset = File(p.join(root.path, r'app\1.zip'))
+        ..createSync(recursive: true)
         ..writeAsStringSync('x');
       final config = DirectReleaseConfig(
         tag: 'v1.0.0',

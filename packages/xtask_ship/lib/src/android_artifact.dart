@@ -447,6 +447,26 @@ String? findApksignerInAndroidSdk(ShipHost host, {Map<String, String>? env}) {
   return null;
 }
 
+/// [found] under the name its directory lists it by. A disk that ignores case
+/// (macOS, Windows) says `app-prodFree-release.aab` exists when the file is
+/// `app-prodfree-release.aab`, and the name answered goes into logs and
+/// release assets.
+File asNamedOnDisk(File found) {
+  final asked = p.basename(found.path);
+  final names = found.parent
+      .listSync(followLinks: false)
+      .map((e) => p.basename(e.path))
+      .toList();
+  if (!names.contains(asked)) {
+    for (final name in names) {
+      if (name.toLowerCase() == asked.toLowerCase()) {
+        return File(p.join(found.parent.path, name));
+      }
+    }
+  }
+  return found;
+}
+
 /// The `.aab` a bundle build left, or [outputPath] when the caller names it.
 File locateBundleArtifact(
   VerbContext context, {
@@ -517,7 +537,7 @@ File locateBundleArtifact(
     for (final fileName in fileNames) {
       final canonical = File(p.join(dir.path, fileName));
       if (canonical.existsSync()) {
-        return canonical;
+        return asNamedOnDisk(canonical);
       }
     }
   }
@@ -599,7 +619,7 @@ List<File> locateApkArtifacts(
     for (final name in canonicalNames) {
       final candidate = File(p.join(apkDir.path, name));
       if (candidate.existsSync()) {
-        return [candidate];
+        return [asNamedOnDisk(candidate)];
       }
     }
     if (apkDir.existsSync()) {

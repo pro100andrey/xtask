@@ -682,7 +682,7 @@ void main() {
       addTearDown(() => Process.runSync('chmod', ['755', shut.path]));
 
       expect(expandGlob(['src/**/*.dart']), ['src/a.dart']);
-    });
+    }, testOn: '!windows');
 
     test('an excluded directory is not descended into either', () {
       given(['x/test_data/deep/deeper/a.lake']);

@@ -1258,10 +1258,10 @@ void main() {
             r"'/Users/o'\''neil/Library/My Keys/login.keychain-db'",
           ),
         );
-        expect(
-          warnings[1],
-          contains('security delete-keychain $keychainPath'),
-        );
+        // The hint quotes what a shell would not take as it is written, and
+        // the `\` of a Windows path is such a thing.
+        final keychain = Platform.isWindows ? "'$keychainPath'" : keychainPath;
+        expect(warnings[1], contains('security delete-keychain $keychain'));
       }
 
       test('warns with the command to run by hand when it fails', () async {

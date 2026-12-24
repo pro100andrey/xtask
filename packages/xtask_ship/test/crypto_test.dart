@@ -27,17 +27,22 @@ String _bytesToHex(List<int> bytes) {
   return buf.toString();
 }
 
-bool _hasOpenSsl() {
+/// What `openssl version` says, or null where there is no `openssl`.
+String? _openSslVersion() {
   try {
     final result = Process.runSync('openssl', const ['version']);
-    return result.exitCode == 0;
+    return result.exitCode == 0 ? '${result.stdout}' : null;
   } on ProcessException {
-    return false;
+    return null;
   }
 }
 
 void main() {
-  final openSslAvailable = _hasOpenSsl();
+  final openSslVersion = _openSslVersion();
+  final openSslAvailable = openSslVersion != null;
+  // `openssl` of macOS is LibreSSL, whose `rsa` writes PKCS#1 unasked and
+  // refuses the flag OpenSSL 3 needs for it.
+  final libreSsl = openSslVersion?.startsWith('LibreSSL') ?? false;
 
   group('Fastlane match V2 against Ruby OpenSSL', () {
     const passphrase = 'fixture-passphrase';
@@ -79,6 +84,17 @@ void main() {
     test('Ruby decrypts what we encrypt', () async {
       if (!await hasRuby()) {
         markTestSkipped('ruby not installed');
+        return;
+      }
+      final linked = await Process.run('ruby', const [
+        '-ropenssl',
+        '-e',
+        'puts OpenSSL::OPENSSL_LIBRARY_VERSION',
+      ]);
+      if ('${linked.stdout}'.startsWith('LibreSSL')) {
+        markTestSkipped(
+          'ruby is linked with LibreSSL, which refuses GCM `auth_data=`',
+        );
         return;
       }
       final tmp = Directory.systemTemp.createTempSync('match_v2_');
@@ -1352,11 +1368,15 @@ void main() {
             'rsa',
             '-in',
             pkcs8Path,
-            '-traditional',
+            if (!libreSsl) '-traditional',
             '-out',
             pkcs1Path,
           ]).exitCode,
           0,
+        );
+        expect(
+          File(pkcs1Path).readAsStringSync(),
+          startsWith('-----BEGIN RSA PRIVATE KEY-----'),
         );
         expect(
           Process.runSync('openssl', [
@@ -1440,6 +1460,8 @@ void main() {
         final sec1Path = p.join(tmp.path, 'ec_sec1.pem');
         final pubPath = p.join(tmp.path, 'ec_pub.pem');
 
+        // Apple's `.p8` names its curve; LibreSSL spells the parameters out
+        // unless told to do the same.
         expect(
           Process.runSync('openssl', [
             'genpkey',
@@ -1447,6 +1469,8 @@ void main() {
             'EC',
             '-pkeyopt',
             'ec_paramgen_curve:prime256v1',
+            '-pkeyopt',
+            'ec_param_enc:named_curve',
             '-out',
             pkcs8Path,
           ]).exitCode,
@@ -1566,6 +1590,8 @@ void main() {
             'EC',
             '-pkeyopt',
             'ec_paramgen_curve:secp384r1',
+            '-pkeyopt',
+            'ec_param_enc:named_curve',
             '-out',
             p384Path,
           ]).exitCode,
@@ -1573,7 +1599,13 @@ void main() {
         );
         expect(
           () => Es256JwtSigner.fromPem(File(p384Path).readAsStringSync()),
-          throwsA(isA<CryptoException>()),
+          throwsA(
+            isA<CryptoException>().having(
+              (e) => e.message,
+              'message',
+              contains('Unsupported EC curve'),
+            ),
+          ),
         );
       });
 

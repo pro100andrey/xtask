@@ -586,6 +586,29 @@ void main() {
     });
   });
 
+  group('asNamedOnDisk', () {
+    // A disk that ignores case answers `existsSync` for any spelling, which
+    // cannot be had on Linux: the lookup is held here on its own.
+    File named(String name) => File(p.join(root.path, name));
+
+    test('answers with the spelling the directory lists', () {
+      named('app-prodfree-release.aab').writeAsStringSync('x');
+      expect(
+        p.basename(asNamedOnDisk(named('app-prodFree-release.aab')).path),
+        'app-prodfree-release.aab',
+      );
+    });
+
+    test('keeps the spelling asked for when the directory lists it', () {
+      for (final name in ['app-release.aab', 'absent.aab']) {
+        if (name != 'absent.aab') {
+          named(name).writeAsStringSync('x');
+        }
+        expect(p.basename(asNamedOnDisk(named(name)).path), name);
+      }
+    });
+  });
+
   group('buildAndroidApk & androidBuildApk', () {
     test(
       'builds split-per-abi APKs and verifies all generated files',
@@ -1568,12 +1591,14 @@ void main() {
           ExitCode.invalidFile,
         );
         expect(await verb()(tracing()), ExitCode.success);
-        final artifact = p.join(
+        final artifact = p.joinAll([
           root.path,
-          kind == 'apk'
-              ? 'build/app/outputs/flutter-apk/app-release.apk'
-              : 'build/app/outputs/bundle/release/app-release.aab',
-        );
+          ...p.url.split(
+            kind == 'apk'
+                ? 'build/app/outputs/flutter-apk/app-release.apk'
+                : 'build/app/outputs/bundle/release/app-release.aab',
+          ),
+        ]);
         final noArguments =
             '$name takes no positional CLI arguments; configure options in '
             'xtask.dart';
