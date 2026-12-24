@@ -13,6 +13,7 @@ import 'android_signing.dart';
 import 'flutter_build.dart';
 import 'platform.dart';
 import 'secret.dart';
+import 'ship_verb.dart';
 import 'version.dart';
 
 export 'android_signing.dart'
@@ -108,9 +109,8 @@ Verb androidBuildBundle(
   bool fallbackToJarsigner = false,
   String? outputPath,
   ShipHost? host,
-}) => _buildVerb(
-  'androidBuildBundle',
-  (context) => buildAndroidBundle(
+}) => shipVerb('androidBuildBundle', (context) async {
+  final result = await buildAndroidBundle(
     context,
     app,
     version: version,
@@ -123,9 +123,9 @@ Verb androidBuildBundle(
     fallbackToJarsigner: fallbackToJarsigner,
     outputPath: outputPath,
     host: host,
-  ),
-  (result) => 'built Android App Bundle: ${result.artifact.path}',
-);
+  );
+  context.log('built Android App Bundle: ${result.artifact.path}');
+});
 
 /// Builds one or more release Android APKs via `flutter build apk --release`
 /// (optionally passing `--split-per-abi`).
@@ -171,9 +171,8 @@ Verb androidBuildApk(
   bool fallbackToJarsigner = false,
   String? outputPath,
   ShipHost? host,
-}) => _buildVerb(
-  'androidBuildApk',
-  (context) => buildAndroidApk(
+}) => shipVerb('androidBuildApk', (context) async {
+  final result = await buildAndroidApk(
     context,
     app,
     version: version,
@@ -186,12 +185,10 @@ Verb androidBuildApk(
     fallbackToJarsigner: fallbackToJarsigner,
     outputPath: outputPath,
     host: host,
-  ),
-  (result) {
-    final paths = result.artifacts.map((f) => f.path).join(', ');
-    return 'built Android APK(s): $paths';
-  },
-);
+  );
+  final paths = result.artifacts.map((f) => f.path).join(', ');
+  context.log('built Android APK(s): $paths');
+});
 
 /// What `flutter build` is asked to produce.
 enum _Package {
@@ -390,29 +387,6 @@ Future<AndroidBuildResult> _build(
     host: effectiveHost,
   );
 }
-
-/// The `do:` form of a build: no CLI arguments, a refusal is logged and its
-/// exit code returned.
-Verb _buildVerb(
-  String name,
-  Future<AndroidBuildResult> Function(VerbContext context) build,
-  String Function(AndroidBuildResult result) done,
-) => (context) async {
-  if (context.args.isNotEmpty) {
-    context.log(
-      '$name takes no positional CLI arguments; configure options in '
-      'xtask.dart',
-    );
-    return ExitCode.invalidFile;
-  }
-  try {
-    context.log(done(await build(context)));
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
 
 /// The checks a build runs on each file it produced. The two flags are
 /// independent: skipping the archive inspection does not skip the signature.

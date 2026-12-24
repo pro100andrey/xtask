@@ -16,6 +16,7 @@ import 'platform.dart';
 import 'polling.dart';
 import 'release_notes.dart';
 import 'secret.dart';
+import 'ship_verb.dart';
 import 'version.dart';
 import 'windows_config.dart';
 import 'zip.dart';
@@ -1166,25 +1167,19 @@ Verb microsoftStoreUpload({
   ShipHost? host,
   DateTime Function()? now,
   Future<void> Function(Duration delay)? sleep,
-}) => (context) async {
-  try {
-    await uploadToMicrosoftStore(
-      context,
-      target: target,
-      packagePath: packagePath,
-      version: version,
-      client: client,
-      transport: transport,
-      host: host,
-      now: now,
-      sleep: sleep,
-    );
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
+}) => shipVerb('microsoftStoreUpload', (context) async {
+  await uploadToMicrosoftStore(
+    context,
+    target: target,
+    packagePath: packagePath,
+    version: version,
+    client: client,
+    transport: transport,
+    host: host,
+    now: now,
+    sleep: sleep,
+  );
+});
 
 /// Publishes a Win32 installer (`.exe`/`.msi`), `.msix`/`.msixupload` package,
 /// project directory, HTTPS download URL, or flight via the official Microsoft

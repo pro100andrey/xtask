@@ -13,6 +13,7 @@ import '_internal.dart';
 import 'flutter_build.dart';
 import 'platform.dart';
 import 'secret.dart';
+import 'ship_verb.dart';
 import 'version.dart';
 import 'windows_config.dart';
 import 'windows_signing.dart';
@@ -798,30 +799,24 @@ Verb windowsBuildMsix({
   FlutterBuildOptions options = const FlutterBuildOptions(),
   ShipHost? host,
   Directory? kitsRoot,
-}) => (context) async {
-  try {
-    await buildWindowsMsix(
-      context,
-      config: config,
-      outputPath: outputPath,
-      version: version,
-      buildNumber: buildNumber,
-      projectDir: projectDir,
-      bundleDir: bundleDir,
-      runFlutterBuild: runFlutterBuild,
-      packagingTool: packagingTool,
-      signer: signer,
-      verify: verify,
-      options: options,
-      host: host,
-      kitsRoot: kitsRoot,
-    );
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
+}) => shipVerb('windowsBuildMsix', (context) async {
+  await buildWindowsMsix(
+    context,
+    config: config,
+    outputPath: outputPath,
+    version: version,
+    buildNumber: buildNumber,
+    projectDir: projectDir,
+    bundleDir: bundleDir,
+    runFlutterBuild: runFlutterBuild,
+    packagingTool: packagingTool,
+    signer: signer,
+    verify: verify,
+    options: options,
+    host: host,
+    kitsRoot: kitsRoot,
+  );
+});
 
 /// Builds a Windows `.exe` or `.msi` installer using Inno Setup (`ISCC.exe`)
 /// or WiX Toolset (`wix build`), optionally signing [binariesToSign] before
@@ -1083,23 +1078,17 @@ Verb windowsBuildInstaller({
   bool? verifySignature,
   ShipHost? host,
   Directory? kitsRoot,
-}) => (context) async {
-  try {
-    await buildWindowsInstaller(
-      context,
-      installer: installer,
-      signer: signer,
-      binariesToSign: binariesToSign,
-      verifySignature: verifySignature,
-      host: host,
-      kitsRoot: kitsRoot,
-    );
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
+}) => shipVerb('windowsBuildInstaller', (context) async {
+  await buildWindowsInstaller(
+    context,
+    installer: installer,
+    signer: signer,
+    binariesToSign: binariesToSign,
+    verifySignature: verifySignature,
+    host: host,
+    kitsRoot: kitsRoot,
+  );
+});
 
 /// Inspects and validates a built Windows release artifact (`.msix`,
 /// `.msixbundle`, `.exe`, or `.msi`).

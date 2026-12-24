@@ -204,6 +204,7 @@ export 'src/secret.dart'
         materializeSecretFile,
         resolveSecretBytes,
         resolveSecretString;
+export 'src/ship_verb.dart' show shipVerb;
 export 'src/version.dart'
     show
         AppVersion,

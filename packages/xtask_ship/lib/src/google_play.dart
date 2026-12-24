@@ -19,6 +19,7 @@ import 'http_transport.dart';
 import 'platform.dart';
 import 'release_notes.dart';
 import 'secret.dart';
+import 'ship_verb.dart';
 import 'version.dart';
 import 'zip.dart';
 
@@ -1254,30 +1255,22 @@ Verb googlePlayUpload({
   ShipHttpTransport? transport,
   Future<void> Function(GooglePlayUploadResult result)? onCommitted,
   ShipHost? host,
-}) => (context) async {
-  final String resolvedBundle;
-  if (bundlePath != null) {
-    if (context.args.isNotEmpty) {
-      context.log(
-        'googlePlayUpload already has a configured `bundlePath` and accepts '
-        'no extra positional CLI arguments',
+}) => shipVerb(
+  'googlePlayUpload',
+  maxArguments: bundlePath == null ? 1 : 0,
+  (context) async {
+    final bundle =
+        bundlePath ?? (context.args.isEmpty ? null : context.args.first);
+    if (bundle == null) {
+      throw const ShipException(
+        'give the path to the `.aab` Android App Bundle to upload',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
-    resolvedBundle = bundlePath;
-  } else {
-    if (context.args.length != 1) {
-      context.log('give the path to the `.aab` Android App Bundle to upload');
-      return ExitCode.invalidFile;
-    }
-    resolvedBundle = context.args.first;
-  }
-
-  try {
     final result = await uploadToGooglePlay(
       context,
       target: target,
-      bundlePath: resolvedBundle,
+      bundlePath: bundle,
       version: version,
       client: client,
       transport: transport,
@@ -1295,12 +1288,8 @@ Verb googlePlayUpload({
       '${result.versionCode} on track `${result.track.name}` '
       '(status: ${result.status.apiValue}, edit: ${result.editId})',
     );
-    return ExitCode.success;
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
-};
+  },
+);
 
 _ParsedServiceAccount _parseServiceAccountJson(
   String rawJson, {
