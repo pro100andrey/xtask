@@ -80,29 +80,6 @@ ${teamIds.map((id) => '    <string>$id</string>').join('\n')}
 ''';
 }
 
-String _profileJson({
-  String uuid = '11111111-2222-3333-4444-555555555555',
-  String name = 'Example App Store Profile',
-  List<String> teamIds = const ['TEAM123456'],
-  List<String> appIdPrefixes = const ['TEAM123456'],
-  String expirationDate = '2028-06-01T12:00:00Z',
-  Map<String, Object?>? entitlements,
-  List<String>? platforms,
-}) => jsonEncode({
-  'UUID': uuid,
-  'Name': name,
-  'TeamIdentifier': teamIds,
-  'ApplicationIdentifierPrefix': appIdPrefixes,
-  'ExpirationDate': expirationDate,
-  'Entitlements':
-      entitlements ??
-      const <String, Object?>{
-        'application-identifier': 'TEAM123456.com.example.app',
-        'get-task-allow': false,
-      },
-  'Platform': ?platforms,
-});
-
 void main() {
   late Directory tempRoot;
   late Directory fakeHome;
@@ -185,15 +162,9 @@ void main() {
     },
   );
 
-  group('ProvisioningProfileInfo & parseProvisioningProfileJson', () {
-    test('parses iOS profile JSON and strips TeamID prefix', () {
-      final info = parseProvisioningProfileJson(_profileJson());
-      expect(info.uuid, '11111111-2222-3333-4444-555555555555');
-      expect(info.name, 'Example App Store Profile');
-      expect(info.teamIds, ['TEAM123456']);
-      expect(info.bundleIdPattern, 'com.example.app');
-      expect(info.expirationDate, DateTime.utc(2028, 6, 1, 12));
-      expect(info.entitlements['get-task-allow'], isFalse);
+  group('ProvisioningProfileInfo', () {
+    test('matches an exact bundle ID and expires at its expiration date', () {
+      final info = parseProvisioningProfilePlist(_profilePlistXml());
       expect(info.fileExtension, 'mobileprovision');
       expect(info.matchesBundleId('com.example.app'), isTrue);
       expect(info.matchesBundleId('com.example.other'), isFalse);
@@ -202,36 +173,21 @@ void main() {
       expect(info.isExpiredAt(DateTime.utc(2028, 6, 2)), isTrue);
     });
 
-    test('parses macOS profile with wildcard bundle ID and provisionprofile '
-        'extension', () {
-      final info = parseProvisioningProfileJson(
-        _profileJson(
-          platforms: const ['OSX'],
-          entitlements: const {
-            'com.apple.application-identifier': 'TEAM123456.com.example.*',
-          },
-        ),
+    test('matches the bundle IDs a wildcard covers', () {
+      final info = parseProvisioningProfilePlist(
+        _profilePlistXml(appIdValue: 'TEAM123456.com.example.*'),
       );
-      expect(info.fileExtension, 'provisionprofile');
-      expect(info.bundleIdPattern, 'com.example.*');
       expect(info.matchesBundleId('com.example.desktop'), isTrue);
       expect(info.matchesBundleId('com.example.desktop.helper'), isTrue);
       expect(info.matchesBundleId('org.other.app'), isFalse);
     });
 
-    test('rejects malformed JSON or missing required keys', () {
+    test('refuses an expiration date that is not a date', () {
       expect(
-        () => parseProvisioningProfileJson('not-json'),
-        throwsFormatException,
-      );
-      expect(() => parseProvisioningProfileJson('[]'), throwsFormatException);
-      expect(
-        () => parseProvisioningProfileJson('{"Name":"A"}'),
-        throwsFormatException,
-      );
-      expect(
-        () => parseProvisioningProfileJson(
-          '{"UUID":"1","Name":"A","ExpirationDate":"bad-date"}',
+        () => parseProvisioningProfilePlist(
+          '<plist><dict><key>UUID</key><string>1</string>'
+          '<key>Name</key><string>A</string>'
+          '<key>ExpirationDate</key><string>bad-date</string></dict></plist>',
         ),
         throwsFormatException,
       );
@@ -596,7 +552,6 @@ void main() {
 
           expect(session.teamId, 'TEAM123456');
           expect(session.signingIdentity, config.signingIdentity);
-          expect(session.installerIdentity, config.installerIdentity);
           expect(session.profiles, hasLength(1));
           expect(session.profiles.single.uuid, profileUuid);
 

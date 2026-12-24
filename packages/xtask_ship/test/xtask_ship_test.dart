@@ -211,7 +211,7 @@ version: 2.3.4+56
         CertMetadata(
           id: 'dist-key',
           platform: VaultPlatform.apple,
-          kind: VaultEntryKind.applePrivateKey,
+          kind: VaultEntryKind.appleCertificate,
           identifier: 'com.example.demo',
           displayName: 'Demo Distribution Key',
           expiresAt: DateTime.utc(2099),

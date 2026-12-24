@@ -8,6 +8,5 @@ export 'apple/provisioning_profile.dart'
     show
         ProvisioningProfileInfo,
         inspectProvisioningProfile,
-        parseProvisioningProfileJson,
         parseProvisioningProfilePlist;
 export 'apple/signing_session.dart' show AppleSigningSession, withAppleSigning;

@@ -43,8 +43,7 @@ final class MicrosoftStoreUploadResult {
     required this.applicationId,
     required this.submissionId,
     required this.packageFileName,
-    required this.committed,
-    this.finalStatus,
+    required this.finalStatus,
   });
 
   /// Partner Center application Store ID.
@@ -56,13 +55,10 @@ final class MicrosoftStoreUploadResult {
   /// Package filename uploaded inside the `.msixupload` archive.
   final String packageFileName;
 
-  /// Whether `POST /submissions/{id}/commit` completed.
-  final bool committed;
-
   /// The last status read after the commit: the certification outcome when
   /// `waitForCertification` was `true`, otherwise the first status after the
   /// Store finished taking the commit.
-  final MicrosoftStoreSubmissionStatus? finalStatus;
+  final MicrosoftStoreSubmissionStatus finalStatus;
 }
 
 /// Uploads [packagePath] (`.msix`, `.msixbundle`, `.appx`, `.appxbundle`, or
@@ -537,8 +533,7 @@ Future<MicrosoftStoreUploadResult> _awaitSubmission(
       applicationId: safeAppId,
       submissionId: submissionId,
       packageFileName: packageFileName,
-      committed: true,
-      finalStatus: pollResult.value,
+      finalStatus: pollResult.value!,
     );
   }
 

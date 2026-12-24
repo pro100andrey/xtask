@@ -1,7 +1,6 @@
 /// Provisioning profiles: parsing and inspection.
 library;
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -117,27 +116,6 @@ ProvisioningProfileInfo parseProvisioningProfilePlist(String xml) {
   if (decoded is! Map<String, Object?>) {
     throw const FormatException(
       'provisioning profile plist must decode to a dictionary',
-    );
-  }
-  return _parseProvisioningProfileMap(decoded);
-}
-
-/// Parses a JSON representation of a decoded Apple provisioning profile plist.
-///
-/// Throws a [FormatException] when [json] is not a JSON object or is missing
-/// required fields (`UUID`, `Name`, `ExpirationDate`).
-ProvisioningProfileInfo parseProvisioningProfileJson(String json) {
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(json);
-  } on FormatException catch (error) {
-    throw FormatException(
-      'provisioning profile JSON is malformed: ${error.message}',
-    );
-  }
-  if (decoded is! Map<String, Object?>) {
-    throw const FormatException(
-      'provisioning profile JSON must decode to an object',
     );
   }
   return _parseProvisioningProfileMap(decoded);

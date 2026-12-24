@@ -110,7 +110,7 @@ void main() {
       );
 
       expect(calls, 2);
-      expect(result.isPending, isTrue);
+      expect(result.outcome, PollOutcome.pending);
       expect(result.timedOut, isTrue);
       expect(result.interrupted, isFalse);
       expect(result.message, 'still processing');
@@ -133,7 +133,7 @@ void main() {
         },
       );
       expect(calls, 0);
-      expect(empty.isPending, isTrue);
+      expect(empty.outcome, PollOutcome.pending);
       expect(empty.timedOut, isTrue);
 
       await expectLater(
@@ -176,7 +176,7 @@ void main() {
         stopwatch.stop();
 
         expect(calls, 0);
-        expect(result.isPending, isTrue);
+        expect(result.outcome, PollOutcome.pending);
         expect(result.interrupted, isTrue);
         expect(result.timedOut, isFalse);
         expect(

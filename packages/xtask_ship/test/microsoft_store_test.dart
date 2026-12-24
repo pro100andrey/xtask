@@ -680,8 +680,7 @@ void main() {
         expect(result.applicationId, '9NBLGGH4R315');
         expect(result.submissionId, 'sub-42');
         expect(result.packageFileName, 'MyApp_1.4.0.0_x64.msix');
-        expect(result.committed, isTrue);
-        expect(result.finalStatus?.isPublished, isTrue);
+        expect(result.finalStatus.isPublished, isTrue);
 
         // Verify exact request order.
         expect(requests, [
@@ -831,8 +830,8 @@ void main() {
         expect(capturedPut!['targetPublishMode'], 'Manual');
         expect(capturedPut!.containsKey('targetPublishDate'), isTrue);
         expect(capturedPut!['targetPublishDate'], isNull);
-        expect(manualResult.finalStatus?.isPendingPublication, isTrue);
-        expect(manualResult.finalStatus?.isPublished, isFalse);
+        expect(manualResult.finalStatus.isPendingPublication, isTrue);
+        expect(manualResult.finalStatus.isPublished, isFalse);
 
         // 2. Immediate publishMode: PendingPublication is still pending, so
         // polling times out with ExitCode.continuationFailed rather than
@@ -1692,7 +1691,7 @@ void main() {
         taken.transport,
       );
       expect(
-        (takenResult! as MicrosoftStoreUploadResult).finalStatus?.status,
+        (takenResult! as MicrosoftStoreUploadResult).finalStatus.status,
         'PreProcessing',
       );
       expect(taken.calls, isNot(contains(deleteCall)));

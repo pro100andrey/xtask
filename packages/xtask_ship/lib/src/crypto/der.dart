@@ -73,9 +73,6 @@ final class Asn1Element {
 
   /// Total encoded byte length (tag + length + value).
   final int totalLength;
-
-  /// Whether the constructed bit (0x20) is set on [tag].
-  bool get isConstructed => (tag & 0x20) != 0;
 }
 
 const _tagInteger = 0x02;

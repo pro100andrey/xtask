@@ -23,7 +23,6 @@ final class AppleSigningSession {
     required List<ProvisioningProfileInfo> profiles,
     this.teamId,
     this.signingIdentity,
-    this.installerIdentity,
   }) : installedProfilePaths = List.unmodifiable(installedProfilePaths),
        profiles = List.unmodifiable(profiles);
 
@@ -42,10 +41,6 @@ final class AppleSigningSession {
 
   /// Optional code signing identity from [AppleSigningConfig.signingIdentity].
   final String? signingIdentity;
-
-  /// Optional macOS installer signing identity from
-  /// [AppleSigningConfig.installerIdentity].
-  final String? installerIdentity;
 
   @override
   String toString() =>
@@ -160,7 +155,6 @@ Future<T> withAppleSigning<T>(
           installedProfilePaths: installation.installedPaths,
           profiles: profiles,
           signingIdentity: config.signingIdentity,
-          installerIdentity: config.installerIdentity,
         ),
       );
     } finally {

@@ -20,9 +20,6 @@ enum VaultEntryKind {
   /// DER-encoded Apple X.509 signing certificate (`.cer`).
   appleCertificate,
 
-  /// Apple signing private key (`.key`) or PKCS#12 bundle (`.p12`).
-  applePrivateKey,
-
   /// Apple provisioning profile (`.mobileprovision` or `.provisionprofile`).
   appleProfile,
 
@@ -31,9 +28,6 @@ enum VaultEntryKind {
 
   /// Windows code-signing certificate bundle (`.pfx`).
   windowsPfx,
-
-  /// Sidecar JSON metadata entry (`.meta.json`).
-  metadata,
 }
 
 /// Strict, JSON-serializable sidecar metadata describing a certificate,
@@ -192,31 +186,6 @@ final class CertMetadata {
     if (teamId != null) 'teamId': teamId,
     if (extra.isNotEmpty) 'extra': Map<String, String>.of(extra),
   };
-
-  /// Returns a copy of this metadata with selected fields updated.
-  CertMetadata copyWith({
-    String? id,
-    VaultPlatform? platform,
-    VaultEntryKind? kind,
-    String? identifier,
-    String? displayName,
-    String? serialNumber,
-    String? sha256Fingerprint,
-    DateTime? expiresAt,
-    String? teamId,
-    Map<String, String>? extra,
-  }) => CertMetadata(
-    id: id ?? this.id,
-    platform: platform ?? this.platform,
-    kind: kind ?? this.kind,
-    identifier: identifier ?? this.identifier,
-    displayName: displayName ?? this.displayName,
-    serialNumber: serialNumber ?? this.serialNumber,
-    sha256Fingerprint: sha256Fingerprint ?? this.sha256Fingerprint,
-    expiresAt: expiresAt ?? this.expiresAt,
-    teamId: teamId ?? this.teamId,
-    extra: extra ?? this.extra,
-  );
 
   @override
   bool operator ==(Object other) {

@@ -72,10 +72,6 @@ void main() {
       expect(decoded.hashCode, original.hashCode);
       expect(decoded.expiresAt?.isUtc, isTrue);
       expect(decoded.extra, const {'certificateType': 'DISTRIBUTION'});
-      expect(
-        original.copyWith(displayName: 'Updated').displayName,
-        'Updated',
-      );
     });
 
     test('parses minimal metadata without optional fields', () {

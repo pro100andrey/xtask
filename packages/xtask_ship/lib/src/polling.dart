@@ -65,9 +65,6 @@ final class PollResult<T> {
   /// Whether [outcome] is [PollOutcome.failed].
   bool get isFailed => outcome == PollOutcome.failed;
 
-  /// Whether [outcome] is [PollOutcome.pending].
-  bool get isPending => outcome == PollOutcome.pending;
-
   @override
   String toString() =>
       'PollResult.${outcome.name}'

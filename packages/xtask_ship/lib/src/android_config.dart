@@ -552,7 +552,6 @@ final class AndroidApp {
     this.projectDir = '.',
     this.keystore,
     this.flavor,
-    this.playTarget,
   });
 
   /// Android application ID (for example `com.example.app`).
@@ -567,7 +566,4 @@ final class AndroidApp {
 
   /// Optional Gradle product flavor name.
   final String? flavor;
-
-  /// Optional Google Play upload target.
-  final GooglePlayTarget? playTarget;
 }
