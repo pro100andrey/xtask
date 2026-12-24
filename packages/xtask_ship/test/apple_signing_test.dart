@@ -1025,6 +1025,244 @@ void main() {
       expect(midCallTeardowns[1].take(2), ['security', 'delete-keychain']);
     });
 
+    group('a setup that stops part of the way', () {
+      const login = '/Users/ci/Library/Keychains/login.keychain-db';
+      const uuid = '12121212-3434-5656-7878-909090909090';
+      const config = AppleSigningConfig(
+        certificateP12: InlineSecret('p12'),
+        certificatePassword: InlineSecret('app-pass-1234'),
+        installerCertificateP12: InlineSecret('installer-p12'),
+        installerCertificatePassword: InlineSecret('inst-pass-5678'),
+        wwdrCertificates: [InlineSecret('wwdr')],
+        provisioningProfiles: [InlineSecret('profile')],
+      );
+      // The commands of a setup in order, and what each is refused as.
+      const setup = [
+        ('create-keychain', 'create ephemeral keychain'),
+        ('set-keychain-settings', 'configure ephemeral keychain settings'),
+        ('unlock-keychain', 'unlock ephemeral keychain'),
+        ('import', 'import signing certificate into ephemeral keychain'),
+        ('import', 'import installer certificate into ephemeral keychain'),
+        ('import', 'import WWDR certificate into ephemeral keychain'),
+        ('set-key-partition-list', 'set ephemeral keychain partition list'),
+        ('list-keychains', 'read user keychain search list'),
+        ('list-keychains -s', 'prepend ephemeral keychain to user search list'),
+      ];
+
+      String nameOf(List<String> argv) =>
+          argv[1] == 'list-keychains' && argv.contains('-s')
+          ? 'list-keychains -s'
+          : argv[1];
+
+      /// What has to be given back when the command at [step] is the last one.
+      List<String> givenBack(int step, {required bool keychainLeft}) => [
+        if (step == setup.length - 1) 'list-keychains -s',
+        if (step > 0 || keychainLeft) 'delete-keychain',
+      ];
+
+      /// Runs a signing session whose setup command number [step] answers
+      /// [exitCode], or is where the run is told to stop.
+      Future<(Object?, List<String>, List<String>)> stopAt(
+        int step, {
+        int exitCode = ExitCode.success,
+        bool interrupt = false,
+        bool keychainLeft = false,
+      }) async {
+        final trace = <String>[];
+        final logs = <String>[];
+        var seen = 0;
+        var interrupted = false;
+        String reply(List<String> argv) =>
+            nameOf(argv) == 'list-keychains' ? '"$login"\n' : '';
+        final ctx = makeContext(
+          env: const {'GITHUB_ACTIONS': 'true'},
+          logs: logs,
+          isInterrupted: () => interrupted,
+          onCleanup: (argv) async {
+            trace.add(nameOf(argv));
+            return (exitCode: 0, stdout: '', stderr: '');
+          },
+          onCapture: (argv, {workingDirectory, env, stdin}) async {
+            if (argv[1] == 'cms') {
+              return (
+                exitCode: 0,
+                stdout: _profilePlistXml(uuid: uuid),
+                stderr: '',
+              );
+            }
+            expect(interrupted, isFalse);
+            trace.add(nameOf(argv));
+            if (keychainLeft && argv[1] == 'create-keychain') {
+              File(argv.last).writeAsStringSync('keychain');
+            }
+            if (seen++ == step) {
+              interrupted = interrupt;
+              return (exitCode: exitCode, stdout: reply(argv), stderr: '');
+            }
+            return (exitCode: 0, stdout: reply(argv), stderr: '');
+          },
+        );
+        Object? thrown;
+        try {
+          await withAppleSigning(
+            ctx,
+            config,
+            (_) async => fail('body must not run'),
+            host: ShipHost.fake(isMacOS: true),
+            homeDirectory: fakeHome,
+            now: () => DateTime.utc(2026, 12, 2),
+          );
+        } on ShipException catch (error) {
+          thrown = error;
+        }
+        return (thrown, trace, logs);
+      }
+
+      for (var step = 0; step < setup.length; step++) {
+        final (command, action) = setup[step];
+        for (final interrupt in [false, true]) {
+          final how = interrupt ? 'Ctrl-C at' : 'a failure of';
+          test('$how `$command` ($action) gives back what was made', () async {
+            final (thrown, trace, logs) = await stopAt(
+              step,
+              exitCode: interrupt ? 0 : 1,
+              interrupt: interrupt,
+            );
+            expect(
+              thrown,
+              isA<ShipException>()
+                  .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    interrupt
+                        ? 'interrupted while $action'
+                        : 'failed to $action (exit 1)',
+                  ),
+            );
+            expect(trace, [
+              for (final (name, _) in setup.take(step + 1)) name,
+              ...givenBack(step, keychainLeft: false),
+            ]);
+            expect(fakeHome.listSync(recursive: true), isEmpty);
+            expect(logs.where((l) => l.startsWith('::add-mask::')), [
+              '::add-mask::app-pass-1234',
+              '::add-mask::inst-pass-5678',
+              startsWith('::add-mask::'),
+            ]);
+          });
+        }
+      }
+
+      test('a keychain that a failed `create-keychain` left behind is '
+          'deleted', () async {
+        final (_, trace, _) = await stopAt(0, exitCode: 1, keychainLeft: true);
+        expect(trace, ['create-keychain', 'delete-keychain']);
+      });
+
+      test('a profile that cannot be installed takes back the keychain, the '
+          'search list and the copy already made', () async {
+        final mobileDevice = File(
+          p.join(fakeHome.path, 'Library', 'MobileDevice'),
+        );
+        mobileDevice.parent.createSync(recursive: true);
+        mobileDevice.writeAsStringSync('in the way');
+
+        final trace = <String>[];
+        final ctx = makeContext(
+          onCapture: (argv, {workingDirectory, env, stdin}) async {
+            if (argv[1] != 'cms') {
+              trace.add(nameOf(argv));
+            }
+            return (
+              exitCode: 0,
+              stdout: argv[1] == 'cms'
+                  ? _profilePlistXml(uuid: uuid)
+                  : nameOf(argv) == 'list-keychains'
+                  ? '"$login"\n'
+                  : '',
+              stderr: '',
+            );
+          },
+        );
+        await expectLater(
+          withAppleSigning(
+            ctx,
+            config,
+            (_) async => fail('body must not run'),
+            host: ShipHost.fake(isMacOS: true),
+            homeDirectory: fakeHome,
+            now: () => DateTime.utc(2026, 12, 2),
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(trace, [
+          for (final (name, _) in setup) name,
+          'list-keychains -s',
+          'delete-keychain',
+        ]);
+        expect(
+          fakeHome
+              .listSync(recursive: true)
+              .whereType<File>()
+              .map((f) => f.path),
+          [mobileDevice.path],
+        );
+      });
+
+      test('a profile with a UUID that is no file name, or a later secret that '
+          'is missing, is refused with the machine untouched', () async {
+        for (final (refused, message) in [
+          (
+            config,
+            'provisioning profile "Example App Store Profile" has unsafe UUID '
+                '`../escape`',
+          ),
+          (
+            const AppleSigningConfig(
+              certificateP12: InlineSecret('p12'),
+              certificatePassword: InlineSecret('app-pass-1234'),
+              wwdrCertificates: [EnvSecret('NO_SUCH_WWDR')],
+            ),
+            'NO_SUCH_WWDR',
+          ),
+        ]) {
+          final commands = <_RecordedCmd>[];
+          final ctx = makeContext(
+            commands: commands,
+            onCapture: (argv, {workingDirectory, env, stdin}) async => (
+              exitCode: 0,
+              stdout: _profilePlistXml(uuid: '../escape'),
+              stderr: '',
+            ),
+          );
+          await expectLater(
+            withAppleSigning(
+              ctx,
+              refused,
+              (_) async => fail('body must not run'),
+              host: ShipHost.fake(isMacOS: true),
+              homeDirectory: fakeHome,
+              now: () => DateTime.utc(2026, 12, 2),
+            ),
+            throwsA(
+              isA<ShipException>().having(
+                (e) => e.message,
+                'message',
+                contains(message),
+              ),
+            ),
+          );
+          expect(
+            commands.where(
+              (c) => c.argv.first == 'security' && c.argv[1] != 'cms',
+            ),
+            isEmpty,
+          );
+        }
+      });
+    });
+
     group('a teardown command that does not go through', () {
       const config = AppleSigningConfig(
         certificateP12: InlineSecret('p12'),

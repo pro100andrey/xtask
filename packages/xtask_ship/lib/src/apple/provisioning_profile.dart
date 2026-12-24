@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
@@ -300,4 +301,74 @@ String resolveProfileExtension(
     }
   }
   return info.fileExtension;
+}
+
+/// A profile that passed its checks and is to be installed.
+typedef StagedProfile = ({
+  ProvisioningProfileInfo info,
+  Uint8List bytes,
+  String ext,
+});
+
+/// The profiles one signing session put where Xcode reads them.
+///
+/// Only files created by [install] are recorded, so [remove] takes away nothing
+/// that was there before.
+final class ProfileInstallation {
+  final _installed = <String>[];
+
+  /// The files created so far.
+  List<String> get installedPaths => _installed;
+
+  /// Copies [profiles] under [home], into both directories Xcode reads: Xcode
+  /// 16 a new one, older Xcode the old one.
+  void install(Directory home, List<StagedProfile> profiles) {
+    final targetDirs = <String>[
+      p.join(
+        home.path,
+        'Library',
+        'Developer',
+        'Xcode',
+        'UserData',
+        'Provisioning Profiles',
+      ),
+      p.join(home.path, 'Library', 'MobileDevice', 'Provisioning Profiles'),
+    ];
+
+    for (final staged in profiles) {
+      final fileName = '${staged.info.uuid}.${staged.ext}';
+      for (final dirPath in targetDirs) {
+        Directory(dirPath).createSync(recursive: true);
+        final targetPath = p.join(dirPath, fileName);
+        if (FileSystemEntity.typeSync(targetPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          // Pre-existing profile — leave untouched and never record for
+          // deletion.
+          continue;
+        }
+        final targetFile = File(targetPath);
+        try {
+          targetFile.createSync(exclusive: true);
+        } on PathExistsException {
+          continue;
+        }
+        _installed.add(targetPath);
+        targetFile.writeAsBytesSync(staged.bytes, flush: true);
+      }
+    }
+  }
+
+  /// Deletes the files [install] created; one that cannot be deleted stays.
+  void remove() {
+    for (final installedPath in _installed) {
+      try {
+        final file = File(installedPath);
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } on FileSystemException {
+        // Best-effort removal of newly installed provisioning profile.
+      }
+    }
+  }
 }

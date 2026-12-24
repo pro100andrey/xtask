@@ -3,14 +3,10 @@
 library;
 
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_config.dart';
-import '../crypto.dart';
 import '../platform.dart';
 import '../secret.dart';
 import 'keychain.dart';
@@ -118,261 +114,34 @@ Future<T> withAppleSigning<T>(
   }
 
   return context.withScratchDir((scratchDir) async {
-    final secretsToRedact = <String>[];
-
-    // Secrets are resolved before the keychain is touched, so a missing one
-    // leaves the machine as it was.
-    final p12Password = await resolveSecretString(
+    // Everything that can be refused is, before the keychain is touched: a
+    // missing secret or a bad profile leaves the machine as it was.
+    final material = await _SigningMaterial.resolve(
       context,
-      config.certificatePassword,
-      host: effectiveHost,
-    );
-    emitCiMask(context, p12Password, host: effectiveHost);
-    secretsToRedact.add(p12Password);
-
-    final p12File = await materializeSecretFile(
-      context,
-      config.certificateP12,
+      config,
       scratchDir,
-      'signing_cert.p12',
       host: effectiveHost,
+      now: (now ?? DateTime.now)().toUtc(),
     );
 
-    File? installerP12File;
-    String? installerP12Password;
-    if (config.installerCertificateP12 case final installerP12?) {
-      installerP12Password = await resolveSecretString(
-        context,
-        config.installerCertificatePassword!,
-        host: effectiveHost,
-      );
-      emitCiMask(context, installerP12Password, host: effectiveHost);
-      secretsToRedact.add(installerP12Password);
-      installerP12File = await materializeSecretFile(
-        context,
-        installerP12,
-        scratchDir,
-        'installer_cert.p12',
-        host: effectiveHost,
-      );
-    }
-
-    final wwdrFiles = <File>[];
-    for (var i = 0; i < config.wwdrCertificates.length; i++) {
-      wwdrFiles.add(
-        await materializeSecretFile(
-          context,
-          config.wwdrCertificates[i],
-          scratchDir,
-          'wwdr_$i.cer',
-          host: effectiveHost,
-        ),
-      );
-    }
-
-    // Profiles are checked before anything changes, for the same reason.
-    final currentNow = (now ?? DateTime.now)().toUtc();
-    final stagedProfiles =
-        <({ProvisioningProfileInfo info, Uint8List bytes, String ext})>[];
-    for (var i = 0; i < config.provisioningProfiles.length; i++) {
-      final source = config.provisioningProfiles[i];
-      final tempFile = await materializeSecretFile(
-        context,
-        source,
-        scratchDir,
-        'profile_$i.provision',
-        host: effectiveHost,
-      );
-      final info = await inspectProvisioningProfile(context, tempFile);
-      if (!safeProfileUuid.hasMatch(info.uuid)) {
-        throw ShipException(
-          'provisioning profile "${info.name}" has unsafe UUID `${info.uuid}`',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      if (info.isExpiredAt(currentNow)) {
-        throw ShipException(
-          'provisioning profile "${info.name}" (${info.uuid}) expired on '
-          '${info.expirationDate.toIso8601String()}',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      final ext = resolveProfileExtension(source, info);
-      stagedProfiles.add((
-        info: info,
-        bytes: tempFile.readAsBytesSync(),
-        ext: ext,
-      ));
-    }
-
-    // The run's own keychain: created, unlocked, and first in the search list.
-    ensureToolAvailable(
+    final keychain = EphemeralKeychain.inDirectory(
       context,
-      'security',
-      installHint: 'requires macOS `security` CLI',
+      scratchDir,
+      host: effectiveHost,
+      secretsToRedact: material.secrets,
     );
-
-    final keychainPassword = generateSecurePassword();
-    emitCiMask(context, keychainPassword, host: effectiveHost);
-    secretsToRedact.add(keychainPassword);
-
-    final keychainPath = p.join(scratchDir.path, 'xtask_signing.keychain-db');
-    var keychainCreated = false;
-    List<String>? originalKeychains;
-    var searchListModified = false;
-    final newlyInstalledProfiles = <String>[];
-
-    Future<Captured> runSecurity(
-      List<String> args, {
-      required String action,
-    }) async {
-      final result = await context.capture(['security', ...args]);
-      if (context.isInterrupted) {
-        throw ShipException('interrupted while $action');
-      }
-      if (result.exitCode == ExitCode.missingTool) {
-        throw const ShipException(
-          'macOS `security` CLI not found on PATH',
-          exitCode: ExitCode.missingTool,
-        );
-      }
-      if (result.exitCode != ExitCode.success) {
-        final detail = redactSecrets(result.stderr.trim(), secretsToRedact);
-        throw ShipException(
-          'failed to $action (exit ${result.exitCode})'
-          '${detail.isEmpty ? '' : ': $detail'}',
-        );
-      }
-      return result;
-    }
-
+    final installation = ProfileInstallation();
     try {
-      await runSecurity([
-        'create-keychain',
-        '-p',
-        keychainPassword,
-        keychainPath,
-      ], action: 'create ephemeral keychain');
-      keychainCreated = true;
-
-      await runSecurity([
-        'set-keychain-settings',
-        keychainPath,
-      ], action: 'configure ephemeral keychain settings');
-
-      await runSecurity([
-        'unlock-keychain',
-        '-p',
-        keychainPassword,
-        keychainPath,
-      ], action: 'unlock ephemeral keychain');
-
-      await runSecurity([
-        'import',
-        p12File.path,
-        '-k',
-        keychainPath,
-        '-P',
-        p12Password,
-        '-f',
-        'pkcs12',
-        ...securityImportTrustedTools,
-      ], action: 'import signing certificate into ephemeral keychain');
-
-      if (installerP12File != null) {
-        await runSecurity([
-          'import',
-          installerP12File.path,
-          '-k',
-          keychainPath,
-          '-P',
-          installerP12Password!,
-          '-f',
-          'pkcs12',
-          ...securityImportTrustedTools,
-        ], action: 'import installer certificate into ephemeral keychain');
+      await keychain.create(
+        certificate: material.certificate,
+        installerCertificate: material.installerCertificate,
+        wwdrCertificates: material.wwdrCertificates,
+      );
+      if (material.profiles.isNotEmpty) {
+        installation.install(resolvedHome!, material.profiles);
       }
 
-      for (final wwdrFile in wwdrFiles) {
-        await runSecurity([
-          'import',
-          wwdrFile.path,
-          '-k',
-          keychainPath,
-          ...securityImportTrustedTools,
-        ], action: 'import WWDR certificate into ephemeral keychain');
-      }
-
-      await runSecurity([
-        'set-key-partition-list',
-        '-S',
-        'apple-tool:,apple:,codesign:',
-        '-s',
-        '-k',
-        keychainPassword,
-        keychainPath,
-      ], action: 'set ephemeral keychain partition list');
-
-      final listResult = await runSecurity([
-        'list-keychains',
-        '-d',
-        'user',
-      ], action: 'read user keychain search list');
-      originalKeychains = parseKeychainSearchList(
-        listResult.stdout,
-      ).where((kc) => kc != keychainPath).toList();
-
-      searchListModified = true;
-      await runSecurity([
-        'list-keychains',
-        '-d',
-        'user',
-        '-s',
-        keychainPath,
-        ...originalKeychains,
-      ], action: 'prepend ephemeral keychain to user search list');
-
-      // Xcode 16 reads profiles from a new directory, older Xcode from the
-      // old one. Only files created here are recorded, so teardown removes
-      // nothing that was there before.
-      if (stagedProfiles.isNotEmpty) {
-        final homePath = resolvedHome!.path;
-        final targetDirs = <String>[
-          p.join(
-            homePath,
-            'Library',
-            'Developer',
-            'Xcode',
-            'UserData',
-            'Provisioning Profiles',
-          ),
-          p.join(homePath, 'Library', 'MobileDevice', 'Provisioning Profiles'),
-        ];
-
-        for (final staged in stagedProfiles) {
-          final fileName = '${staged.info.uuid}.${staged.ext}';
-          for (final dirPath in targetDirs) {
-            Directory(dirPath).createSync(recursive: true);
-            final targetPath = p.join(dirPath, fileName);
-            if (FileSystemEntity.typeSync(targetPath, followLinks: false) !=
-                FileSystemEntityType.notFound) {
-              // Pre-existing profile — leave untouched and never record for
-              // deletion.
-              continue;
-            }
-            final targetFile = File(targetPath);
-            try {
-              targetFile.createSync(exclusive: true);
-            } on PathExistsException {
-              continue;
-            }
-            newlyInstalledProfiles.add(targetPath);
-            targetFile.writeAsBytesSync(staged.bytes, flush: true);
-          }
-        }
-      }
-
-      final profiles = [for (final staged in stagedProfiles) staged.info];
+      final profiles = [for (final staged in material.profiles) staged.info];
       final resolvedTeamId =
           config.teamId ??
           profiles
@@ -383,75 +152,133 @@ Future<T> withAppleSigning<T>(
                 orElse: () => null,
               );
 
-      final session = AppleSigningSession(
-        keychainPath: keychainPath,
-        teamId: resolvedTeamId,
-        installedProfilePaths: newlyInstalledProfiles,
-        profiles: profiles,
-        signingIdentity: config.signingIdentity,
-        installerIdentity: config.installerIdentity,
+      return await body(
+        AppleSigningSession(
+          keychainPath: keychain.path,
+          teamId: resolvedTeamId,
+          installedProfilePaths: installation.installedPaths,
+          profiles: profiles,
+          signingIdentity: config.signingIdentity,
+          installerIdentity: config.installerIdentity,
+        ),
       );
-
-      return await body(session);
     } finally {
-      // Unconditional teardown: every cleanup step runs independently even on
-      // exceptions or Ctrl-C / SIGTERM interruption (through `cleanup`, which
-      // still starts a program then, so the keychain cannot be left behind).
-      // A keychain left behind stays first in the developer's search list, so
-      // a command that did not go through is named for them to run.
-      Future<void> teardown(List<String> argv, String consequence) async {
-        String failure;
-        try {
-          final result = await context.cleanup(argv);
-          if (result.exitCode == ExitCode.success) {
-            return;
-          }
-          final detail = result.stderr.trim();
-          failure =
-              'exit ${result.exitCode}${detail.isEmpty ? '' : ': $detail'}';
-        } on Object catch (error) {
-          failure = '$error';
-        }
-        context.log(
-          'warning: $consequence (${redactSecrets(failure, secretsToRedact)}); '
-          'run `${argv.map(_shellQuote).join(' ')}` by hand',
-        );
-      }
-
-      if (searchListModified && originalKeychains != null) {
-        await teardown([
-          'security',
-          'list-keychains',
-          '-d',
-          'user',
-          '-s',
-          ...originalKeychains,
-        ], 'the user keychain search list was not restored');
-      }
-      if (keychainCreated || File(keychainPath).existsSync()) {
-        await teardown([
-          'security',
-          'delete-keychain',
-          keychainPath,
-        ], 'the temporary signing keychain was not deleted');
-      }
-      for (final installedPath in newlyInstalledProfiles) {
-        try {
-          final file = File(installedPath);
-          if (file.existsSync()) {
-            file.deleteSync();
-          }
-        } on FileSystemException {
-          // Best-effort removal of newly installed provisioning profile.
-        }
-      }
+      // Neither step depends on the other, or on how far the setup got.
+      await keychain.dispose();
+      installation.remove();
     }
   }, prefix: 'xtask_apple_sign_');
 });
 
-/// [argument] as a POSIX shell takes it literally.
-String _shellQuote(String argument) => _plainShellWord.hasMatch(argument)
-    ? argument
-    : "'${argument.replaceAll("'", r"'\''")}'";
+/// What a signing session puts on the machine, resolved into files of the
+/// scratch directory and checked.
+final class _SigningMaterial {
+  _SigningMaterial._({
+    required this.certificate,
+    required this.installerCertificate,
+    required this.wwdrCertificates,
+    required this.profiles,
+    required this.secrets,
+  });
 
-final _plainShellWord = RegExp(r'^[A-Za-z0-9_@%+=:,./-]+$');
+  final SigningCertificate certificate;
+  final SigningCertificate? installerCertificate;
+  final List<File> wwdrCertificates;
+  final List<StagedProfile> profiles;
+
+  /// The passwords, which nothing printed may hold.
+  final List<String> secrets;
+
+  static Future<_SigningMaterial> resolve(
+    VerbContext context,
+    AppleSigningConfig config,
+    Directory scratchDir, {
+    required ShipHost host,
+    required DateTime now,
+  }) async {
+    final secrets = <String>[];
+    Future<SigningCertificate> certificate(
+      SecretSource p12,
+      SecretSource password,
+      String fileName,
+    ) async {
+      final resolved = await resolveSecretString(context, password, host: host);
+      emitCiMask(context, resolved, host: host);
+      secrets.add(resolved);
+      final file = await materializeSecretFile(
+        context,
+        p12,
+        scratchDir,
+        fileName,
+        host: host,
+      );
+      return (file: file, password: resolved);
+    }
+
+    final signing = await certificate(
+      config.certificateP12,
+      config.certificatePassword,
+      'signing_cert.p12',
+    );
+    final installer = switch (config.installerCertificateP12) {
+      null => null,
+      final p12 => await certificate(
+        p12,
+        config.installerCertificatePassword!,
+        'installer_cert.p12',
+      ),
+    };
+
+    final wwdrFiles = <File>[];
+    for (var i = 0; i < config.wwdrCertificates.length; i++) {
+      wwdrFiles.add(
+        await materializeSecretFile(
+          context,
+          config.wwdrCertificates[i],
+          scratchDir,
+          'wwdr_$i.cer',
+          host: host,
+        ),
+      );
+    }
+
+    final profiles = <StagedProfile>[];
+    for (var i = 0; i < config.provisioningProfiles.length; i++) {
+      final source = config.provisioningProfiles[i];
+      final tempFile = await materializeSecretFile(
+        context,
+        source,
+        scratchDir,
+        'profile_$i.provision',
+        host: host,
+      );
+      final info = await inspectProvisioningProfile(context, tempFile);
+      if (!safeProfileUuid.hasMatch(info.uuid)) {
+        throw ShipException(
+          'provisioning profile "${info.name}" has unsafe UUID `${info.uuid}`',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      if (info.isExpiredAt(now)) {
+        throw ShipException(
+          'provisioning profile "${info.name}" (${info.uuid}) expired on '
+          '${info.expirationDate.toIso8601String()}',
+          exitCode: ExitCode.invalidFile,
+        );
+      }
+      profiles.add((
+        info: info,
+        bytes: tempFile.readAsBytesSync(),
+        ext: resolveProfileExtension(source, info),
+      ));
+    }
+
+    return _SigningMaterial._(
+      certificate: signing,
+      installerCertificate: installer,
+      wwdrCertificates: wwdrFiles,
+      profiles: profiles,
+      secrets: secrets,
+    );
+  }
+}
