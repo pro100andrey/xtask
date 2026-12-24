@@ -118,16 +118,13 @@ final class GitVaultBackend implements VaultBackend {
     required this._context,
     required this._config,
     required this._repoDir,
-    required Map<String, String> gitEnv,
-    required List<String> redactions,
-  }) : _gitEnv = Map.unmodifiable(gitEnv),
-       _redactions = List.unmodifiable(redactions);
+    required this._git,
+  });
 
   final VerbContext _context;
   final GitVaultConfig _config;
   final Directory _repoDir;
-  final Map<String, String> _gitEnv;
-  final List<String> _redactions;
+  final _Git _git;
 
   /// Whether this vault was opened read-only.
   bool get readonly => _config.readonly;
@@ -258,8 +255,8 @@ final class GitVaultBackend implements VaultBackend {
       return;
     }
 
-    final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
-    final detail = stderr.isEmpty ? '' : ': $stderr';
+    final stderr = _git.stderrOf(pushResult);
+    final detail = _git.detailOf(pushResult);
     if (arrived == null) {
       final cause = _context.isInterrupted
           ? 'interrupted while pushing'
@@ -290,12 +287,9 @@ final class GitVaultBackend implements VaultBackend {
         'concurrent push)$detail',
       );
     }
-    throw ShipException(
-      'git failed to push vault changes to `${_config.branch}` '
-      '(exit ${pushResult.exitCode})$detail',
-      exitCode: pushResult.exitCode == ExitCode.missingTool
-          ? ExitCode.missingTool
-          : ExitCode.taskFailed,
+    throw _git.failure(
+      'git failed to push vault changes to `${_config.branch}`',
+      pushResult,
     );
   }
 
@@ -402,31 +396,70 @@ final class GitVaultBackend implements VaultBackend {
     if (_context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
     }
-    final result = await _context.capture(
-      ['git', ...args],
+    return await _git.capture(
+      args,
       workingDirectory: _repoDir.path,
-      env: _gitEnv,
+      interrupted: checkAfter
+          ? 'interrupted while attempting to $action'
+          : null,
     );
-    if (checkAfter && _context.isInterrupted) {
-      throw ShipException('interrupted while attempting to $action');
-    }
-    return result;
   }
 
   Future<Captured> _runGit(List<String> args, {required String action}) async {
     final result = await _captureGit(args, action: action);
     if (result.exitCode != ExitCode.success) {
-      final stderr = redactSecrets(result.stderr.trim(), _redactions);
-      final detail = stderr.isEmpty ? '' : ': $stderr';
-      throw ShipException(
-        'git failed to $action (exit ${result.exitCode})$detail',
+      throw _git.failure('git failed to $action', result);
+    }
+    return result;
+  }
+}
+
+/// git as a vault runs it: with the environment that carries the credentials,
+/// and with those kept out of what a failure says.
+final class _Git {
+  _Git(this._context, this._env, this._redactions);
+
+  final VerbContext _context;
+  final Map<String, String> _env;
+  final List<String> _redactions;
+
+  /// What `git [args]` answered. With [interrupted], Ctrl-C arriving meanwhile
+  /// is a failure that says so.
+  Future<Captured> capture(
+    List<String> args, {
+    required String workingDirectory,
+    String? interrupted,
+  }) async {
+    final result = await _context.capture(
+      ['git', ...args],
+      workingDirectory: workingDirectory,
+      env: _env,
+    );
+    if (interrupted != null && _context.isInterrupted) {
+      throw ShipException(interrupted);
+    }
+    return result;
+  }
+
+  /// What [result] wrote to stderr, without the secrets.
+  String stderrOf(Captured result) =>
+      redactSecrets(result.stderr.trim(), _redactions);
+
+  /// [stderrOf] as the tail of a message, or nothing.
+  String detailOf(Captured result) {
+    final stderr = stderrOf(result);
+    return stderr.isEmpty ? '' : ': $stderr';
+  }
+
+  /// The failure of a command: [what], its exit code after [about], and what it
+  /// said.
+  ShipException failure(String what, Captured result, {String about = ''}) =>
+      ShipException(
+        '$what (${about}exit ${result.exitCode})${detailOf(result)}',
         exitCode: result.exitCode == ExitCode.missingTool
             ? ExitCode.missingTool
             : ExitCode.taskFailed,
       );
-    }
-    return result;
-  }
 }
 
 /// Clones a git-backed certificate vault described by [config] into a temporary
@@ -460,6 +493,7 @@ Future<T> withGitVault<T>(
       'GIT_ALLOW_PROTOCOL': 'https:http:ssh:git:file',
     };
     final redactions = <String>[];
+    final git = _Git(context, gitEnv, redactions);
 
     if (config.gitToken case final tokenSource?) {
       final token = await resolveSecretString(
@@ -540,41 +574,34 @@ Future<T> withGitVault<T>(
       throw const ShipException('interrupted before cloning certificate vault');
     }
 
-    final cloneArgs = <String>[
-      'git',
-      'clone',
-      if (config.shallowClone) '--depth=1',
-      '--branch',
-      config.branch,
-      '--',
-      config.repositoryUrl,
-      repoDir.path,
-    ];
-    final cloneResult = await context.capture(
-      cloneArgs,
+    final cloneResult = await git.capture(
+      [
+        'clone',
+        if (config.shallowClone) '--depth=1',
+        '--branch',
+        config.branch,
+        '--',
+        config.repositoryUrl,
+        repoDir.path,
+      ],
       workingDirectory: scratchDir.path,
-      env: gitEnv,
+      interrupted: 'interrupted while cloning certificate vault',
     );
-    if (context.isInterrupted) {
-      throw const ShipException('interrupted while cloning certificate vault');
-    }
     if (cloneResult.exitCode != ExitCode.success) {
+      ShipException cloneFailure() => git.failure(
+        'failed to clone certificate vault '
+        '`${_redactRepoUrl(config.repositoryUrl)}`',
+        cloneResult,
+        about: 'branch `${config.branch}`, ',
+      );
       if (cloneResult.exitCode == ExitCode.missingTool) {
-        final stderr = redactSecrets(cloneResult.stderr.trim(), redactions);
-        final detail = stderr.isEmpty ? '' : ': $stderr';
-        throw ShipException(
-          'failed to clone certificate vault '
-          '`${_redactRepoUrl(config.repositoryUrl)}` '
-          '(branch `${config.branch}`, exit ${cloneResult.exitCode})$detail',
-          exitCode: ExitCode.missingTool,
-        );
+        throw cloneFailure();
       }
 
       var bootstrapped = false;
       if (!config.readonly) {
-        final probeResult = await context.capture(
+        final probeResult = await git.capture(
           [
-            'git',
             'ls-remote',
             '--heads',
             '--',
@@ -582,13 +609,8 @@ Future<T> withGitVault<T>(
             config.branch,
           ],
           workingDirectory: scratchDir.path,
-          env: gitEnv,
+          interrupted: 'interrupted while probing certificate vault branch',
         );
-        if (context.isInterrupted) {
-          throw const ShipException(
-            'interrupted while probing certificate vault branch',
-          );
-        }
         if (probeResult.exitCode == ExitCode.success &&
             !_lsRemoteHasBranch(probeResult.stdout, config.branch)) {
           context.log(
@@ -600,51 +622,31 @@ Future<T> withGitVault<T>(
           }
           repoDir.createSync(recursive: true);
 
-          final initResult = await context.capture(
-            ['git', 'init', '-b', config.branch],
+          final initResult = await git.capture(
+            ['init', '-b', config.branch],
             workingDirectory: repoDir.path,
-            env: gitEnv,
+            interrupted:
+                'interrupted while initializing certificate vault branch',
           );
-          if (context.isInterrupted) {
-            throw const ShipException(
-              'interrupted while initializing certificate vault branch',
-            );
-          }
           if (initResult.exitCode != ExitCode.success) {
-            final detail = redactSecrets(initResult.stderr.trim(), redactions);
-            throw ShipException(
+            throw git.failure(
               'failed to initialize empty certificate vault branch '
-              '`${config.branch}` (exit ${initResult.exitCode})'
-              '${detail.isEmpty ? '' : ': $detail'}',
-              exitCode: initResult.exitCode == ExitCode.missingTool
-                  ? ExitCode.missingTool
-                  : ExitCode.taskFailed,
+              '`${config.branch}`',
+              initResult,
             );
           }
 
-          final remoteResult = await context.capture(
-            ['git', 'remote', 'add', 'origin', '--', config.repositoryUrl],
+          final remoteResult = await git.capture(
+            ['remote', 'add', 'origin', '--', config.repositoryUrl],
             workingDirectory: repoDir.path,
-            env: gitEnv,
+            interrupted:
+                'interrupted while configuring certificate vault remote',
           );
-          if (context.isInterrupted) {
-            throw const ShipException(
-              'interrupted while configuring certificate vault remote',
-            );
-          }
           if (remoteResult.exitCode != ExitCode.success) {
-            final detail = redactSecrets(
-              remoteResult.stderr.trim(),
-              redactions,
-            );
-            throw ShipException(
+            throw git.failure(
               'failed to configure certificate vault remote '
-              '`${_redactRepoUrl(config.repositoryUrl)}` '
-              '(exit ${remoteResult.exitCode})'
-              '${detail.isEmpty ? '' : ': $detail'}',
-              exitCode: remoteResult.exitCode == ExitCode.missingTool
-                  ? ExitCode.missingTool
-                  : ExitCode.taskFailed,
+              '`${_redactRepoUrl(config.repositoryUrl)}`',
+              remoteResult,
             );
           }
           bootstrapped = true;
@@ -652,13 +654,7 @@ Future<T> withGitVault<T>(
       }
 
       if (!bootstrapped) {
-        final stderr = redactSecrets(cloneResult.stderr.trim(), redactions);
-        final detail = stderr.isEmpty ? '' : ': $stderr';
-        throw ShipException(
-          'failed to clone certificate vault '
-          '`${_redactRepoUrl(config.repositoryUrl)}` '
-          '(branch `${config.branch}`, exit ${cloneResult.exitCode})$detail',
-        );
+        throw cloneFailure();
       }
     }
 
@@ -666,8 +662,7 @@ Future<T> withGitVault<T>(
       context: context,
       config: config,
       repoDir: repoDir,
-      gitEnv: gitEnv,
-      redactions: redactions,
+      git: git,
     );
     return body(backend);
   }, prefix: 'xtask_vault_');

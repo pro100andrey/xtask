@@ -1360,6 +1360,125 @@ void main() {
     }
   });
 
+  group('every git command of a vault', () {
+    // A branch that does not exist yet, so that the run goes through every
+    // command: what `args.first` is, and `clone` failing on the way.
+    const steps = ['clone', 'ls-remote', 'init', 'remote', 'add', 'push'];
+
+    Future<void> run({
+      String? failing,
+      int exitCode = 1,
+      String? interruptAt,
+      List<String>? commands,
+    }) {
+      var interrupted = false;
+      return withGitVault(
+        makeContext(
+          isInterrupted: () => interrupted,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                final command = argv[1] == '-c' ? 'commit' : argv[1];
+                commands?.add(command);
+                interrupted = interrupted || command == interruptAt;
+                final fails =
+                    command == failing ||
+                    command == 'clone' && interruptAt != 'clone';
+                // Clone fails anyway, with a code of its own, unless it is
+                // the step under test.
+                return (
+                  exitCode: !fails
+                      ? ExitCode.success
+                      : command == failing
+                      ? exitCode
+                      : 128,
+                  // With the branch there, a failed clone is not a new
+                  // vault.
+                  stdout: switch (command) {
+                    'status' => ' M a',
+                    'ls-remote' when failing == 'clone' =>
+                      'abc\trefs/heads/main',
+                    _ => '',
+                  },
+                  stderr: fails ? 'boom vault-token-value' : '',
+                );
+              },
+        ),
+        const GitVaultConfig(
+          repositoryUrl: 'https://example.invalid/vault.git',
+          readonly: false,
+          gitToken: InlineSecret('vault-token-value'),
+        ),
+        (backend) async {
+          await backend.writeEncrypted('a', Uint8List.fromList([1]));
+          await backend.commitAndPush('a');
+        },
+        host: ShipHost.fake(isLinux: true),
+      );
+    }
+
+    for (final (step, what) in [
+      ('clone', 'clone certificate vault'),
+      ('init', 'initialize empty certificate vault branch'),
+      ('remote', 'configure certificate vault remote'),
+      ('add', 'stage vault changes'),
+    ]) {
+      for (final exitCode in [1, ExitCode.missingTool]) {
+        test(
+          '`git $step` exiting $exitCode says so without the token',
+          () => expectLater(
+            run(failing: step, exitCode: exitCode),
+            throwsA(
+              isA<ShipException>()
+                  .having(
+                    (e) => e.exitCode,
+                    'exitCode',
+                    exitCode == ExitCode.missingTool
+                        ? ExitCode.missingTool
+                        : ExitCode.taskFailed,
+                  )
+                  .having((e) => e.message, 'message', contains(what))
+                  .having((e) => e.message, 'message', contains('boom'))
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    isNot(contains('vault-token-value')),
+                  ),
+            ),
+          ),
+        );
+      }
+    }
+
+    for (final step in steps) {
+      test('Ctrl-C during `git $step` stops there', () async {
+        final commands = <String>[];
+
+        await expectLater(
+          run(interruptAt: step, commands: commands),
+          step == 'push'
+              // The push had answered, and it succeeded.
+              ? completes
+              : throwsA(
+                  isA<ShipException>().having(
+                    (e) => e.message,
+                    'message',
+                    startsWith('interrupted while'),
+                  ),
+                ),
+        );
+        expect(commands.last, step);
+      });
+    }
+  });
+
   group('withGitVault & GitVaultBackend', () {
     test('clones with --depth=1 --branch, passes token via GIT_ASKPASS env '
         '(never URL/argv), masks token, and cleans scratch dir', () async {
