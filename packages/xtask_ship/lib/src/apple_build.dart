@@ -1466,7 +1466,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
     }
     final ZipReader reader;
     try {
-      reader = ZipReader.fromFile(file);
+      reader = ZipReader.fromFile(file, refuseCaseCollisions: true);
     } on ZipException catch (error) {
       throw ShipException(
         'invalid IPA archive `$artifactPath`: ${error.message}',
@@ -1591,7 +1591,7 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
     }
     final ZipReader reader;
     try {
-      reader = ZipReader.fromFile(file);
+      reader = ZipReader.fromFile(file, refuseCaseCollisions: true);
     } on ZipException catch (error) {
       throw ShipException(
         'invalid ZIP archive `$artifactPath`: ${error.message}',

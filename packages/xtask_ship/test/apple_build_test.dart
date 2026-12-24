@@ -2237,6 +2237,37 @@ void main() {
       expect(dittoCalled, isFalse);
     });
 
+    test('verifyAppleArtifact rejects .ipa/.zip names that ditto would write '
+        'to one file on a case-insensitive disk', () async {
+      for (final (file, plist) in [
+        ('clash.ipa', 'Payload/A.app/Info.plist'),
+        ('clash.zip', 'A.app/Contents/Info.plist'),
+      ]) {
+        final bytes = ZipWriter.writeBytes([
+          ZipEntry(name: plist, bytes: Uint8List.fromList([1])),
+          ZipEntry(name: 'res/aB', bytes: Uint8List.fromList([2])),
+          ZipEntry(name: 'res/zz', bytes: Uint8List.fromList([3])),
+        ]);
+        final artifact = File(p.join(tempRoot.path, file))
+          ..writeAsBytesSync(
+            latin1.encode(latin1.decode(bytes).replaceAll('res/zz', 'res/ab')),
+          );
+
+        await expectLater(
+          verifyAppleArtifact(makeContext(), artifact.path),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('differ only in letter case'),
+                ),
+          ),
+        );
+      }
+    });
+
     test(
       'notarizeMacos returns exit 4 when interrupted right after Accepted',
       () async {

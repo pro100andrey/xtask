@@ -15,6 +15,14 @@ bool _hasCommand(String executable, List<String> args) {
   }
 }
 
+/// [bytes] with every occurrence of the entry name [from] replaced by [to] of
+/// the same length, for archives [ZipWriter] refuses to produce. Entry CRCs do
+/// not cover names, so the result stays well formed.
+Uint8List _renameEntry(List<int> bytes, String from, String to) {
+  final patched = latin1.decode(bytes).replaceAll(from, to);
+  return Uint8List.fromList(latin1.encode(patched));
+}
+
 /// Builds a minimal raw single-entry Store ZIP bypassing path validation so
 /// reader security checks can be tested against hostile archives.
 Uint8List _craftRawStoreZip(
@@ -1070,8 +1078,37 @@ void main() {
   );
 
   group('audit regressions', () {
-    test('rejects case-insensitive duplicate entries and respects '
-        'maxCentralDirectoryBytes', () {
+    Uint8List twoEntries(String first, String second) {
+      final bytes = ZipWriter.writeBytes([
+        ZipEntry(name: first, bytes: Uint8List.fromList([1])),
+        ZipEntry(name: 'res/zz.xml', bytes: Uint8List.fromList([2])),
+      ]);
+      return _renameEntry(bytes, 'res/zz.xml', second);
+    }
+
+    test('reads entries whose names differ only in letter case', () {
+      final reader = ZipReader.fromBytes(
+        twoEntries('res/aB.xml', 'res/ab.xml'),
+      );
+      expect(reader.readEntry('res/aB.xml')!.bytes, [1]);
+      expect(reader.readEntry('res/ab.xml')!.bytes, [2]);
+    });
+
+    test('rejects an entry name that occurs twice', () {
+      expect(
+        () => ZipReader.fromBytes(twoEntries('res/ab.xml', 'res/ab.xml')),
+        throwsA(
+          isA<ZipException>().having(
+            (e) => e.message,
+            'message',
+            contains('Duplicate ZIP entry name'),
+          ),
+        ),
+      );
+    });
+
+    test('writer rejects case-insensitive duplicate entries and reader '
+        'respects maxCentralDirectoryBytes', () {
       expect(
         () => ZipWriter.writeBytes([
           ZipEntry(name: 'App.txt', bytes: Uint8List.fromList([1])),

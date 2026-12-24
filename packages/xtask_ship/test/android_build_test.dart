@@ -881,6 +881,26 @@ void main() {
   });
 
   group('verifyAndroidArtifact', () {
+    test('accepts resource names that differ only in letter case, as resource '
+        'shrinking produces them', () async {
+      final bytes = ZipWriter.writeBytes([
+        ZipEntry(
+          name: 'AndroidManifest.xml',
+          bytes: Uint8List.fromList(utf8.encode('<manifest/>')),
+        ),
+        ZipEntry(name: 'res/aB.xml', bytes: Uint8List.fromList([1])),
+        ZipEntry(name: 'res/zz.xml', bytes: Uint8List.fromList([2])),
+      ]);
+      final apk = File(p.join(root.path, 'shrunk.apk'))
+        ..writeAsBytesSync(
+          latin1.encode(
+            latin1.decode(bytes).replaceAll('res/zz.xml', 'res/ab.xml'),
+          ),
+        );
+
+      await verifyAndroidArtifact(makeContext(), apk.path);
+    });
+
     test('accepts valid .aab and .apk and rejects empty, corrupt, or missing '
         'manifest archives', () async {
       final ctx = makeContext();

@@ -528,13 +528,20 @@ final class ZipReader {
   ///
   /// Opens and closes [file] per indexing or read call so no file descriptor is
   /// held open between operations.
+  ///
+  /// Entry names are case-sensitive, so only an exact repeat is a duplicate.
+  /// Set [refuseCaseCollisions] for an archive that gets extracted by name:
+  /// on a case-insensitive disk `a` and `A` are one file, and the later entry
+  /// silently replaces the one that was inspected.
   factory ZipReader.fromFile(
     File file, {
     int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
     int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
     int maxCentralDirectoryBytes = 64 * 1024 * 1024,
+    bool refuseCaseCollisions = false,
   }) => ZipReader._fromSource(
     _FileZipSource(file),
+    refuseCaseCollisions: refuseCaseCollisions,
     maxEntryUncompressedBytes: maxEntryUncompressedBytes,
     maxTotalUncompressedBytes: maxTotalUncompressedBytes,
     maxCentralDirectoryBytes: maxCentralDirectoryBytes,
@@ -545,6 +552,7 @@ final class ZipReader {
     required int maxEntryUncompressedBytes,
     required int maxTotalUncompressedBytes,
     required int maxCentralDirectoryBytes,
+    bool refuseCaseCollisions = false,
   }) {
     if (maxEntryUncompressedBytes < 0) {
       throw ArgumentError.value(
@@ -669,6 +677,7 @@ final class ZipReader {
       final cdBuffer = handle.readRange(cdOffset, cdSize);
       final indexed = <_IndexedEntry>[];
       final seenNames = <String>{};
+      final seenFolded = <String, String>{};
       var pos = 0;
 
       for (var i = 0; i < totalEntries; i++) {
@@ -718,8 +727,19 @@ final class ZipReader {
         );
         final name = _decodeEntryName(rawNameBytes, flags);
         validateZipEntryName(name);
-        if (!seenNames.add(name.toLowerCase())) {
+        if (!seenNames.add(name)) {
           throw ZipException('Duplicate ZIP entry name: "$name"');
+        }
+        if (refuseCaseCollisions) {
+          final other = seenFolded[name.toLowerCase()];
+          if (other != null) {
+            throw ZipException(
+              'entry names "$other" and "$name" differ only in letter case '
+              'and would overwrite each other on a case-insensitive disk; '
+              'rename one of them and rebuild',
+            );
+          }
+          seenFolded[name.toLowerCase()] = name;
         }
 
         if (compressedSize == 0xffffffff ||
