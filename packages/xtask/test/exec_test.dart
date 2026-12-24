@@ -149,7 +149,7 @@ final class FakeStarter implements ProcessStarter {
       ]);
       if (stopped) {
         await lingers[name]?.future;
-        return SystemProcessStarter.interrupted;
+        return ProcessStarter.interrupted;
       }
     } else {
       await holds[name]?.future;
@@ -210,6 +210,7 @@ final class FakeStarter implements ProcessStarter {
 
 void main() {
   _admissionTable();
+  _howAWaitEnds();
   late Directory root;
   late FakeStarter starter;
   late List<String> logged;
@@ -1081,7 +1082,7 @@ void main() {
       // 124 is what a killed process answers with and what a shell wrapping
       // this already checks for — and it is a number nobody reads as "it
       // hung".
-      starter = FakeStarter({'dart': SystemProcessStarter.timedOut});
+      starter = FakeStarter({'dart': ProcessStarter.timedOut});
       await runFile(
         'version: 1\ntasks:\n  a: {desc: x, timeout: 30, run: [dart]}\n',
         'a',
@@ -1094,7 +1095,7 @@ void main() {
     test('and the same code without a limit is just a failure', () async {
       // Not a claim the engine cannot support: without a `timeout:` there is
       // no reason to read 124 as anything but what the program returned.
-      starter = FakeStarter({'dart': SystemProcessStarter.timedOut});
+      starter = FakeStarter({'dart': ProcessStarter.timedOut});
       await runFile('version: 1\ntasks:\n  a: {desc: x, run: [dart]}\n', 'a');
       final failure = logged.firstWhere((l) => l.contains('task `a`'));
       expect(failure, contains('exit code 124'));
@@ -2244,7 +2245,7 @@ void main() {
       // 130 is what a shell reports for SIGINT and what plenty of programs
       // exit with by themselves. Reading it as "stopped" wherever the key
       // appeared turned a real failure into a green result nobody checked.
-      starter = FakeStarter({'ruff': SystemProcessStarter.interrupted});
+      starter = FakeStarter({'ruff': ProcessStarter.interrupted});
       final code = await runFile(
         'version: 1\ntasks:\n'
             '  a: {desc: x, interruptible: true, run: [ruff]}\n',
@@ -2414,8 +2415,8 @@ void main() {
       gate.complete();
       expect(await running, 130);
       expect(codes, [
-        SystemProcessStarter.interrupted,
-        SystemProcessStarter.interrupted,
+        ProcessStarter.interrupted,
+        ProcessStarter.interrupted,
       ]);
       expect(starter.started, isEmpty);
       expect(starter.captured, isEmpty);
@@ -3821,7 +3822,7 @@ tasks:
             runInShell: false,
             timeout: const Duration(milliseconds: 300),
           );
-      expect(answered.exitCode, SystemProcessStarter.timedOut);
+      expect(answered.exitCode, ProcessStarter.timedOut);
       expect(answered.stdout, 'started', reason: 'what it wrote is kept');
       expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     }, testOn: '!windows');
@@ -3873,7 +3874,7 @@ tasks:
             timeout: const Duration(milliseconds: 300),
             echo: shown.add,
           );
-      expect(answered.exitCode, SystemProcessStarter.timedOut);
+      expect(answered.exitCode, ProcessStarter.timedOut);
       expect(shown, ['started']);
     }, testOn: '!windows');
 
@@ -4094,7 +4095,7 @@ tasks:
       );
       await Future<void>.delayed(const Duration(milliseconds: 300));
       giveUp.complete();
-      expect(await running, SystemProcessStarter.interrupted);
+      expect(await running, ProcessStarter.interrupted);
       expect(
         DateTime.now().difference(began),
         lessThan(const Duration(seconds: 20)),
@@ -4120,7 +4121,7 @@ tasks:
       );
       await Future<void>.delayed(const Duration(milliseconds: 200));
       stop.complete();
-      expect((await capturing).exitCode, SystemProcessStarter.interrupted);
+      expect((await capturing).exitCode, ProcessStarter.interrupted);
       expect(
         DateTime.now().difference(began),
         lessThan(const Duration(seconds: 10)),
@@ -4151,7 +4152,7 @@ tasks:
       );
       await Future<void>.delayed(const Duration(milliseconds: 200));
       giveUp.complete();
-      expect(await running, SystemProcessStarter.interrupted);
+      expect(await running, ProcessStarter.interrupted);
       expect(
         DateTime.now().difference(began),
         lessThan(const Duration(seconds: 10)),
@@ -4172,7 +4173,7 @@ tasks:
         runInShell: false,
         timeout: const Duration(seconds: 2),
       );
-      expect(code, SystemProcessStarter.timedOut);
+      expect(code, ProcessStarter.timedOut);
       expect(
         DateTime.now().difference(began),
         lessThan(const Duration(seconds: 30)),
@@ -4195,7 +4196,7 @@ tasks:
           runInShell: false,
           timeout: const Duration(seconds: 2),
         );
-        expect(code, SystemProcessStarter.timedOut);
+        expect(code, ProcessStarter.timedOut);
       },
       timeout: const Timeout(Duration(seconds: 30)),
       testOn: '!windows',
@@ -4338,6 +4339,100 @@ Future<void> main() async {
       await running;
     });
   });
+}
+
+/// How a real process's wait ends, the same for `start` and `capture`.
+void _howAWaitEnds() {
+  group('a wait with a deadline or a stop, against a real process', () {
+    /// Runs [script] and calls [onReady] when it prints its first line.
+    Future<int> run(
+      String how,
+      String script, {
+      Duration? timeout,
+      Future<void>? until,
+      void Function()? onReady,
+    }) async {
+      final starter = SystemProcessStarter(
+        grace: const Duration(milliseconds: 200),
+      );
+      void line(String _) => onReady?.call();
+      if (how == 'start') {
+        return starter.start(
+          '/bin/sh',
+          ['-c', script],
+          workingDirectory: Directory.current.path,
+          environment: Platform.environment,
+          runInShell: false,
+          timeout: timeout,
+          until: until,
+          output: line,
+        );
+      }
+      final captured = await starter.capture(
+        '/bin/sh',
+        ['-c', script],
+        workingDirectory: Directory.current.path,
+        environment: Platform.environment,
+        runInShell: false,
+        timeout: timeout,
+        until: until,
+        echo: line,
+      );
+      return captured.exitCode;
+    }
+
+    // `exec`, so that the signal reaches the process that is waiting and no
+    // child of it is left behind.
+    const holds = 'echo ready; exec sleep 60';
+    const ignores = "trap '' TERM; echo ready; exec sleep 60";
+    const long = Duration(seconds: 60);
+    const short = Duration(milliseconds: 200);
+
+    for (final how in ['start', 'capture']) {
+      test('`$how` answers the code of a program that ends first', () async {
+        final code = await run(
+          how,
+          'exit 7',
+          timeout: long,
+          until: Completer<void>().future,
+        );
+        expect(code, 7);
+      });
+
+      test('`$how` stops a program at its deadline', () async {
+        final code = await run(
+          how,
+          holds,
+          timeout: short,
+          until: Completer<void>().future,
+        );
+        expect(code, ProcessStarter.timedOut);
+      });
+
+      test('`$how` stops a program when told to', () async {
+        final ready = Completer<void>();
+        final code = await run(
+          how,
+          holds,
+          timeout: long,
+          until: ready.future,
+          onReady: ready.complete,
+        );
+        expect(code, ProcessStarter.interrupted);
+      });
+
+      test('`$how` kills a program that ignores being asked', () async {
+        final ready = Completer<void>();
+        final code = await run(
+          how,
+          ignores,
+          until: ready.future,
+          onReady: ready.complete,
+        );
+        expect(code, ProcessStarter.interrupted);
+      });
+    }
+  }, testOn: '!windows');
 }
 
 void _admissionTable() {
@@ -4504,13 +4599,15 @@ void _admissionTable() {
     });
 
     test(
-      'SystemProcessStarter.start with stdin and output: null completes '
-      'cleanly',
+      'SystemProcessStarter.start with stdin and output: null drains what the '
+      'child writes',
       testOn: '!windows',
       () async {
+        // Far more than a pipe holds: a child nobody reads from would block
+        // here and never end.
         final code = await SystemProcessStarter().start(
           '/bin/sh',
-          ['-c', 'cat >/dev/null'],
+          ['-c', 'head -c 1000000 /dev/zero; cat >/dev/null'],
           workingDirectory: Directory.current.path,
           environment: Platform.environment,
           runInShell: false,

@@ -53,6 +53,15 @@ void main() {
     expect(sources, isNotEmpty, reason: 'no sources were read at all');
   });
 
+  test('and the starter does nothing to the terminal but flush it', () {
+    final code = sources['lib/src/process.dart']!
+        .split('\n')
+        .where((line) => !line.trimLeft().startsWith('//'))
+        .join('\n');
+    final uses = RegExp(r'(?<![.\w])(stdout|stderr)[.,)]\w*');
+    expect([for (final use in uses.allMatches(code)) use[0]], ['stdout.flush']);
+  });
+
   test('the terminal has one author, and one file that only flushes it', () {
     // Everything else takes a `log` callback, which is what lets the whole of
     // `report.dart` be tested by calling it. The day a module reaches for

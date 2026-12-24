@@ -87,13 +87,13 @@ final class SystemProcessStarter implements ProcessStarter {
   }) async {
     // Whether the child writes to this process's own descriptors. One
     // question, asked once: it decides both the flush below and the start mode
-    // further down. When [stdin] is supplied, the child needs a pipe we own
-    // and cannot inherit this process's stdio; an `interactive: true` task
-    // attaches directly to this process's descriptors whenever [stdin] and
-    // [output] are omitted.
-    final writesDirect =
-        output == null && (interactive || (!readerGone() && !_stdoutIsGone));
-    var inherits = stdin == null && writesDirect;
+    // further down. A child given [stdin] needs a pipe we own and cannot
+    // inherit; an `interactive: true` task attaches directly to this process's
+    // descriptors whenever [stdin] and [output] are omitted.
+    var inherits =
+        stdin == null &&
+        output == null &&
+        (interactive || (!readerGone() && !_stdoutIsGone));
 
     // Dart's `stdout` is asynchronous when it is a pipe, and an inheriting
     // child writes to that same descriptor directly — so without this a task's
@@ -109,7 +109,7 @@ final class SystemProcessStarter implements ProcessStarter {
     // **A deadline reached gives up the ORDERING and nothing else.** Only the
     // closed pipe says the descriptor is unusable. Reading a slow flush as a
     // dead one sent every later task's output to `_nowhere`.
-    if (writesDirect && !_stdoutIsGone && !_orderingGivenUp) {
+    if (inherits && !_stdoutIsGone && !_orderingGivenUp) {
       try {
         await flushStdout().timeout(
           orderingDeadline,
@@ -121,7 +121,7 @@ final class SystemProcessStarter implements ProcessStarter {
         }
         _stdoutIsGone = true;
       }
-      inherits = stdin == null && (interactive || !_stdoutIsGone);
+      inherits = interactive || !_stdoutIsGone;
     }
 
     // Held so they can be cancelled on every path out. A grandchild that
@@ -161,8 +161,7 @@ final class SystemProcessStarter implements ProcessStarter {
 
     // Drained, not left to fill. A piped child whose output nobody collects
     // blocks on a full pipe once it has written 64K, which is a run stopped by
-    // its own buffer. When [stdin] prevented inheriting stdio and nobody
-    // supplied [output], forward bytes to this process's own stdout/stderr.
+    // its own buffer.
     if (output != null) {
       for (final stream in [process.stdout, process.stderr]) {
         reading.add(
@@ -172,34 +171,6 @@ final class SystemProcessStarter implements ProcessStarter {
               .listen(output),
         );
       }
-    } else if (!inherits && stdin != null && !readerGone()) {
-      reading
-        ..add(
-          process.stdout.listen((chunk) {
-            if (_stdoutIsGone) {
-              return;
-            }
-            try {
-              stdout.add(chunk);
-            } on FileSystemException catch (error) {
-              if (!isAClosedPipe(error)) {
-                rethrow;
-              }
-              _stdoutIsGone = true;
-            }
-          }),
-        )
-        ..add(
-          process.stderr.listen((chunk) {
-            try {
-              stderr.add(chunk);
-            } on FileSystemException catch (error) {
-              if (!isAClosedPipe(error)) {
-                rethrow;
-              }
-            }
-          }),
-        );
     } else if (!inherits) {
       for (final stream in [process.stdout, process.stderr]) {
         reading.add(stream.listen((_) {}));
@@ -211,37 +182,36 @@ final class SystemProcessStarter implements ProcessStarter {
       ]);
     }
 
-    Future<void> stopReading() async {
-      for (final subscription in reading) {
-        await subscription.cancel();
-      }
+    final code = await _awaitExit(process, timeout: timeout, until: until);
+    // Bounded, because the pipes may outlive the process: collecting ends when
+    // stdout and stderr close, and a grandchild that inherited them keeps them
+    // open for as long as it lives.
+    await collecting?.timeout(grace, onTimeout: () => const <void>[]);
+    for (final subscription in reading) {
+      await subscription.cancel();
     }
+    return code;
+  }
 
+  /// The code [process] ends with; where [timeout] passes or [until] completes
+  /// first, it is stopped and the answer is [ProcessStarter.timedOut] or
+  /// [ProcessStarter.interrupted].
+  Future<int> _awaitExit(
+    Process process, {
+    required Duration? timeout,
+    required Future<void>? until,
+  }) async {
     if (timeout == null && until == null) {
-      final code = await process.exitCode;
-      // Bounded: a task that backgrounds something keeps the pipes open for
-      // as long as the grandchild lives.
-      await collecting?.timeout(grace, onTimeout: () => const <void>[]);
-      await stopReading();
-      return code;
+      return process.exitCode;
     }
-
-    // Asked to stop, then made to: SIGTERM lets a test runner write its
-    // partial output and a compiler remove a half-written file, and SIGKILL is
-    // for one that ignores being asked. It does NOT reach the process's own
-    // children — Windows has job objects, POSIX has process groups, and
-    // neither is what `Process` exposes — so a task that spawns a server may
-    // leave it behind.
-    //
     // Whichever comes first wins: the process ending, its deadline, or the run
     // giving up. Which one is read where it wins rather than from a flag set
     // in the losing callback, so a process that genuinely ran past its
     // `timeout:` is not relabelled a stop.
     int? alreadyFinished;
-    final ending = process.exitCode.then<int?>((code) {
-      alreadyFinished = code;
-      return code;
-    });
+    final ending = process.exitCode.then<int?>(
+      (code) => alreadyFinished = code,
+    );
     final outcome = await Future.any([
       if (timeout == null)
         ending.then((code) => (code: code, stopped: false))
@@ -251,32 +221,24 @@ final class SystemProcessStarter implements ProcessStarter {
             .then((code) => (code: code, stopped: false)),
       if (until != null) until.then((_) => (code: null as int?, stopped: true)),
     ]);
-    if (outcome.code != null) {
-      await collecting?.timeout(grace, onTimeout: () => const <void>[]);
-      await stopReading();
-      return outcome.code!;
-    }
     // The two futures can complete in the same turn, and a process that has
     // already finished was not stopped.
-    final finishedAnyway = alreadyFinished;
-    if (finishedAnyway != null) {
-      await collecting?.timeout(grace, onTimeout: () => const <void>[]);
-      await stopReading();
-      return finishedAnyway;
+    if (outcome.code ?? alreadyFinished case final finished?) {
+      return finished;
     }
-    final stoppedEarly = outcome.stopped;
-
     await _stop(process);
-    // Bounded, because the pipes may outlive the process: collecting ends when
-    // stdout and stderr close, and a grandchild that inherited them keeps them
-    // open. The same grace as the kill — a moment for what was already
-    // written, and no longer.
-    await collecting?.timeout(grace, onTimeout: () => const <void>[]);
-    await stopReading();
-    return stoppedEarly ? interrupted : timedOut;
+    return outcome.stopped
+        ? ProcessStarter.interrupted
+        : ProcessStarter.timedOut;
   }
 
   /// Asks [process] to stop, and makes it after [grace].
+  ///
+  /// SIGTERM lets a test runner write its partial output and a compiler remove
+  /// a half-written file, and SIGKILL is for one that ignores being asked. It
+  /// does NOT reach the process's own children — Windows has job objects, POSIX
+  /// has process groups, and neither is what `Process` exposes — so a task that
+  /// spawns a server may leave it behind.
   Future<void> _stop(Process process) async {
     process.kill();
     final stopped = await process.exitCode
@@ -350,34 +312,7 @@ final class SystemProcessStarter implements ProcessStarter {
       for (final subscription in reading) subscription.asFuture<void>(),
     ]);
 
-    final int code;
-    if (timeout == null && until == null) {
-      code = await process.exitCode;
-    } else {
-      // `start`'s race, for `start`'s reasons: the program ending, its
-      // deadline, or a signal, and a program that had already ended by the
-      // time it lost was not stopped.
-      int? alreadyFinished;
-      final ending = process.exitCode.then<int?>(
-        (code) => alreadyFinished = code,
-      );
-      final outcome = await Future.any([
-        if (timeout == null)
-          ending.then((code) => (code: code, stopped: false))
-        else
-          ending
-              .timeout(timeout, onTimeout: () => null)
-              .then((code) => (code: code, stopped: false)),
-        if (until != null)
-          until.then((_) => (code: null as int?, stopped: true)),
-      ]);
-      if (outcome.code ?? alreadyFinished case final finished?) {
-        code = finished;
-      } else {
-        await _stop(process);
-        code = outcome.stopped ? interrupted : timedOut;
-      }
-    }
+    final code = await _awaitExit(process, timeout: timeout, until: until);
     // **Bounded, as `start` bounds it.** A captured program that backgrounds
     // something — `sh -c 'daemon &'`, a build tool's daemon — hands it the
     // pipes, and they stay open for as long as it lives; waiting for them to
@@ -391,17 +326,6 @@ final class SystemProcessStarter implements ProcessStarter {
     }
     return (exitCode: code, stdout: '$out', stderr: '$err');
   }
-
-  /// What a killed process answers with — `timeout(1)`'s number, so a shell
-  /// wrapping xtask need not learn a new one. The engine still answers 1: a
-  /// task that hung is a task that failed.
-  static const timedOut = 124;
-
-  /// What a process stopped because the run gave up, or because this process
-  /// received a signal, answers with — a shell's number for SIGINT. Distinct
-  /// from [timedOut] so a report can say which happened, and never a task
-  /// failure: it was not allowed to finish.
-  static const interrupted = 130;
 }
 
 /// Writes [input] to [sink] and closes it without letting early-exit pipe

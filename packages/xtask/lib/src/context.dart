@@ -607,6 +607,17 @@ final class LogSink implements StringSink {
 /// needs a real one. The one thing the fake cannot answer is whether a real
 /// process streams, and that has its own test against a real one.
 abstract interface class ProcessStarter {
+  /// What a killed process answers with — `timeout(1)`'s number, so a shell
+  /// wrapping xtask need not learn a new one. The engine still answers 1: a
+  /// task that hung is a task that failed.
+  static const timedOut = 124;
+
+  /// What a process stopped because the run gave up, or because this process
+  /// received a signal, answers with — a shell's number for SIGINT. Distinct
+  /// from [timedOut] so a report can say which happened, and never a task
+  /// failure: it was not allowed to finish.
+  static const interrupted = 130;
+
   /// Runs [executable] with [arguments] and answers with its exit code.
   ///
   /// [environment] is **everything the child sees**, not an addition to this
@@ -621,9 +632,8 @@ abstract interface class ProcessStarter {
   ///
   /// [until], where given, stops the process when it completes — the run
   /// having given up on an `interruptible:` task, or this process having
-  /// received a signal — and the answer is then
-  /// `SystemProcessStarter.interrupted`'s number. The starter's for
-  /// [timeout]'s reason.
+  /// received a signal — and the answer is then [interrupted]. The starter's
+  /// for [timeout]'s reason.
   ///
   /// [output], when given, is where the body's own stdout and stderr go
   /// instead of straight through — **the one place that promise is
@@ -635,6 +645,9 @@ abstract interface class ProcessStarter {
   ///
   /// When [interactive] is true and [stdin] / [output] are omitted, the child
   /// always inherits stdio directly for unbuffered terminal interaction.
+  ///
+  /// A child given [stdin] reads it from a pipe and cannot inherit, so what it
+  /// writes is kept only where [output] is given, and is otherwise drained.
   Future<int> start(
     String executable,
     List<String> arguments, {

@@ -24,7 +24,6 @@ import 'exit_codes.dart';
 import 'graph.dart';
 import 'markers.dart';
 import 'model.dart';
-import 'process.dart';
 import 'report.dart';
 import 'sets.dart';
 import 'style.dart';
@@ -1174,7 +1173,7 @@ final class Executor {
     // on the run having asked it to stop and not on the number alone: 130 is
     // what plenty of programs exit with on their own.
     if (askedBy case final cut?
-        when code == SystemProcessStarter.interrupted && task.interruptible) {
+        when code == ProcessStarter.interrupted && task.interruptible) {
       lines(
         'task `${task.name}`$where was stopped: an earlier failure had already '
         'answered the run',
@@ -1186,7 +1185,7 @@ final class Executor {
     // number is what a shell wrapping this checks for, and a number nobody
     // reads as "it hung". Recognised rather than proved.
     final killed =
-        code == SystemProcessStarter.timedOut &&
+        code == ProcessStarter.timedOut &&
         body is ResolvedProcess &&
         body.timeout != null;
     final what = killed
@@ -1328,7 +1327,7 @@ final class Executor {
       // runs a program per file would otherwise start each one only to have it
       // stopped at once.
       if (_signal != null) {
-        return SystemProcessStarter.interrupted;
+        return ProcessStarter.interrupted;
       }
       return starter.start(
         executable,
@@ -1621,7 +1620,7 @@ final class Executor {
 /// What a verb's capture answers once the run has been told to stop: what a
 /// capture stopped part-way answers, with nothing captured.
 const Captured _capturedNothing = (
-  exitCode: SystemProcessStarter.interrupted,
+  exitCode: ProcessStarter.interrupted,
   stdout: '',
   stderr: '',
 );
