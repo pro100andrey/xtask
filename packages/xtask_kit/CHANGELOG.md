@@ -9,6 +9,10 @@
   It now works through `<dir>.xtask_kit-new-<time>` and
   `<dir>.xtask_kit-old-<time>`, clears only what an install of the same owner
   left, and a leftover that cannot be removed no longer refuses the install.
+- A relative bump (`bumpVersions`, `applyVersionBump`, `parseNextVersion`,
+  `nextVersion`) no longer drops the build number: an integer one is counted
+  up (`1.2.3+45` to `1.2.4+46`), and any other is refused (`2`, or a
+  `FormatException`) with a request to name the version explicitly.
 
 ## 0.3.0
 

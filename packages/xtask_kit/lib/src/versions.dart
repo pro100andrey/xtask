@@ -17,14 +17,37 @@ import 'pubspec.dart';
 enum VersionBump { major, minor, patch }
 
 /// Computes the next semver from [current] under [bump].
-Version nextVersion(Version current, VersionBump bump) => switch (bump) {
-  VersionBump.major => current.nextMajor,
-  VersionBump.minor => current.nextMinor,
-  VersionBump.patch => current.nextPatch,
-};
+///
+/// A build number is carried over and counted up, `1.2.3+45` to `1.2.4+46`:
+/// an app store takes a release only where the number has grown. Build
+/// metadata that is not one integer has no next value, and is a
+/// [FormatException].
+Version nextVersion(Version current, VersionBump bump) {
+  final next = switch (bump) {
+    VersionBump.major => current.nextMajor,
+    VersionBump.minor => current.nextMinor,
+    VersionBump.patch => current.nextPatch,
+  };
+  return switch (current.build) {
+    [] => next,
+    [final int number] => Version(
+      next.major,
+      next.minor,
+      next.patch,
+      build: '${number + 1}',
+    ),
+    final build => throw FormatException(
+      'build `+${build.join('.')}` of $current is not one integer to count '
+      'up; name the next version explicitly',
+    ),
+  };
+}
 
 /// Resolves [spec] (`major`, `minor`, `patch`, or an explicit semver string)
 /// against [current].
+///
+/// The three words bump as [nextVersion] does; an explicit version is taken
+/// as given, with the build it names or none.
 Version parseNextVersion(String current, String spec) {
   final parsed = Version.parse(current.trim());
   return switch (spec.trim()) {
