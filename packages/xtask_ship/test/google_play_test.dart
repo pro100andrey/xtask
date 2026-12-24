@@ -15,6 +15,7 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/play/play_contract.dart';
+import 'support/zip_writer.dart';
 
 /// Builds a real 2049-bit RSA PKCS#8 PEM key deterministically in pure Dart
 /// (using two verified 1025-bit primes) so RS256 signing & verification run
@@ -105,7 +106,7 @@ ShipHttpResponse _jsonResponse(
 );
 
 void _writeFakeAab(File file, {int extraPayloadBytes = 128}) {
-  ZipWriter.writeFile(file, [
+  writeZipFile(file, [
     ZipEntry(
       name: 'base/manifest/AndroidManifest.xml',
       bytes: Uint8List.fromList(
@@ -490,7 +491,7 @@ void main() {
         ..writeAsStringSync('com.example.A -> a.a:\n');
 
       final symbolsFile = File(p.join(root.path, 'native-symbols.zip'));
-      ZipWriter.writeFile(symbolsFile, [
+      writeZipFile(symbolsFile, [
         ZipEntry(
           name: 'arm64-v8a/libapp.so',
           bytes: Uint8List.fromList([0x7f, 0x45, 0x4c, 0x46]),
@@ -2261,7 +2262,7 @@ void main() {
         'when interrupted during commit', () async {
       final aab = File(p.join(root.path, 'reg.aab'))
         ..writeAsBytesSync(
-          ZipWriter.writeBytes([
+          writeZipBytes([
             ZipEntry(
               name: 'base/manifest/AndroidManifest.xml',
               bytes: Uint8List.fromList([1]),

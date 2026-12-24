@@ -19,6 +19,7 @@ import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/asc/asc_contract.dart';
+import 'support/zip_writer.dart';
 
 final class _FakeJwtSigner implements JwtSigner {
   @override
@@ -118,7 +119,7 @@ void _writeValidIpa(
 </dict>
 </plist>
 ''';
-  ZipWriter.writeFile(file, [
+  writeZipFile(file, [
     ZipEntry(
       name: 'Payload/Runner.app/Info.plist',
       bytes: Uint8List.fromList(utf8.encode(plist)),

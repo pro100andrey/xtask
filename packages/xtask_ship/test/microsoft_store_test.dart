@@ -17,6 +17,7 @@ import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/msstore/msstore_contract.dart';
+import 'support/zip_writer.dart';
 
 Future<Uint8List> _readRequestBody(ShipHttpRequest request) async {
   if (request.bodyBytes case final bytes?) {
@@ -237,7 +238,7 @@ void main() {
 
   File writeSampleMsix(String name) {
     final file = File(p.join(root.path, name));
-    ZipWriter.writeFile(file, [
+    writeZipFile(file, [
       ZipEntry(
         name: 'AppxManifest.xml',
         bytes: Uint8List.fromList(utf8.encode('<Package />')),
@@ -1506,7 +1507,7 @@ void main() {
   group('uploadToMicrosoftStore failure handling', () {
     File writeVersionedMsix(String version) {
       final file = File(p.join(root.path, 'app.msix'));
-      ZipWriter.writeFile(file, [
+      writeZipFile(file, [
         ZipEntry(
           name: 'AppxManifest.xml',
           bytes: Uint8List.fromList(
@@ -1794,7 +1795,7 @@ void main() {
       test('reads the identity of a manifest with $name and refuses the '
           'version the submission holds', () async {
         final file = File(p.join(root.path, 'app.msix'));
-        ZipWriter.writeFile(file, [
+        writeZipFile(file, [
           ZipEntry(
             name: 'AppxManifest.xml',
             bytes: Uint8List.fromList(
@@ -1826,7 +1827,7 @@ void main() {
     test('an empty ProcessorArchitecture is compared with every '
         'architecture', () async {
       final file = File(p.join(root.path, 'app.msix'));
-      ZipWriter.writeFile(file, [
+      writeZipFile(file, [
         ZipEntry(
           name: 'AppxManifest.xml',
           bytes: Uint8List.fromList(
@@ -1854,7 +1855,7 @@ void main() {
           file.writeAsBytesSync(bytes);
           if (wrapped) {
             file = File(p.join(root.path, 'app.msixupload'));
-            ZipWriter.writeFile(file, [
+            writeZipFile(file, [
               ZipEntry(name: 'app$ext', bytes: bytes),
             ]);
           }
@@ -1933,7 +1934,7 @@ void main() {
     test('reads the version from AppxMetadata/AppxBundleManifest.xml in a '
         '.msixbundle inside .msixupload, not from a comment, and refuses one '
         'the submission already holds', () async {
-      final bundleBytes = ZipWriter.writeBytes([
+      final bundleBytes = writeZipBytes([
         ZipEntry(
           name: 'AppxMetadata/AppxBundleManifest.xml',
           bytes: Uint8List.fromList(
@@ -1948,7 +1949,7 @@ void main() {
       ]);
       final uploadZip = File(p.join(root.path, 'app.msixupload'))
         ..writeAsBytesSync(
-          ZipWriter.writeBytes([
+          writeZipBytes([
             ZipEntry(name: 'app.msixbundle', bytes: bundleBytes),
           ]),
         );
@@ -1970,7 +1971,7 @@ void main() {
         'for a .msixupload', () async {
       final uploadZip = File(p.join(root.path, 'app.msixupload'))
         ..writeAsBytesSync(
-          ZipWriter.writeBytes([
+          writeZipBytes([
             ZipEntry(
               name: 'app.msix',
               bytes: writeSampleMsix('app.msix').readAsBytesSync(),

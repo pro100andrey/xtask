@@ -700,7 +700,7 @@ final class ZipReader {
       return null;
     }
     return _source.withSession(
-      (handle) => _decodeEntryWithHandle(handle, indexed).entry,
+      (handle) => _decodeEntryWithHandle(handle, indexed),
     );
   }
 
@@ -716,65 +716,13 @@ final class ZipReader {
     return _source.withSession((handle) {
       final results = <ZipEntry>[];
       for (final entry in matched) {
-        results.add(_decodeEntryWithHandle(handle, entry).entry);
+        results.add(_decodeEntryWithHandle(handle, entry));
       }
       return results;
     });
   }
 
-  /// Reads and verifies every entry in the archive in archive order, enforcing
-  /// [maxEntryUncompressedBytes], [maxTotalUncompressedBytes], and exact
-  /// non-overlapping local spans.
-  List<ZipEntry> readAllEntries() {
-    if (_entries.isEmpty) {
-      return const <ZipEntry>[];
-    }
-    var declaredTotal = 0;
-    for (final entry in _entries) {
-      final size = entry.header.uncompressedSize;
-      if (size > maxEntryUncompressedBytes) {
-        throw ZipException(
-          'ZIP entry "${entry.header.name}" uncompressed size ($size bytes) '
-          'exceeds limit ($maxEntryUncompressedBytes bytes)',
-        );
-      }
-      if (size > maxTotalUncompressedBytes - declaredTotal) {
-        throw ZipException(
-          'Total ZIP uncompressed size exceeds limit '
-          '($maxTotalUncompressedBytes bytes)',
-        );
-      }
-      declaredTotal += size;
-    }
-
-    return _source.withSession((handle) {
-      final results = <ZipEntry>[];
-      final spans = <(int start, int end, String name)>[];
-      for (final entry in _entries) {
-        final decoded = _decodeEntryWithHandle(handle, entry);
-        spans.add((
-          entry.localHeaderOffset,
-          decoded.dataEnd,
-          entry.header.name,
-        ));
-        results.add(decoded.entry);
-      }
-      if (spans.length > 1) {
-        spans.sort((a, b) => a.$1.compareTo(b.$1));
-        for (var i = 0; i < spans.length - 1; i++) {
-          if (spans[i + 1].$1 < spans[i].$2) {
-            throw ZipException(
-              'Overlapping ZIP entry spans detected between '
-              '"${spans[i].$3}" and "${spans[i + 1].$3}"',
-            );
-          }
-        }
-      }
-      return results;
-    });
-  }
-
-  ({ZipEntry entry, int dataEnd}) _decodeEntryWithHandle(
+  ZipEntry _decodeEntryWithHandle(
     _ZipReadHandle handle,
     _IndexedEntry indexed,
   ) {
@@ -855,7 +803,6 @@ final class ZipReader {
         'Compressed entry data overlaps Central Directory for "${h.name}"',
       );
     }
-    final dataEnd = dataStart + h.compressedSize;
     if (h.compressionMethod == ZipCompressionMethod.store &&
         h.compressedSize != h.uncompressedSize) {
       throw ZipException('Stored ZIP entry size mismatch for "${h.name}"');
@@ -889,36 +836,11 @@ final class ZipReader {
 
     _totalUncompressedRead += uncompressed.length;
 
-    return (
-      entry: ZipEntry(
-        name: h.name,
-        bytes: uncompressed,
-        compressionMethod: h.compressionMethod,
-        lastModified: h.lastModified,
-      ),
-      dataEnd: dataEnd,
+    return ZipEntry(
+      name: h.name,
+      bytes: uncompressed,
+      compressionMethod: h.compressionMethod,
+      lastModified: h.lastModified,
     );
   }
 }
-
-/// Parses a ZIP archive from raw [bytes].
-ZipReader readZipBytes(
-  Uint8List bytes, {
-  int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
-  int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
-}) => ZipReader.fromBytes(
-  bytes,
-  maxEntryUncompressedBytes: maxEntryUncompressedBytes,
-  maxTotalUncompressedBytes: maxTotalUncompressedBytes,
-);
-
-/// Indexes a ZIP archive from [file] using bounded random-access reads.
-ZipReader readZipFile(
-  File file, {
-  int maxEntryUncompressedBytes = defaultMaxEntryUncompressedBytes,
-  int maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
-}) => ZipReader.fromFile(
-  file,
-  maxEntryUncompressedBytes: maxEntryUncompressedBytes,
-  maxTotalUncompressedBytes: maxTotalUncompressedBytes,
-);

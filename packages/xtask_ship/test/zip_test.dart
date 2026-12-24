@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/zip_writer.dart';
+
 bool _hasCommand(String executable, List<String> args) {
   try {
     final result = Process.runSync(executable, args);
@@ -28,85 +30,59 @@ Matcher _zipError(String reason) => throwsA(
 );
 
 /// [bytes] with every occurrence of the entry name [from] replaced by [to] of
-/// the same length, for archives [ZipWriter] refuses to produce. Entry CRCs do
-/// not cover names, so the result stays well formed.
+/// the same length. Entry CRCs do not cover names, so the result stays well
+/// formed.
 Uint8List _renameEntry(List<int> bytes, String from, String to) {
   final patched = latin1.decode(bytes).replaceAll(from, to);
   return Uint8List.fromList(latin1.encode(patched));
 }
 
-/// Builds a minimal raw single-entry Store ZIP bypassing path validation so
-/// reader security checks can be tested against hostile archives.
+/// A single stored entry under any name, so that what [ZipEntry] refuses can
+/// still be put before the reader.
 Uint8List _craftRawStoreZip(
   String rawName,
   List<int> payload, {
   int? crcOverride,
   int? flagsOverride,
   int? methodOverride,
-}) {
-  final nameBytes = utf8.encode(rawName);
-  final checksum = crcOverride ?? crc32(payload);
-  final flags = flagsOverride ?? 0x0800;
-  final method = methodOverride ?? 0;
+}) => rawZip([
+  _rawStore(
+    rawName,
+    payload,
+    crc: crcOverride,
+    flags: flagsOverride,
+    method: methodOverride,
+  ),
+]);
 
-  void u16(BytesBuilder b, int v) => b.add(<int>[v & 0xff, (v >>> 8) & 0xff]);
-  void u32(BytesBuilder b, int v) => b.add(<int>[
-    v & 0xff,
-    (v >>> 8) & 0xff,
-    (v >>> 16) & 0xff,
-    (v >>> 24) & 0xff,
+RawZipEntry _rawStore(
+  String rawName,
+  List<int> payload, {
+  int? crc,
+  int? flags,
+  int? method,
+}) => (
+  name: utf8.encode(rawName),
+  data: payload,
+  method: method ?? 0,
+  flags: flags ?? 0x0800,
+  dosTime: 0,
+  dosDate: 0x0021,
+  crc32: crc ?? crc32(payload),
+  uncompressedSize: payload.length,
+  externalAttributes: 0,
+);
+
+/// [entries] written to [out] by the streaming writer, from files beside it.
+void _streamed(File out, Map<String, List<int>> entries) {
+  ZipWriter.writeStreamedFiles(out, [
+    for (final (i, entry) in entries.entries.indexed)
+      (
+        name: entry.key,
+        file: File('${out.path}.$i')..writeAsBytesSync(entry.value),
+        lastModified: null,
+      ),
   ]);
-
-  final out = BytesBuilder(copy: false);
-  // LFH
-  u32(out, 0x04034b50);
-  u16(out, 20);
-  u16(out, flags);
-  u16(out, method);
-  u16(out, 0);
-  u16(out, 0x0021);
-  u32(out, checksum);
-  u32(out, payload.length);
-  u32(out, payload.length);
-  u16(out, nameBytes.length);
-  u16(out, 0);
-  out
-    ..add(nameBytes)
-    ..add(payload);
-
-  final cdOffset = out.length;
-  // CDH
-  u32(out, 0x02014b50);
-  u16(out, 0x0314);
-  u16(out, 20);
-  u16(out, flags);
-  u16(out, method);
-  u16(out, 0);
-  u16(out, 0x0021);
-  u32(out, checksum);
-  u32(out, payload.length);
-  u32(out, payload.length);
-  u16(out, nameBytes.length);
-  u16(out, 0);
-  u16(out, 0);
-  u16(out, 0);
-  u16(out, 0);
-  u32(out, 0);
-  u32(out, 0);
-  out.add(nameBytes);
-
-  final cdSize = out.length - cdOffset;
-  // EOCD
-  u32(out, 0x06054b50);
-  u16(out, 0);
-  u16(out, 0);
-  u16(out, 1);
-  u16(out, 1);
-  u32(out, cdSize);
-  u32(out, cdOffset);
-  u16(out, 0);
-
-  return out.takeBytes();
 }
 
 void main() {
@@ -165,7 +141,7 @@ void main() {
       ];
 
       final archiveBytes = writeZipBytes(entries);
-      final reader = readZipBytes(archiveBytes);
+      final reader = ZipReader.fromBytes(archiveBytes);
 
       final headers = reader.listEntries();
       expect(headers.map((h) => h.name).toList(), [
@@ -203,58 +179,6 @@ void main() {
       expect(plists.length, 1);
       expect(plists.first.name, 'Payload/MyApp.app/Info.plist');
     });
-
-    test('zipDirectory archives nested dirs, empty dirs, and rejects symlinks '
-        'or output inside source', () {
-      final tmp = Directory.systemTemp.createTempSync('xtask_ship_zipdir_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-
-      final src = Directory(p.join(tmp.path, 'symbols'))..createSync();
-      File(p.join(src.path, 'arm64-v8a', 'libapp.so.sym'))
-        ..createSync(recursive: true)
-        ..writeAsStringSync('symbol-table-arm64' * 20);
-      File(p.join(src.path, 'armeabi-v7a', 'libapp.so.sym'))
-        ..createSync(recursive: true)
-        ..writeAsStringSync('symbol-table-armv7' * 20);
-      Directory(p.join(src.path, 'empty_sub')).createSync();
-
-      final outZip = File(p.join(tmp.path, 'native-debug-symbols.zip'));
-      zipDirectory(src, outZip);
-
-      final reader = readZipFile(outZip);
-      expect(reader.listEntries().map((e) => e.name).toList(), [
-        'arm64-v8a/libapp.so.sym',
-        'armeabi-v7a/libapp.so.sym',
-        'empty_sub/',
-      ]);
-      expect(
-        utf8.decode(reader.readEntry('arm64-v8a/libapp.so.sym')!.bytes),
-        'symbol-table-arm64' * 20,
-      );
-
-      // Output inside source directory must be rejected.
-      expect(
-        () => zipDirectory(src, File(p.join(src.path, 'self.zip'))),
-        throwsA(isA<ZipException>()),
-      );
-
-      // Symlinks must be rejected (both output symlink and inside source).
-      if (!Platform.isWindows) {
-        final outLink = Link(p.join(tmp.path, 'out_link.zip'))
-          ..createSync(p.join(src.path, 'target.zip'));
-        expect(
-          () => zipDirectory(src, File(outLink.path)),
-          throwsA(isA<ZipException>()),
-        );
-        outLink.deleteSync();
-
-        Link(p.join(src.path, 'escape')).createSync(tmp.path);
-        expect(
-          () => zipDirectory(src, File(p.join(tmp.path, 'bad.zip'))),
-          throwsA(isA<ZipException>()),
-        );
-      }
-    });
   });
 
   group('ZIP security & corruption checks', () {
@@ -286,7 +210,7 @@ void main() {
         if (path.isNotEmpty) {
           final crafted = _craftRawStoreZip(path, utf8.encode('pwn'));
           expect(
-            () => readZipBytes(crafted),
+            () => ZipReader.fromBytes(crafted),
             throwsA(isA<ZipException>()),
             reason: 'ZipReader should reject crafted "$path"',
           );
@@ -305,7 +229,7 @@ void main() {
       ]);
       // Local header is 30 + 8 ('data.txt') = 38 bytes; payload starts at 38.
       final tamperedStore = Uint8List.fromList(stored)..[38] ^= 0x01;
-      final storeReader = readZipBytes(tamperedStore);
+      final storeReader = ZipReader.fromBytes(tamperedStore);
       expect(
         () => storeReader.readEntry('data.txt'),
         throwsA(isA<ZipException>()),
@@ -318,7 +242,7 @@ void main() {
         crcOverride: 0xdeadbeef,
       );
       expect(
-        () => readZipBytes(badCrc).readEntry('bad_crc.txt'),
+        () => ZipReader.fromBytes(badCrc).readEntry('bad_crc.txt'),
         throwsA(isA<ZipException>()),
       );
 
@@ -330,7 +254,7 @@ void main() {
         ),
       ]);
       final tamperedDeflate = Uint8List.fromList(deflated)..[40] ^= 0xff;
-      final defReader = readZipBytes(tamperedDeflate);
+      final defReader = ZipReader.fromBytes(tamperedDeflate);
       expect(
         () => defReader.readEntry('comp.txt'),
         throwsA(isA<ZipException>()),
@@ -344,29 +268,33 @@ void main() {
         utf8.encode('abc'),
         flagsOverride: 0x0801,
       );
-      expect(() => readZipBytes(encrypted), throwsA(isA<ZipException>()));
+      expect(
+        () => ZipReader.fromBytes(encrypted),
+        throwsA(isA<ZipException>()),
+      );
 
       final bzip2 = _craftRawStoreZip(
         'file.bz2',
         utf8.encode('abc'),
         methodOverride: 12,
       );
-      expect(() => readZipBytes(bzip2), throwsA(isA<ZipException>()));
+      expect(() => ZipReader.fromBytes(bzip2), throwsA(isA<ZipException>()));
 
+      final duplicate = rawZip([
+        _rawStore('dup.txt', [1]),
+        _rawStore('dup.txt', [2, 3]),
+      ]);
       expect(
-        () => writeZipBytes(<ZipEntry>[
-          ZipEntry(name: 'dup.txt', bytes: Uint8List(1)),
-          ZipEntry(name: 'dup.txt', bytes: Uint8List(2)),
-        ]),
-        throwsA(isA<ZipException>()),
+        () => ZipReader.fromBytes(duplicate),
+        _zipError('Duplicate ZIP entry name'),
       );
 
       expect(
-        () => readZipBytes(Uint8List(10)),
+        () => ZipReader.fromBytes(Uint8List(10)),
         throwsA(isA<ZipException>()),
       );
       expect(
-        () => readZipBytes(Uint8List(100)),
+        () => ZipReader.fromBytes(Uint8List(100)),
         throwsA(isA<ZipException>()),
       );
 
@@ -374,7 +302,7 @@ void main() {
       final raw = _craftRawStoreZip('safe.txt', utf8.encode('ok'));
       final mismatch = Uint8List.fromList(raw)..[30] = 0x58; // 'Xafe.txt'
       expect(
-        () => readZipBytes(mismatch).readEntry('safe.txt'),
+        () => ZipReader.fromBytes(mismatch).readEntry('safe.txt'),
         throwsA(isA<ZipException>()),
       );
     });
@@ -392,7 +320,7 @@ void main() {
       crafted[22] = 20; // LFH uncompressedSize
       crafted[46 + 20] = 20; // CDH compressedSize
       crafted[46 + 24] = 20; // CDH uncompressedSize
-      final reader = readZipBytes(crafted);
+      final reader = ZipReader.fromBytes(crafted);
       expect(
         () => reader.readEntry('overlap.txt'),
         throwsA(
@@ -472,7 +400,7 @@ void main() {
       u32(out, cdOffset);
       u16(out, 0);
 
-      final reader = readZipBytes(out.takeBytes());
+      final reader = ZipReader.fromBytes(out.takeBytes());
       expect(
         () => reader.readEntry('bomb.bin'),
         throwsA(
@@ -579,12 +507,15 @@ void main() {
 
       final valid = buildZip64WithSentinels(zip64DiskNumber: 0);
       expect(
-        utf8.decode(readZipBytes(valid).readEntry('z64.txt')!.bytes),
+        utf8.decode(ZipReader.fromBytes(valid).readEntry('z64.txt')!.bytes),
         'zip64 sentinel payload',
       );
 
       final multiDisk = buildZip64WithSentinels(zip64DiskNumber: 1);
-      expect(() => readZipBytes(multiDisk), throwsA(isA<ZipException>()));
+      expect(
+        () => ZipReader.fromBytes(multiDisk),
+        throwsA(isA<ZipException>()),
+      );
     });
 
     test('enforces configurable per-entry and cumulative zip-bomb caps and '
@@ -595,7 +526,7 @@ void main() {
       ]);
 
       // Per-entry cap rejects entry exceeding maxEntryUncompressedBytes.
-      final entryCapped = readZipBytes(
+      final entryCapped = ZipReader.fromBytes(
         zipBytes,
         maxEntryUncompressedBytes: 50,
       );
@@ -609,10 +540,13 @@ void main() {
           ),
         ),
       );
-      expect(entryCapped.readAllEntries, throwsA(isA<ZipException>()));
+      expect(
+        () => entryCapped.findEntries((_) => true),
+        throwsA(isA<ZipException>()),
+      );
 
       // Cumulative cap allows single 60-byte entry, rejects second (120 > 100).
-      final totalCapped1 = readZipBytes(
+      final totalCapped1 = ZipReader.fromBytes(
         zipBytes,
         maxTotalUncompressedBytes: 100,
       );
@@ -622,11 +556,14 @@ void main() {
         throwsA(isA<ZipException>()),
       );
 
-      final totalCapped2 = readZipBytes(
+      final totalCapped2 = ZipReader.fromBytes(
         zipBytes,
         maxTotalUncompressedBytes: 100,
       );
-      expect(totalCapped2.readAllEntries, throwsA(isA<ZipException>()));
+      expect(
+        () => totalCapped2.findEntries((_) => true),
+        throwsA(isA<ZipException>()),
+      );
 
       // Overlapping local spans: two CD entries pointing at the same offset 0.
       final payload = utf8.encode('shared');
@@ -689,7 +626,7 @@ void main() {
       u16(bomb, 0);
 
       expect(
-        () => readZipBytes(bomb.takeBytes()),
+        () => ZipReader.fromBytes(bomb.takeBytes()),
         throwsA(
           isA<ZipException>().having(
             (e) => e.message,
@@ -827,7 +764,7 @@ void main() {
 
       // Two-entry archive: rejected immediately by overflow-safe overlap check.
       expect(
-        () => readZipBytes(buildHugeCompressedZip64(twoEntries: true)),
+        () => ZipReader.fromBytes(buildHugeCompressedZip64(twoEntries: true)),
         throwsA(
           isA<ZipException>().having(
             (e) => e.message,
@@ -839,7 +776,7 @@ void main() {
 
       // Single-entry archive: rejected by overflow-safe CD overlap check
       // before allocating/reading.
-      final singleReader = readZipBytes(
+      final singleReader = ZipReader.fromBytes(
         buildHugeCompressedZip64(twoEntries: false),
       );
       expect(
@@ -863,7 +800,7 @@ void main() {
       badStore[22] = 3;
       badStore[lfhLen + 24] = 3;
       expect(
-        () => readZipBytes(badStore).readEntry('bad_store.txt'),
+        () => ZipReader.fromBytes(badStore).readEntry('bad_store.txt'),
         throwsA(
           isA<ZipException>().having(
             (e) => e.message,
@@ -897,7 +834,7 @@ void main() {
           lastModified: stamp,
         );
 
-        final reader = readZipFile(uploadZip);
+        final reader = ZipReader.fromFile(uploadZip);
         final headers = reader.listEntries();
         expect(headers, hasLength(1));
         expect(headers.single.name, 'app.msix');
@@ -947,22 +884,12 @@ void main() {
 
       test('Dart-written ZIP passes unzip -t and extracts cleanly', () {
         final zipFile = File(p.join(tmp.path, 'dart_out.zip'));
-        writeZipFile(zipFile, <ZipEntry>[
-          ZipEntry(
-            name: 'AppxManifest.xml',
-            bytes: Uint8List.fromList(utf8.encode('<Package/>')),
-          ),
-          ZipEntry(
-            name: 'assets/raw.bin',
-            bytes: Uint8List.fromList(List<int>.generate(256, (i) => i)),
-            compressionMethod: ZipCompressionMethod.store,
-          ),
-          ZipEntry(
-            name: 'docs/реліз-notes.txt',
-            bytes: Uint8List.fromList(utf8.encode('Випуск 1.0.0\n' * 10)),
-          ),
-          ZipEntry(name: 'empty.txt', bytes: Uint8List(0)),
-        ]);
+        _streamed(zipFile, {
+          'AppxManifest.xml': utf8.encode('<Package/>'),
+          'assets/raw.bin': List<int>.generate(256, (i) => i),
+          'docs/реліз-notes.txt': utf8.encode('Випуск 1.0.0\n' * 10),
+          'empty.txt': const [],
+        });
 
         final testRes = Process.runSync('unzip', ['-t', zipFile.path]);
         expect(
@@ -997,16 +924,12 @@ void main() {
       test('Bidirectional interop with python3 zipfile (including Store & '
           'Deflate)', () {
         final dartZip = File(p.join(tmp.path, 'from_dart.zip'));
-        writeZipFile(dartZip, <ZipEntry>[
-          ZipEntry(
-            name: 'base/manifest/AndroidManifest.xml',
-            bytes: Uint8List.fromList(utf8.encode('<manifest package="a.b"/>')),
+        _streamed(dartZip, {
+          'base/manifest/AndroidManifest.xml': utf8.encode(
+            '<manifest package="a.b"/>',
           ),
-          ZipEntry(
-            name: 'utf8/café.txt',
-            bytes: Uint8List.fromList(utf8.encode('espresso' * 25)),
-          ),
-        ]);
+          'utf8/café.txt': utf8.encode('espresso' * 25),
+        });
 
         const verifyScript =
             'import zipfile, sys; '
@@ -1050,7 +973,7 @@ void main() {
           reason: '${pyCreate.stdout} ${pyCreate.stderr}',
         );
 
-        final reader = readZipFile(pyZip);
+        final reader = ZipReader.fromFile(pyZip);
         expect(
           utf8.decode(reader.readEntry('Payload/Demo.app/Info.plist')!.bytes),
           '<plist/>',
@@ -1080,7 +1003,7 @@ void main() {
           0,
           reason: '${py64Res.stdout} ${py64Res.stderr}',
         );
-        final reader64 = readZipFile(pyZip64);
+        final reader64 = ZipReader.fromFile(pyZip64);
         expect(
           utf8.decode(reader64.readEntry('streamed.txt')!.bytes),
           'streamed zip64 data' * 10,
@@ -1091,7 +1014,7 @@ void main() {
 
   group('audit regressions', () {
     Uint8List twoEntries(String first, String second) {
-      final bytes = ZipWriter.writeBytes([
+      final bytes = writeZipBytes([
         ZipEntry(name: first, bytes: Uint8List.fromList([1])),
         ZipEntry(name: 'res/zz.xml', bytes: Uint8List.fromList([2])),
       ]);
@@ -1119,17 +1042,8 @@ void main() {
       );
     });
 
-    test('writer rejects case-insensitive duplicate entries and reader '
-        'respects maxCentralDirectoryBytes', () {
-      expect(
-        () => ZipWriter.writeBytes([
-          ZipEntry(name: 'App.txt', bytes: Uint8List.fromList([1])),
-          ZipEntry(name: 'app.txt', bytes: Uint8List.fromList([2])),
-        ]),
-        throwsA(isA<ZipException>()),
-      );
-
-      final bytes = ZipWriter.writeBytes([
+    test('reader respects maxCentralDirectoryBytes', () {
+      final bytes = writeZipBytes([
         ZipEntry(name: 'hello.txt', bytes: Uint8List.fromList([1, 2, 3])),
       ]);
       expect(
@@ -1146,7 +1060,7 @@ void main() {
 
     test('surfaces POSIX symlink entries via isSymlink', () {
       final zipBytes = Uint8List.fromList(
-        ZipWriter.writeBytes([
+        writeZipBytes([
           ZipEntry(name: 'link', bytes: utf8.encode('/etc/passwd')),
         ]),
       );
@@ -1162,26 +1076,9 @@ void main() {
       expect(reader.listEntries().single.isSymlink, isTrue);
     });
 
-    test('ZipWriter.writeFile refuses symlink target and writeStreamedFiles '
-        'round-trips multiple files', () {
+    test('writeStreamedFiles round-trips multiple files', () {
       final tmp = Directory.systemTemp.createTempSync('xtask_zip_reg_');
       addTearDown(() => tmp.deleteSync(recursive: true));
-
-      final victim = File(p.join(tmp.path, 'victim.zip'))
-        ..writeAsStringSync('keep');
-      final link = Link(p.join(tmp.path, 'link.zip'))..createSync(victim.path);
-      if (!Platform.isWindows) {
-        expect(
-          () => ZipWriter.writeFile(
-            File(link.path),
-            [
-              ZipEntry(name: 'a.txt', bytes: Uint8List.fromList([1])),
-            ],
-          ),
-          throwsA(isA<ZipException>()),
-        );
-      }
-      expect(victim.readAsStringSync(), 'keep');
 
       final f1 = File(p.join(tmp.path, 'a.so'))
         ..writeAsBytesSync(List<int>.generate(1024, (i) => i & 0xff));
@@ -1369,6 +1266,22 @@ void main() {
       expect(
         () => ZipWriter.writeSingleStoredFile(file, name, out),
         _zipError('exceeds 65535 bytes'),
+      );
+      expect(out.existsSync(), isFalse);
+    });
+
+    test('both writers refuse a name that would escape the archive', () {
+      final out = File(p.join(tmp.path, 'out.zip'));
+      final file = source('a', 'abc');
+      expect(
+        () => ZipWriter.writeStreamedFiles(out, [
+          (name: '../evil.txt', file: file, lastModified: null),
+        ]),
+        _zipError('escapes archive root'),
+      );
+      expect(
+        () => ZipWriter.writeSingleStoredFile(file, '../evil.txt', out),
+        _zipError('escapes archive root'),
       );
       expect(out.existsSync(), isFalse);
     });

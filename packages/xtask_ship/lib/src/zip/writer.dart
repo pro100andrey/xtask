@@ -66,99 +66,10 @@ final class _CountingFileSink implements Sink<List<int>> {
   void close() {}
 }
 
-/// Pure-Dart standard ZIP writer (Store and raw Deflate, UTF-8 names, CRC-32).
+/// Pure-Dart standard ZIP writer (Store and raw Deflate, UTF-8 names, CRC-32)
+/// that streams its sources from disk.
 final class ZipWriter {
   const ZipWriter._();
-
-  /// Encodes [entries] into a standard ZIP archive byte buffer.
-  static Uint8List writeBytes(Iterable<ZipEntry> entries) {
-    final entryList = entries.toList();
-    if (entryList.length > _maxStandardZipEntries) {
-      throw const ZipException(
-        'Standard ZIP supports at most $_maxStandardZipEntries entries '
-        'without ZIP64',
-      );
-    }
-
-    final out = BytesBuilder(copy: false);
-    final records = <ZipRecord>[];
-    final seenNames = <String>{};
-    final deflateCodec = ZLibCodec(raw: true);
-
-    for (final entry in entryList) {
-      validateZipEntryName(entry.name);
-      if (!seenNames.add(entry.name.toLowerCase())) {
-        throw ZipException('Duplicate ZIP entry name: "${entry.name}"');
-      }
-      final nameBytes = Uint8List.fromList(utf8.encode(entry.name));
-      if (nameBytes.length > 0xffff) {
-        throw ZipException(
-          'ZIP entry name exceeds 65535 bytes: "${entry.name}"',
-        );
-      }
-
-      final payload = entry.isDirectory ? Uint8List(0) : entry.bytes;
-      final method = entry.isDirectory
-          ? ZipCompressionMethod.store
-          : entry.compressionMethod;
-      final compressed = switch (method) {
-        ZipCompressionMethod.store => payload,
-        ZipCompressionMethod.deflate => Uint8List.fromList(
-          deflateCodec.encode(payload),
-        ),
-      };
-
-      if (payload.length > _maxStandardZipUint32 ||
-          compressed.length > _maxStandardZipUint32) {
-        throw ZipException(
-          'ZIP entry exceeds non-ZIP64 32-bit size limit: "${entry.name}"',
-        );
-      }
-
-      final localOffset = out.length;
-      if (localOffset > _maxStandardZipUint32) {
-        throw const ZipException(
-          'ZIP archive exceeds non-ZIP64 32-bit offset limit',
-        );
-      }
-
-      final checksum = crc32(payload);
-      final (dosTime, dosDate) = encodeDosDateTime(entry.lastModified);
-
-      final record = (
-        nameBytes: nameBytes,
-        methodCode: method.code,
-        dosTime: dosTime,
-        dosDate: dosDate,
-        crc32: checksum,
-        compressedSize: compressed.length,
-        uncompressedSize: payload.length,
-        localHeaderOffset: localOffset,
-        isDirectory: entry.isDirectory,
-      );
-      out
-        ..add(localFileHeader(record))
-        ..add(compressed);
-      records.add(record);
-    }
-
-    out.add(_archiveTail(records, out.length));
-
-    return out.takeBytes();
-  }
-
-  /// Writes [entries] as a ZIP archive to [file].
-  static void writeFile(File file, Iterable<ZipEntry> entries) {
-    if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
-        FileSystemEntityType.link) {
-      throw ZipException(
-        'Output ZIP path must not be a symbolic link: "${file.path}"',
-      );
-    }
-    final bytes = writeBytes(entries);
-    file.parent.createSync(recursive: true);
-    file.writeAsBytesSync(bytes, flush: true);
-  }
 
   /// Streams multiple files into a deflated standard ZIP archive [outFile] in
   /// constant chunked memory without buffering whole files in RAM.
@@ -246,7 +157,6 @@ final class ZipWriter {
           compressedSize: compressedSize,
           uncompressedSize: uncompressedSize,
           localHeaderOffset: localOffset,
-          isDirectory: false,
         );
         final headerBytes = localFileHeader(record());
         outRaf.writeFromSync(headerBytes);
@@ -399,7 +309,6 @@ final class ZipWriter {
       compressedSize: totalBytes,
       uncompressedSize: totalBytes,
       localHeaderOffset: 0,
-      isDirectory: false,
     );
     final header = localFileHeader(record);
     final tail = _archiveTail([record], header.length + totalBytes);
@@ -444,102 +353,4 @@ final class ZipWriter {
       }
     }
   }
-
-  /// Recursively archives [dir] into [outFile] with POSIX relative paths.
-  ///
-  /// Refuses symbolic links and refuses writing [outFile] inside [dir].
-  static void zipDirectory(
-    Directory dir,
-    File outFile, {
-    ZipCompressionMethod compressionMethod = ZipCompressionMethod.deflate,
-    bool includeEmptyDirectories = true,
-  }) {
-    if (!dir.existsSync()) {
-      throw ZipException('Source directory does not exist: "${dir.path}"');
-    }
-    if (FileSystemEntity.typeSync(outFile.path, followLinks: false) ==
-        FileSystemEntityType.link) {
-      throw ZipException(
-        'Output ZIP path must not be a symbolic link: "${outFile.path}"',
-      );
-    }
-    final canonicalRoot = dir.resolveSymbolicLinksSync();
-    final canonicalOut = resolveRealWithAncestors(outFile.path);
-    if (p.equals(canonicalOut, canonicalRoot) ||
-        p.isWithin(canonicalRoot, canonicalOut)) {
-      throw ZipException(
-        'Output ZIP file must not be located inside source directory: '
-        '"${outFile.path}"',
-      );
-    }
-
-    final entries = <ZipEntry>[];
-
-    void walk(Directory current, String posixPrefix) {
-      final children = current.listSync(followLinks: false)
-        ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
-      if (children.isEmpty &&
-          includeEmptyDirectories &&
-          posixPrefix.isNotEmpty) {
-        final stat = current.statSync();
-        entries.add(
-          ZipEntry(
-            name: '$posixPrefix/',
-            bytes: Uint8List(0),
-            compressionMethod: ZipCompressionMethod.store,
-            lastModified: stat.modified.toUtc(),
-          ),
-        );
-        return;
-      }
-      for (final child in children) {
-        final type = FileSystemEntity.typeSync(child.path, followLinks: false);
-        if (type == FileSystemEntityType.link) {
-          throw ZipException(
-            'Symbolic links are not permitted when zipping: "${child.path}"',
-          );
-        }
-        final base = p.basename(child.path);
-        final rel = posixPrefix.isEmpty ? base : '$posixPrefix/$base';
-        if (type == FileSystemEntityType.file) {
-          final file = File(child.path);
-          final stat = file.statSync();
-          entries.add(
-            ZipEntry(
-              name: rel,
-              bytes: file.readAsBytesSync(),
-              compressionMethod: compressionMethod,
-              lastModified: stat.modified.toUtc(),
-            ),
-          );
-        } else if (type == FileSystemEntityType.directory) {
-          walk(Directory(child.path), rel);
-        }
-      }
-    }
-
-    walk(Directory(canonicalRoot), '');
-    writeFile(outFile, entries);
-  }
 }
-
-/// Encodes [entries] into a standard ZIP archive byte buffer.
-Uint8List writeZipBytes(Iterable<ZipEntry> entries) =>
-    ZipWriter.writeBytes(entries);
-
-/// Writes [entries] as a ZIP archive to [file].
-void writeZipFile(File file, Iterable<ZipEntry> entries) =>
-    ZipWriter.writeFile(file, entries);
-
-/// Recursively archives [dir] into [outFile] with POSIX relative paths.
-void zipDirectory(
-  Directory dir,
-  File outFile, {
-  ZipCompressionMethod compressionMethod = ZipCompressionMethod.deflate,
-  bool includeEmptyDirectories = true,
-}) => ZipWriter.zipDirectory(
-  dir,
-  outFile,
-  compressionMethod: compressionMethod,
-  includeEmptyDirectories: includeEmptyDirectories,
-);

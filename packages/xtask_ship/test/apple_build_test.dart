@@ -16,6 +16,8 @@ import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/zip_writer.dart';
+
 typedef _RecordedCmd = ({
   String kind,
   List<String> argv,
@@ -157,7 +159,7 @@ void _writeFakeIpa(
         bytes: Uint8List.fromList(utf8.encode('FAKE-PROFILE')),
       ),
   ];
-  ZipWriter.writeFile(file, entries);
+  writeZipFile(file, entries);
 }
 
 /// The exit code [run] answers with as a verb, its message in the log.
@@ -2716,7 +2718,7 @@ void main() {
 
         // .zip extracts via ditto -x -k and verifies contained .app with --deep
         final zipFile = File(p.join(tempRoot.path, 'MyApp.zip'));
-        ZipWriter.writeFile(zipFile, [
+        writeZipFile(zipFile, [
           ZipEntry(
             name: 'MyApp.app/Contents/Info.plist',
             bytes: Uint8List.fromList(utf8.encode(_infoPlistXml())),
@@ -2769,7 +2771,7 @@ void main() {
       // ZipReader.fromFile succeeds while reader.readEntry fails CRC-32.
       final corruptIpa = File(p.join(tempRoot.path, 'corrupt_crc.ipa'));
       final rawBytes = Uint8List.fromList(
-        ZipWriter.writeBytes([
+        writeZipBytes([
           ZipEntry(
             name: 'Payload/Runner.app/Info.plist',
             bytes: Uint8List.fromList(utf8.encode(_infoPlistXml())),
@@ -2856,7 +2858,7 @@ void main() {
 
     String zipOf(String name, Map<String, Uint8List> entries) => write(
       name,
-      ZipWriter.writeBytes([
+      writeZipBytes([
         for (final MapEntry(:key, :value) in entries.entries)
           ZipEntry(
             name: key,
@@ -3364,7 +3366,7 @@ void main() {
       final plistBytes = Uint8List.fromList(utf8.encode(plistXml));
       final multiIpa = File(p.join(tempRoot.path, 'multi.ipa'))
         ..writeAsBytesSync(
-          ZipWriter.writeBytes([
+          writeZipBytes([
             ZipEntry(name: 'Payload/A.app/Info.plist', bytes: plistBytes),
             ZipEntry(name: 'Payload/B.app/Info.plist', bytes: plistBytes),
           ]),
@@ -3383,7 +3385,7 @@ void main() {
       // Nested helper .app must be ignored in favor of outer .app.
       final nestedZip = File(p.join(tempRoot.path, 'nested.zip'))
         ..writeAsBytesSync(
-          ZipWriter.writeBytes([
+          writeZipBytes([
             ZipEntry(
               name: 'Outer.app/Contents/Helpers/Helper.app/Contents/Info.plist',
               bytes: Uint8List.fromList(
@@ -3441,7 +3443,7 @@ void main() {
         ('clash.ipa', 'Payload/A.app/Info.plist'),
         ('clash.zip', 'A.app/Contents/Info.plist'),
       ]) {
-        final bytes = ZipWriter.writeBytes([
+        final bytes = writeZipBytes([
           ZipEntry(name: plist, bytes: Uint8List.fromList([1])),
           ZipEntry(name: 'res/aB', bytes: Uint8List.fromList([2])),
           ZipEntry(name: 'res/zz', bytes: Uint8List.fromList([3])),
@@ -3507,7 +3509,9 @@ Future<Captured> _extractLikeDitto(
   String? stdin,
 }) async {
   if (argv.length >= 5 && argv[0] == 'ditto' && argv[1] == '-x') {
-    for (final entry in readZipFile(File(argv[3])).readAllEntries()) {
+    for (final entry in ZipReader.fromFile(
+      File(argv[3]),
+    ).findEntries((_) => true)) {
       File(p.join(argv[4], p.joinAll(entry.name.split('/'))))
         ..parent.createSync(recursive: true)
         ..writeAsBytesSync(entry.bytes);

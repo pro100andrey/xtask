@@ -13,6 +13,8 @@ import 'package:xtask_ship/src/windows_build.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/zip_writer.dart';
+
 typedef _CapturedCall = ({
   List<String> argv,
   String? workingDirectory,
@@ -150,7 +152,7 @@ void main() {
     String manifestEntryName = 'AppxManifest.xml',
   }) {
     final file = File(p.join(root.path, relativePath));
-    ZipWriter.writeFile(file, [
+    writeZipFile(file, [
       ZipEntry(
         name: manifestEntryName,
         bytes: Uint8List.fromList(utf8.encode(manifestXml)),
@@ -791,7 +793,7 @@ void main() {
                 ).existsSync(),
                 isTrue,
               );
-              ZipWriter.zipDirectory(stagingDir, outFile);
+              zipDirectory(stagingDir, outFile);
             }
             return (exitCode: ExitCode.success, stdout: '', stderr: '');
           },
@@ -862,7 +864,7 @@ void main() {
             if (call.argv.first == r'C:\Kits\MakeAppx.exe') {
               final staging = Directory(call.argv[call.argv.indexOf('/d') + 1]);
               final out = File(call.argv[call.argv.indexOf('/p') + 1]);
-              ZipWriter.zipDirectory(staging, out);
+              zipDirectory(staging, out);
             }
             return (exitCode: ExitCode.success, stdout: '', stderr: '');
           },

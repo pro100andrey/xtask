@@ -6,8 +6,10 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/windows_build.dart' show generateAppxManifestXml;
-import 'package:xtask_ship/src/zip.dart' show ZipEntry, writeZipFile;
+import 'package:xtask_ship/src/zip.dart' show ZipEntry;
 import 'package:xtask_ship/xtask_ship.dart';
+
+import 'support/zip_writer.dart';
 
 void main() {
   group('xtask_ship barrel exports & cross-module integration', () {

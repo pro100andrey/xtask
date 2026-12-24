@@ -9,6 +9,7 @@ import 'package:test/test.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import '../../support/zip_writer.dart';
 import 'msstore_contract.dart';
 
 const _api = 'https://manage.devcenter.microsoft.com/v1.0/my/applications';
@@ -398,7 +399,7 @@ void main() {
   });
 
   test('a ZIP missing the PendingUpload file fails at commit', () async {
-    final zip = ZipWriter.writeBytes([
+    final zip = writeZipBytes([
       ZipEntry(name: 'other.msix', bytes: Uint8List.fromList([1])),
     ]);
     final wrapped = contract.wrap(

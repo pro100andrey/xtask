@@ -94,13 +94,11 @@ typedef ZipRecord = ({
   int compressedSize,
   int uncompressedSize,
   int localHeaderOffset,
-  bool isDirectory,
 });
 
 const _versionNeeded = 20; // 2.0, which has Deflate and nothing of ZIP64
 const int _versionMadeBy = 0x0300 | _versionNeeded; // Unix
 const int _fileAttributes = 0x81a4 << 16; // -rw-r--r--
-const int _directoryAttributes = (0x41ed << 16) | 0x10; // drwxr-xr-x + DOS dir
 
 /// The local file header of [record], which the entry's data follows.
 Uint8List localFileHeader(ZipRecord record) {
@@ -120,7 +118,7 @@ Uint8List centralDirectoryHeader(ZipRecord record) {
   _u16(out, 0); // comment length
   _u16(out, 0); // disk number start
   _u16(out, 0); // internal attributes
-  _u32(out, record.isDirectory ? _directoryAttributes : _fileAttributes);
+  _u32(out, _fileAttributes);
   _u32(out, record.localHeaderOffset);
   out.add(record.nameBytes);
   return out.takeBytes();

@@ -14,6 +14,8 @@ import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
 import 'package:xtask_ship/src/zip.dart';
 
+import 'support/zip_writer.dart';
+
 typedef _RunCall = ({
   List<String> argv,
   String? workingDirectory,
@@ -21,7 +23,7 @@ typedef _RunCall = ({
 });
 
 void _writeFakeAab(File file) {
-  ZipWriter.writeFile(file, [
+  writeZipFile(file, [
     ZipEntry(
       name: 'base/manifest/AndroidManifest.xml',
       bytes: Uint8List.fromList(utf8.encode('<manifest/>')),
@@ -34,7 +36,7 @@ void _writeFakeAab(File file) {
 }
 
 void _writeFakeApk(File file) {
-  ZipWriter.writeFile(file, [
+  writeZipFile(file, [
     ZipEntry(
       name: 'AndroidManifest.xml',
       bytes: Uint8List.fromList(utf8.encode('<manifest/>')),
@@ -1000,7 +1002,7 @@ void main() {
   group('verifyAndroidArtifact', () {
     test('accepts resource names that differ only in letter case, as resource '
         'shrinking produces them', () async {
-      final bytes = ZipWriter.writeBytes([
+      final bytes = writeZipBytes([
         ZipEntry(
           name: 'AndroidManifest.xml',
           bytes: Uint8List.fromList(utf8.encode('<manifest/>')),
