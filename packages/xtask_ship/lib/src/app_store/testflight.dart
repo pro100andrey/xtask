@@ -50,43 +50,16 @@ mixin AscTestFlight {
     }
 
     if (notes != null && notes.isNotEmpty) {
-      final existingItems = await api.getPaginated(
+      await upsertLocalizations(
         context,
-        '/builds/$safeBuildId/betaBuildLocalizations',
-        query: const {'limit': '200'},
+        api,
+        type: 'betaBuildLocalizations',
+        parentType: 'builds',
+        parentId: safeBuildId,
+        relationship: 'build',
+        idLabel: 'betaBuildLocalizationId',
+        notes: notes,
       );
-      final existingByLocale = mapLocalizationsByLocale(existingItems);
-      final locales = notes.byLocale.keys.toList()..sort();
-
-      for (final locale in locales) {
-        final whatsNew = notes.byLocale[locale]!;
-        final existingId = existingByLocale[locale];
-        if (existingId != null) {
-          final safeLocId = validateResourceId(
-            existingId,
-            'betaBuildLocalizationId',
-          );
-          await api.patchJson(context, '/betaBuildLocalizations/$safeLocId', {
-            'data': {
-              'type': 'betaBuildLocalizations',
-              'id': safeLocId,
-              'attributes': {'whatsNew': whatsNew},
-            },
-          });
-        } else {
-          await api.postJson(context, '/betaBuildLocalizations', {
-            'data': {
-              'type': 'betaBuildLocalizations',
-              'attributes': {'locale': locale, 'whatsNew': whatsNew},
-              'relationships': {
-                'build': {
-                  'data': {'type': 'builds', 'id': safeBuildId},
-                },
-              },
-            },
-          });
-        }
-      }
     }
 
     if (options.betaGroups.isNotEmpty) {

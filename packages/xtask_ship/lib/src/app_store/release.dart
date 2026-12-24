@@ -281,47 +281,16 @@ mixin AscVersions {
     }
 
     if (notes != null && notes.isNotEmpty && !skipNotes) {
-      final existingItems = await api.getPaginated(
+      await upsertLocalizations(
         context,
-        '/appStoreVersions/$versionId/appStoreVersionLocalizations',
-        query: const {'limit': '200'},
+        api,
+        type: 'appStoreVersionLocalizations',
+        parentType: 'appStoreVersions',
+        parentId: versionId,
+        relationship: 'appStoreVersion',
+        idLabel: 'appStoreVersionLocalizationId',
+        notes: notes,
       );
-      final existingByLocale = mapLocalizationsByLocale(existingItems);
-      final locales = notes.byLocale.keys.toList()..sort();
-
-      for (final locale in locales) {
-        final whatsNew = notes.byLocale[locale]!;
-        final existingId = existingByLocale[locale];
-        if (existingId != null) {
-          final safeLocId = validateResourceId(
-            existingId,
-            'appStoreVersionLocalizationId',
-          );
-          await api.patchJson(
-            context,
-            '/appStoreVersionLocalizations/$safeLocId',
-            {
-              'data': {
-                'type': 'appStoreVersionLocalizations',
-                'id': safeLocId,
-                'attributes': {'whatsNew': whatsNew},
-              },
-            },
-          );
-        } else {
-          await api.postJson(context, '/appStoreVersionLocalizations', {
-            'data': {
-              'type': 'appStoreVersionLocalizations',
-              'attributes': {'locale': locale, 'whatsNew': whatsNew},
-              'relationships': {
-                'appStoreVersion': {
-                  'data': {'type': 'appStoreVersions', 'id': versionId},
-                },
-              },
-            },
-          });
-        }
-      }
     }
 
     String? reviewSubmissionId;
