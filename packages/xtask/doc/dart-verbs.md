@@ -237,35 +237,56 @@ task or read anything outside `xtask.yaml`.
 ## Testing a verb
 
 A verb is a function of a `VerbContext`, so a test builds one and calls it,
-with no engine, no file and no process:
+with no engine, no file and no process. `package:xtask/testing.dart` builds it:
 
 ```dart
-final logged = <String>[];
-final code = await regen(
-  VerbContext(
-    args: ['schema/a.proto'],
-    env: const {},
+import 'package:test/test.dart';
+import 'package:xtask/testing.dart';
+import 'package:xtask/xtask.dart';
+
+test('release refuses a dirty tree', () async {
+  final verb = RecordingVerbContext(
     root: repo.path,
-    workingDirectory: repo.path,
-    log: logged.add,
-    start: (argv, {workingDirectory}) async => 0,
-  ),
-);
-expect(code, ExitCode.success);
+    args: ['1.2.0'],
+    script: (call) => switch (call.argv) {
+      ['git', 'status', ...] => answer(stdout: ' M pubspec.yaml\n'),
+      _ => null,
+    },
+  );
+
+  expect(await release(verb.context), ExitCode.taskFailed);
+  expect(verb.calls, hasLength(1)); // nothing was tagged
+});
 ```
 
-When a verb calls `run`, `which`, `capture`, or `tee` with `env`, `unsetEnv`,
-`includeParentEnvironment`, `timeout`, or `stdin`, or awaits `isInterrupted` /
-`interrupted`, pass `startWith`, `locateWith`, `collectWith`, `relayWith`,
-`isInterrupted`, and `interrupted` to `VerbContext` (`start` is optional when
-`startWith` is provided; an interrupted verb should return a non-zero exit code).
+`script` answers each program the verb asks for, through `run`, `capture` or
+`tee`; `answer` fills in what is left out, so `answer()` is a success that
+printed nothing. A call the script answers with `null` gets `otherwise`, and
+without an `otherwise` it throws a `StateError`: a command the test did not
+expect must not look like one that succeeded. The script may be asynchronous,
+to write the file the real program would have written.
+
+`verb.calls` holds every call in order, with its `kind`, `argv`,
+`workingDirectory` (as the verb gave it, null for the task's own), per-call
+`env`, `unsetEnv`, `includeParentEnvironment`, `timeout` and `stdin`.
+`verb.logged` holds the lines logged; call `verb.context.out.flush()` first if
+the verb's last line may lack a newline. `which:` answers `context.which`, and
+a lookup without it throws too, since "not found" is an answer a verb acts on.
+`verb.interrupt()` does what Ctrl-C does to `isInterrupted` and `interrupted`;
+an interrupted verb should return a non-zero exit code.
+
+The library imports no test framework, and `xtask.dart` does not export it.
+
+### Building a `VerbContext` by hand
+
+The constructor takes the callbacks themselves, for a test that needs
+something the recorder does not do. `start` is how `context.run` starts a
+program, `locate` and `collect` stand behind `which` and `capture`, and `relay`
+behind `tee`. A verb needs them only if it calls them; one that does without
+being given them is told so, rather than answered "not found". Passing `env`,
+`unsetEnv`, `includeParentEnvironment`, `timeout` or `stdin` from a verb takes
+`startWith`, `locateWith`, `collectWith` or `relayWith` (`start` is optional
+when `startWith` is provided). `out` is a sink over `log` unless one is given.
+
 Per-call `env` values passed from inside a verb are not added to startup-only
 `secret-env:` masking.
-
-`start` is how `context.run` starts a program, so a fake one records what the
-verb asked for. `locate` and `collect` stand behind `which` and `capture` the
-same way, and `relay` behind `tee`. A verb needs them only if it calls them;
-one that does without being given them is told so, rather than answered "not
-found". `out` is a sink over `log` unless one is given. Call
-`context.out.flush()` before reading `logged` if the verb's last line may lack
-a newline.

@@ -3,10 +3,10 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/boundary.dart';
-import 'package:xtask/src/context.dart';
 import 'package:xtask/src/errors.dart';
 import 'package:xtask/src/exit_codes.dart';
 import 'package:xtask/src/primitives.dart';
+import 'package:xtask/testing.dart';
 
 import 'helpers.dart';
 
@@ -34,17 +34,15 @@ void main() {
       ) !=
       FileSystemEntityType.notFound;
 
-  Future<int> remove(List<String> args) => removeVerb(
-    VerbContext(
-      args: args,
-      env: const {},
-      root: root.path,
-      workingDirectory: root.path,
-      log: logged.add,
-      start: (_, {workingDirectory}) async =>
-          throw StateError('`remove` starts nothing'),
-    ),
-  );
+  // Nothing is scripted, so a `remove` that started a program would fail.
+  Future<int> remove(List<String> args) async {
+    final verb = RecordingVerbContext(root: root.path, args: args);
+    try {
+      return await removeVerb(verb.context);
+    } finally {
+      logged.addAll(verb.logged);
+    }
+  }
 
   group('a link that leads outside the repository', () {
     late Directory outside;

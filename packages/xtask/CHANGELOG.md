@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `package:xtask/testing.dart`: `RecordingVerbContext` hands a verb under test
+  a `VerbContext` that starts nothing, records each call (argv, working
+  directory, environment, stdin) and answers from a script. A call the script
+  does not answer throws.
+
 ### Fixed
 
 - `--check-ci` counts a step with a redirection (`xtask check >>

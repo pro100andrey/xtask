@@ -19,6 +19,7 @@ import 'package:xtask/src/primitives.dart';
 import 'package:xtask/src/process.dart';
 import 'package:xtask/src/report.dart';
 import 'package:xtask/src/style.dart';
+import 'package:xtask/testing.dart';
 
 import 'helpers.dart';
 
@@ -3079,6 +3080,32 @@ tasks:
       },
     );
 
+    test("and the engine's own context has every one of them", () async {
+      late VerbContext given;
+      await runFile(
+        'version: 1\ntasks:\n  a: {desc: x, do: v}\n',
+        'a',
+        verbs: {
+          'v': (context) async {
+            given = context;
+            return ExitCode.success;
+          },
+        },
+      );
+      expect(
+        [
+          given.startWith,
+          given.locate,
+          given.locateWith,
+          given.collect,
+          given.collectWith,
+          given.relay,
+          given.relayWith,
+        ],
+        everyElement(isNotNull),
+      );
+    });
+
     test('a hand-built context says what it lacks rather than "absent"', () {
       final context = VerbContext(
         args: const [],
@@ -3095,14 +3122,10 @@ tasks:
   });
 
   group('a verb reads and writes inside the repository', () {
-    VerbContext context() => VerbContext(
-      args: const [],
-      env: const {},
+    VerbContext context() => RecordingVerbContext(
       root: root.path,
       workingDirectory: p.join(root.path, 'sub'),
-      log: (_) {},
-      start: (_, {workingDirectory}) async => 0,
-    );
+    ).context;
 
     Matcher refusedWith2() => throwsA(
       isA<RunFailure>().having((f) => f.code, 'code', ExitCode.invalidFile),

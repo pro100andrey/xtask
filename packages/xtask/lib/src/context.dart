@@ -89,6 +89,8 @@ final class VerbContext {
   /// and [which], [capture] or [tee] without one says so rather than
   /// answering "absent".
   /// [out] is a sink over [log] unless one is given.
+  ///
+  /// A verb's test usually takes one from `package:xtask/testing.dart`.
   VerbContext({
     required this.args,
     required this.env,
@@ -115,9 +117,133 @@ final class VerbContext {
            )),
        _isInterrupted = isInterrupted ?? _notInterrupted,
        _interruptedOverride = interrupted,
+       _run = startWith ?? _startNarrowly(start),
+       _find = locateWith ?? _locateNarrowly(locate),
+       _capture = collectWith ?? _keepNarrowly(collect, 'capture', 'collect'),
+       _tee = relayWith ?? _keepNarrowly(relay, 'tee', 'relay'),
        out = out ?? LogSink(log);
 
   static bool _notInterrupted() => false;
+
+  // Each pair of callbacks, resolved once into the one [run], [which],
+  // [capture] and [tee] call. The public fields stay as they were given: a
+  // verb reads which of them are null.
+  final StartProcess _run;
+  final LocateExecutable _find;
+  final CaptureProcess _capture;
+  final CaptureProcess _tee;
+
+  /// [start] behind the wide signature, refusing what it cannot pass on.
+  /// Null only beside a `startWith`, which is then what is used.
+  static StartProcess _startNarrowly(
+    Future<int> Function(List<String> argv, {String? workingDirectory})? start,
+  ) =>
+      (
+        argv, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+        timeout,
+        stdin,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment) ||
+            timeout != null ||
+            stdin != null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `startWith`, so per-call '
+              '`env`/`unsetEnv`/`includeParentEnvironment`/`timeout`/`stdin` '
+              'cannot be applied; the engine always gives one, and a test '
+              'using them has to as well',
+            ),
+          );
+        }
+        return start!(argv, workingDirectory: workingDirectory);
+      };
+
+  static LocateExecutable _locateNarrowly(
+    String? Function(String name, {String? workingDirectory})? locate,
+  ) =>
+      (
+        name, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment)) {
+          throw StateError(
+            'this VerbContext was built without `locateWith`, so per-call '
+            'environment overrides on `which` cannot be applied',
+          );
+        }
+        if (locate == null) {
+          throw StateError(
+            'this VerbContext was built without `locate`, so `which` cannot '
+            'answer; the engine always gives one, and a test calling `which` '
+            'has to as well',
+          );
+        }
+        return locate(name, workingDirectory: workingDirectory);
+      };
+
+  /// [keep] — `collect` or `relay`, named by [given] and reached through
+  /// [method] — behind the wide signature.
+  static CaptureProcess _keepNarrowly(
+    Future<Captured> Function(
+      List<String> argv, {
+      String? workingDirectory,
+      Duration? timeout,
+    })?
+    keep,
+    String method,
+    String given,
+  ) =>
+      (
+        argv, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+        timeout,
+        stdin,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment) ||
+            stdin != null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `${given}With`, so per-call '
+              '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
+              'applied',
+            ),
+          );
+        }
+        if (keep == null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `$given`, so `$method` '
+              'cannot run anything; the engine always gives one, and a test '
+              'calling `$method` has to as well',
+            ),
+          );
+        }
+        return keep(
+          argv,
+          workingDirectory: workingDirectory,
+          timeout: timeout,
+        );
+      };
+
+  static bool _overrides(
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment,
+  ) =>
+      (env != null && env.isNotEmpty) ||
+      (unsetEnv != null && unsetEnv.isNotEmpty) ||
+      !includeParentEnvironment;
+
   final bool Function() _isInterrupted;
   final Future<void>? _interruptedOverride;
   Future<void>? _defaultInterrupted;
@@ -337,34 +463,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (startWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        timeout != null ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `startWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`timeout`/`stdin` '
-          'cannot be applied; the engine always gives one, and a test using '
-          'them has to as well',
-        ),
-      );
-    }
-    return start(argv, workingDirectory: workingDirectory);
-  }
+  }) => _run(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 
   /// The file [name] would start as, absolute, or `null` when nothing would.
   ///
@@ -378,34 +485,13 @@ final class VerbContext {
     Map<String, String>? env,
     Iterable<String>? unsetEnv,
     bool includeParentEnvironment = true,
-  }) {
-    if (locateWith case final extended?) {
-      return extended(
-        name,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment) {
-      throw StateError(
-        'this VerbContext was built without `locateWith`, so per-call '
-        'environment overrides on `which` cannot be applied',
-      );
-    }
-    final locate = this.locate;
-    if (locate == null) {
-      throw StateError(
-        'this VerbContext was built without `locate`, so `which` cannot '
-        'answer; the engine always gives one, and a test calling `which` has '
-        'to as well',
-      );
-    }
-    return locate(name, workingDirectory: workingDirectory);
-  }
+  }) => _find(
+    name,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+  );
 
   /// Runs [argv] to the end and answers with its exit code and its output,
   /// [Captured] whole rather than streamed.
@@ -421,46 +507,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (collectWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `collectWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
-          'applied',
-        ),
-      );
-    }
-    final collect = this.collect;
-    if (collect == null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `collect`, so `capture` cannot '
-          'run anything; the engine always gives one, and a test calling '
-          '`capture` has to as well',
-        ),
-      );
-    }
-    return collect(
-      argv,
-      workingDirectory: workingDirectory,
-      timeout: timeout,
-    );
-  }
+  }) => _capture(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 
   /// [capture], with stdout and stderr streamed line-by-line to [log] as they
   /// arrive — as [run] shows them, with [out] flushed first — while keeping
@@ -473,46 +528,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (relayWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `relayWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
-          'applied',
-        ),
-      );
-    }
-    final relay = this.relay;
-    if (relay == null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `relay`, so `tee` cannot run '
-          'anything; the engine always gives one, and a test calling `tee` has '
-          'to as well',
-        ),
-      );
-    }
-    return relay(
-      argv,
-      workingDirectory: workingDirectory,
-      timeout: timeout,
-    );
-  }
+  }) => _tee(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 }
 
 /// A `StringSink` that hands each complete line to [log].
