@@ -15,8 +15,13 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
+import 'exit_codes.dart';
 import 'model.dart';
+import 'version.dart';
 
 /// The schema for this engine's file format, as text, ending in a newline.
 ///
@@ -44,6 +49,55 @@ bool isCurrentSchema(String text) =>
     _normalised(text) == _normalised(xtaskJsonSchema());
 
 String _normalised(String text) => text.replaceAll('\r\n', '\n').trimRight();
+
+/// `--check-schema`: whether the file at [path], relative to
+/// [workingDirectory], is the schema this engine emits.
+int checkSchema(
+  String path, {
+  required String workingDirectory,
+  required void Function(String line) out,
+  required void Function(String line) err,
+}) {
+  final committed = File(p.join(workingDirectory, path));
+  if (!committed.existsSync()) {
+    err(
+      'xtask: there is no `$path` to compare. Write one with:\n'
+      '  xtask --emit-schema > $path',
+    );
+    return ExitCode.invalidFile;
+  }
+  final String text;
+  try {
+    text = committed.readAsStringSync();
+  } on FileSystemException catch (e) {
+    // **A sentence and 2, not a trace and 255.** A failure the operating
+    // system reports — permissions, a directory — is said as it is. One it
+    // does not is the decoding, and its likeliest cause is the regenerating
+    // command itself: PowerShell 5.1's `>` writes UTF-16, which no editor's
+    // schema loader reads either.
+    final os = e.osError;
+    err(
+      os != null
+          ? 'xtask: `$path` cannot be read (${os.message})'
+          : 'xtask: `$path` cannot be read as UTF-8 text (${e.message}). '
+                'Regenerate it from a shell whose `>` writes UTF-8 — '
+                "PowerShell 5.1's writes UTF-16:\n"
+                '  xtask --emit-schema > $path',
+    );
+    return ExitCode.invalidFile;
+  }
+  if (!isCurrentSchema(text)) {
+    err(
+      'xtask: `$path` is not the schema this engine ($packageVersion) '
+      'emits, so an editor reading it completes keys and refusals that '
+      'are not these. Regenerate it:\n'
+      '  xtask --emit-schema > $path',
+    );
+    return ExitCode.invalidFile;
+  }
+  out('`$path` is the schema this engine emits');
+  return ExitCode.success;
+}
 
 /// Draft 07, because it is what the editors that read this actually implement.
 const _draft = 'http://json-schema.org/draft-07/schema#';

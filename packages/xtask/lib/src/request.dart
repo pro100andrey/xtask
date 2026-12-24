@@ -23,8 +23,21 @@ sealed class Request {
   const Request();
 }
 
+/// A request answered without looking for the file.
+sealed class FilelessRequest extends Request {
+  const FilelessRequest();
+}
+
+/// A request answered from the repository's file.
+///
+/// Every [Request] is one of this or [FilelessRequest], so that one nothing
+/// answers does not compile.
+sealed class FileRequest extends Request {
+  const FileRequest();
+}
+
 /// `xtask <task> [-- <args>]` — run it and everything it needs.
-final class RunTask extends Request {
+final class RunTask extends FileRequest {
   const RunTask(
     this.task, {
     this.arguments = const [],
@@ -54,7 +67,7 @@ final class RunTask extends Request {
 }
 
 /// `xtask --dry-run <task> [-- <args>]` — print what that would come to .
-final class DryRunTask extends Request {
+final class DryRunTask extends FileRequest {
   const DryRunTask(
     this.task, [
     this.arguments = const [],
@@ -81,7 +94,7 @@ final class DryRunTask extends Request {
 typedef Narrowing = Map<String, List<String>>;
 
 /// `xtask --list [--gate <name>]` — every task with its description.
-final class ListTasks extends Request {
+final class ListTasks extends FileRequest {
   const ListTasks(this.gate);
 
   /// The gate set to narrow to, or null for all of them.
@@ -95,7 +108,7 @@ final class ListTasks extends Request {
 /// task per job, not because something reads this output. That is why
 /// the format is one name per line — right for a person reading, and wrong for
 /// feeding a build matrix, which it is not for.
-final class GateMembers extends Request {
+final class GateMembers extends FileRequest {
   const GateMembers(this.gate);
 
   final String gate;
@@ -103,17 +116,17 @@ final class GateMembers extends Request {
 
 /// `xtask --check-ci` — does the workflow still run the gate sets (one
 /// invocation per job)?
-final class CheckCi extends Request {
+final class CheckCi extends FileRequest {
   const CheckCi();
 }
 
 /// `xtask --validate` — parse and check, run nothing.
-final class Validate extends Request {
+final class Validate extends FileRequest {
   const Validate();
 }
 
 /// `xtask --why <task>` — what puts that task in a plan.
-final class WhyTask extends Request {
+final class WhyTask extends FileRequest {
   const WhyTask(this.task);
 
   final String task;
@@ -124,7 +137,7 @@ final class WhyTask extends Request {
 /// **The other direction from [WhyTask].** `--why` looks up from a task to
 /// whoever pulls it in; this looks down from what somebody types to what it
 /// pulls in, and draws it without running or resolving a body.
-final class ShowGraph extends Request {
+final class ShowGraph extends FileRequest {
   const ShowGraph([this.name]);
 
   /// The gate set or task to draw, or null for every gate set and then the
@@ -137,7 +150,7 @@ final class ShowGraph extends Request {
 /// Answered without a file, for the same reason as [EmitSchema]: it is a fact
 /// about the engine. It is also the first thing a bug report needs, which is
 /// no use if it only works in a directory that already works.
-final class ShowVersion extends Request {
+final class ShowVersion extends FilelessRequest {
   const ShowVersion();
 }
 
@@ -148,7 +161,7 @@ final class ShowVersion extends Request {
 /// any repository — so it is answered before the file is looked for, and works
 /// in a directory that has none. That is the point: it is how a repository
 /// gets its first one.
-final class EmitSchema extends Request {
+final class EmitSchema extends FilelessRequest {
   const EmitSchema();
 }
 
@@ -160,7 +173,7 @@ final class EmitSchema extends Request {
 /// its editor reads had nothing to notice it falling behind after an engine
 /// upgrade: this repository compares its own in a test, through a function no
 /// other project can reach. A task can run this; it cannot run a redirect.
-final class CheckSchema extends Request {
+final class CheckSchema extends FilelessRequest {
   const CheckSchema(this.path);
 
   /// The committed copy, relative to where the command was run.
@@ -173,7 +186,7 @@ final class CheckSchema extends Request {
 /// **A window on the file for a program, where `--list` is one for a
 /// person.** Tab-separated and unaligned, with the kind first, so a script
 /// can tell a gate set from a task without knowing the file.
-final class ListNames extends Request {
+final class ListNames extends FileRequest {
   const ListNames();
 }
 
@@ -181,7 +194,7 @@ final class ListNames extends Request {
 ///
 /// Answered without a file, as `--emit-schema` is: the script is the same
 /// for every repository and asks `--names` for what this one declares.
-final class ShowCompletion extends Request {
+final class ShowCompletion extends FilelessRequest {
   const ShowCompletion(this.shell);
 
   /// One of `completionShells`.
@@ -189,7 +202,7 @@ final class ShowCompletion extends Request {
 }
 
 /// The usage text, printed on request and as the error message.
-final class ShowUsage extends Request {
+final class ShowUsage extends FilelessRequest {
   const ShowUsage([this.problem]);
 
   /// What was wrong with the invocation, or null when the usage was asked for.

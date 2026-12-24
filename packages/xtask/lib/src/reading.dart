@@ -308,10 +308,14 @@ List<String> gateMembers(String gate, {String? workingDirectory}) {
   final (root: _, path: _, :file) = readFrom(
     workingDirectory ?? Directory.current.path,
   );
-  return List.unmodifiable([
-    for (final task in tasksInGate(file, declaredGate(file, gate))) task.name,
-  ]);
+  return gateMembersOf(file, gate);
 }
+
+/// [gateMembers] of a file already read: what `--gate-members` prints, so that
+/// the command and the function are one implementation, refusals included.
+List<String> gateMembersOf(XtaskFile file, String gate) => List.unmodifiable([
+  for (final task in tasksInGate(file, declaredGate(file, gate))) task.name,
+]);
 
 /// [gate], if the file declares it.
 ///
