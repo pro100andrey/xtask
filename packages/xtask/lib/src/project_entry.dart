@@ -29,7 +29,7 @@ import 'parse.dart';
 import 'process.dart';
 import 'readable.dart' show withoutByteOrderMark;
 import 'reading.dart';
-import 'report.dart' show runReport;
+import 'report/run_json.dart';
 import 'report_file.dart';
 import 'request.dart';
 import 'secrets.dart';

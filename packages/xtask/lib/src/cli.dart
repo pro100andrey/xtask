@@ -375,7 +375,7 @@ Future<int> _answer(
           return ExitCode.invalidFile;
         }
         out(
-          report.read(
+          report.validated(
             path,
             file.tasks.length,
             file.gates.length,

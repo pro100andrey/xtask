@@ -25,7 +25,7 @@ import 'boundary.dart' show envPathUnderRoot, leavesRoot;
 import 'markers.dart' show workflowEscaped;
 import 'model.dart' show eachMarker;
 import 'readable.dart' show withoutByteOrderMark;
-import 'report.dart' show quotedInside;
+import 'report/describe.dart' show quotedInside;
 import 'request.dart' show xtaskFileName;
 
 /// The shortest value that is masked.

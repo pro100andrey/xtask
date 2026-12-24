@@ -238,3 +238,7 @@ String render(List<(String, Tint?)> parts, Style style) {
   }
   return line.toString();
 }
+
+/// The width of the widest of [of], which is what a column is padded to.
+int widest(Iterable<String> of) =>
+    of.fold(0, (widest, s) => s.length > widest ? s.length : widest);

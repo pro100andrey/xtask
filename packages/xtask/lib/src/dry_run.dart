@@ -6,8 +6,9 @@ import 'boundary.dart';
 import 'errors.dart';
 import 'exit_codes.dart';
 import 'graph.dart';
+import 'outcome.dart';
 import 'primitives.dart';
-import 'report.dart';
+import 'report/describe.dart';
 import 'sets.dart';
 import 'unchanged.dart';
 

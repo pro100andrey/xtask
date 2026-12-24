@@ -931,16 +931,16 @@ tasks:
   test(
     '--validate says what it read, because silence is what a dead gate says',
     () {
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('4 tasks'));
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('2 gate sets'));
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('1 set,'));
-      expect(read('/repo/xtask.yaml', 1, 1, 0), contains('1 task,'));
-      expect(read('/repo/xtask.yaml', 1, 1, 0), contains('1 gate set,'));
-      expect(read('/repo/xtask.yaml', 1, 0, 0), contains('0 sets'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('4 tasks'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('2 gate sets'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('1 set,'));
+      expect(validated('/repo/xtask.yaml', 1, 1, 0), contains('1 task,'));
+      expect(validated('/repo/xtask.yaml', 1, 1, 0), contains('1 gate set,'));
+      expect(validated('/repo/xtask.yaml', 1, 0, 0), contains('0 sets'));
       // A file with no gate sets is a legitimate file, and "0 gate sets"
       // reads as something missing rather than as something absent.
       expect(
-        read('/repo/xtask.yaml', 1, 0, 0),
+        validated('/repo/xtask.yaml', 1, 0, 0),
         isNot(contains('gate set')),
       );
     },
