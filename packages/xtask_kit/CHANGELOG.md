@@ -25,6 +25,10 @@
   owner left there; a `.old` or `.new` carrying the mark, which an earlier
   version may have left, is named for you to remove. A leftover that cannot be
   removed no longer refuses the install.
+- `linuxAppInstall` answers `1`, naming the file and saying the app is
+  installed only in part, instead of throwing a `FileSystemException` when the
+  link, the menu entry or an icon cannot be written after the app's directory
+  was replaced.
 - A `version:` with whitespace around it (`version: "1.2.0 "`), which pub
   refuses, is now refused (`2`) by `verifyVersions`, `bumpVersions`,
   `applyVersionBump`, `publishToPub` and `tagRelease` as it already was by

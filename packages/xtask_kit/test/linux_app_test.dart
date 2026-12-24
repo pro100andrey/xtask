@@ -363,6 +363,21 @@ void main() {
       expect(await linuxAppUninstall(_app)(context()), ExitCode.success);
     });
 
+    test(
+      'says it is installed only in part where a later step fails',
+      () async {
+        bundle();
+        final places = LinuxAppPlaces.of(_app, home: home.path);
+        // A file where the menu entries' directory belongs.
+        final applications = File(p.dirname(places.desktopEntry))
+          ..createSync(recursive: true);
+
+        expect(await linuxAppInstall(_app)(context()), ExitCode.taskFailed);
+        expect(said.last, contains('demo is installed only in part'));
+        expect(said.last, contains(applications.path));
+      },
+    );
+
     test('refuses to replace a directory it did not lay down', () async {
       bundle();
       final places = LinuxAppPlaces.of(_app, home: home.path);

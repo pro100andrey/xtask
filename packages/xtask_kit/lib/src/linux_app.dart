@@ -10,6 +10,7 @@ import 'package:xtask/xtask.dart';
 import 'home.dart';
 import 'on_path.dart';
 import 'ownership.dart';
+import 'paths.dart';
 import 'replace.dart';
 
 /// A built Linux app, and what [linuxAppInstall] needs to know to install it.
@@ -296,20 +297,28 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
   }
 
   final target = p.join(places.app, app.binary);
-  pointLink(places.binary, target);
-  File(places.desktopEntry)
-    ..createSync(recursive: true)
-    ..writeAsStringSync(
-      installedDesktopEntry(
-        entry.readAsStringSync(),
-        binary: app.binary,
-        installed: places.binary,
-      ),
+  try {
+    pointLink(places.binary, target);
+    File(places.desktopEntry)
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        installedDesktopEntry(
+          entry.readAsStringSync(),
+          binary: app.binary,
+          installed: places.binary,
+        ),
+      );
+    for (final MapEntry(key: to, value: from) in icons.entries) {
+      final file = File(p.join(places.icons, to));
+      file.parent.createSync(recursive: true);
+      File(from).copySync(file.path);
+    }
+  } on FileSystemException catch (error) {
+    context.log(
+      '${describeFailure(error)}, and ${app.binary} is installed only in '
+      'part; fix that and install again',
     );
-  for (final MapEntry(key: to, value: from) in icons.entries) {
-    final file = File(p.join(places.icons, to));
-    file.parent.createSync(recursive: true);
-    File(from).copySync(file.path);
+    return ExitCode.taskFailed;
   }
 
   context

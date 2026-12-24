@@ -15,6 +15,7 @@ import 'held_files.dart';
 import 'home.dart';
 import 'on_path.dart';
 import 'ownership.dart';
+import 'paths.dart';
 import 'shared_libs.dart';
 
 /// Why [places]' directory is not [cli]'s, as [notOurDirectory] says, with
@@ -170,8 +171,8 @@ Future<int> installCliOn(
     markDirectory(fresh, owner: _owner(cli));
   } on FileSystemException catch (error) {
     context.log(
-      '${_failure(error)}, so nothing installed was changed; fix that and '
-      'install again',
+      '${describeFailure(error)}, so nothing installed was changed; fix that '
+      'and install again',
     );
     return ExitCode.taskFailed;
   }
@@ -234,8 +235,8 @@ Future<int> installCliOn(
     }
   } on FileSystemException catch (error) {
     context.log(
-      '${_failure(error)}, and ${cli.name} is installed only in part; fix '
-      'that and install again',
+      '${describeFailure(error)}, and ${cli.name} is installed only in part; '
+      'fix that and install again',
     );
     return ExitCode.taskFailed;
   }
@@ -366,7 +367,7 @@ Future<({int code, Uninstalled outcome})> _uninstallCli(
     clear(Directory('${places.share}.new'));
     clear(Directory(places.share));
   } on FileSystemException catch (error) {
-    context.log('${_failure(error)}; fix that and uninstall again');
+    context.log('${describeFailure(error)}; fix that and uninstall again');
     return (
       code: ExitCode.taskFailed,
       outcome: removed ? Uninstalled.removed : Uninstalled.nothing,
@@ -459,9 +460,3 @@ void _swapIn(String fresh, CliPlaces places, String aside) {
 
 /// Who [cli]'s directory belongs to, as its mark says.
 String _owner(DartCli cli) => 'cli ${cli.name}';
-
-/// [error] as the first half of a sentence: what failed, and on which file.
-String _failure(FileSystemException error) {
-  final reason = error.osError?.message ?? error.message;
-  return '${error.path ?? 'a file'}: $reason';
-}
