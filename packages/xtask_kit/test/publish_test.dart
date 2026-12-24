@@ -946,7 +946,10 @@ void main() {
 
       expect(await future, ExitCode.taskFailed);
       expect(probes, 1, reason: 'only the pre-publish check runs before wait');
-      expect(said.join('\n'), isNot(contains('not undone')));
+      // Not the wait run out, which is another ending: only that the version
+      // is out.
+      expect(said.join('\n'), isNot(contains('does not serve')));
+      expect(said.last, 'demo 1.2.0 is uploaded, and that is not undone');
     });
 
     test('skips post-failure registry probe once interrupted', () async {

@@ -41,7 +41,13 @@ before it the verb checks:
   without `git status` showing it. Git is asked in the package, so a package
   that is a submodule is read from its own repository, and a tracked link to
   a directory covers the files pub lists under it;
-- that the registry does not already serve the version, and could be asked.
+- that the registry does not already serve the version, and could be asked;
+- where `tag:` is set, that the tag can be made as asked — the pattern has
+  `{{version}}` and names a tag git takes, `remote:` does not start with `-`,
+  the changelog path stays inside the package (with `requireChangelog: false`
+  too), a prerelease is not to be marked `latest` — and that no tag of that
+  name is here at another commit. The remote itself is not asked before the
+  upload.
 
 ## Publishing only what was bumped
 
@@ -131,8 +137,9 @@ customize the push target and GitHub release flags.
 'tag-release': pubTagRelease(),
 ```
 
-The tag is annotated, `my_pkg 1.2.0`, at HEAD (which the checks before the
-upload found the package matching), and pushed to `remote` (`origin` by
+The tag is annotated, `my_pkg 1.2.0`, at the commit that was HEAD when the
+checks before the upload found the package matching it, though HEAD may have
+moved by the time the registry serves the version, and pushed to `remote` (`origin` by
 default); with `gh` on the PATH the tag gets a GitHub release too, titled the
 same, its notes the changelog's entry for the version passed via `--notes-file
 -` on stdin (unless `requireChangelog: false`). `pubTagRelease` and
@@ -140,13 +147,16 @@ same, its notes the changelog's entry for the version passed via `--notes-file
 tagging if both resolve true. Only a version this publish uploaded is tagged:
 one the registry served already may have gone out from an older commit. A tag
 that cannot be made, or a `gh release create` failure after the tag was pushed,
-is a `4` (`ExitCode.continuationFailed`), as the upload / pushed tag stands.
+is a `4` (`ExitCode.continuationFailed`), as the upload / pushed tag stands. A
+run stopped after the upload says that the version is out and what to give
+`pubTagRelease`: run again, the publish would not tag it.
 
 `pubTagRelease` tags a version published before, or one whose tag failed:
 its arguments are the package and the commit it went out from (HEAD where
 none is given), the version and the notes being that commit's. Run again, it
 makes only what is missing; a tag already at another commit, here or on the
 remote, is a refusal, since a tag is not moved under whoever fetched it.
+Where the publish pushes to another `remote:`, give `pubTagRelease` the same.
 
 ```yaml
 version: 1

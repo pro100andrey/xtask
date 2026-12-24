@@ -62,11 +62,13 @@ String? changelogEntry(String text, String version) {
 
 /// `do:` a verb tagging a version published before: its arguments are the
 /// package, from the root, and the commit it was published from, `HEAD`
-/// where there is none ([tagRelease]).
+/// where there is none ([tagRelease]). [remote] is where the tag is pushed,
+/// as [PubPackage.remote] is for a publish.
 Verb pubTagRelease({
   String pattern = releaseTagPattern,
   String changelog = 'CHANGELOG.md',
   bool requireChangelog = true,
+  String remote = 'origin',
   bool? prerelease,
   bool? latest,
 }) => (context) async {
@@ -84,6 +86,7 @@ Verb pubTagRelease({
     pattern: pattern,
     changelog: changelog,
     requireChangelog: requireChangelog,
+    remote: remote,
     prerelease: prerelease,
     latest: latest,
   );
@@ -124,29 +127,16 @@ Future<int> tagRelease(
     context.log('invalid commit `$commit`: commit cannot start with `-`');
     return ExitCode.invalidFile;
   }
-  if (remote.startsWith('-')) {
-    context.log('invalid remote `$remote`: remote cannot start with `-`');
+  if (_settingsRefusal(directory, changelog: changelog, remote: remote)
+      case final why?) {
+    context.log(why);
     return ExitCode.invalidFile;
   }
-  final normalized = normalizeRelativePosixPath(
-    (directory.trim().isEmpty ? '.' : directory).replaceAll(r'\', '/'),
-  );
-  if (normalized == null) {
-    context.log(
-      'invalid directory `$directory`: must stay inside the repository',
-    );
-    return ExitCode.invalidFile;
-  }
+  final normalized = _normalizedDirectory(directory)!;
   final normalizedChangelog = normalizeRelativePosixPath(
     changelog,
     allowDot: false,
-  );
-  if (normalizedChangelog == null) {
-    context.log(
-      'invalid changelog path `$changelog`: must stay inside the package',
-    );
-    return ExitCode.invalidFile;
-  }
+  )!;
   Future<Captured> git(List<String> args) =>
       context.capture(['git', ...args], workingDirectory: context.root);
 
@@ -186,25 +176,19 @@ Future<int> tagRelease(
     return ExitCode.invalidFile;
   }
   final release = '$name $version';
-  final isPrerelease = prerelease ?? version.split('+').first.contains('-');
-  if (isPrerelease && (latest ?? false)) {
-    context.log(
-      'cannot mark prerelease $release as both `prerelease` and `latest`',
-    );
+  if (_versionRefusal(
+        pattern: pattern,
+        name: name,
+        version: version,
+        prerelease: prerelease,
+        latest: latest,
+      )
+      case final why?) {
+    context.log(why);
     return ExitCode.invalidFile;
   }
-  if (!pattern.contains('{{version}}')) {
-    context.log(
-      'the tag pattern $pattern has no {{version}}, so every version would '
-      'get the same tag',
-    );
-    return ExitCode.invalidFile;
-  }
+  final isPrerelease = prerelease ?? _isPrerelease(version);
   final tag = releaseTag(pattern, name, version);
-  if (tag.startsWith('-')) {
-    context.log('invalid tag `$tag`: tag cannot start with `-`');
-    return ExitCode.invalidFile;
-  }
 
   final log = await git(['show', '$sha:$at$normalizedChangelog']);
   if (context.isInterrupted) {
@@ -234,10 +218,7 @@ Future<int> tagRelease(
   }
   if (local.exitCode == 0) {
     if (local.stdout.trim() != sha) {
-      context.log(
-        'the tag $tag is at ${local.stdout.trim()}, not at $sha: a tag is '
-        'not moved; delete it first if it is wrong',
-      );
+      context.log(tagMovedRefusal(tag, local.stdout.trim(), sha));
       return ExitCode.taskFailed;
     }
   } else {
@@ -346,6 +327,83 @@ Future<int> tagRelease(
   context.log('✓ released $tag on GitHub');
   return ExitCode.success;
 }
+
+String? _normalizedDirectory(String directory) => normalizeRelativePosixPath(
+  (directory.trim().isEmpty ? '.' : directory).replaceAll(r'\', '/'),
+);
+
+/// Why [tagRelease] would refuse these settings whatever is committed, or
+/// null where it would not.
+String? _settingsRefusal(
+  String directory, {
+  required String changelog,
+  required String remote,
+}) {
+  if (remote.startsWith('-')) {
+    return 'invalid remote `$remote`: remote cannot start with `-`';
+  }
+  if (_normalizedDirectory(directory) == null) {
+    return 'invalid directory `$directory`: must stay inside the repository';
+  }
+  if (normalizeRelativePosixPath(changelog, allowDot: false) == null) {
+    return 'invalid changelog path `$changelog`: must stay inside the package';
+  }
+  return null;
+}
+
+bool _isPrerelease(String version) => version.split('+').first.contains('-');
+
+/// Why [name]'s [version] cannot be tagged and released as asked, or null
+/// where it can.
+String? _versionRefusal({
+  required String pattern,
+  required String name,
+  required String version,
+  required bool? prerelease,
+  required bool? latest,
+}) {
+  if ((prerelease ?? _isPrerelease(version)) && (latest ?? false)) {
+    return 'cannot mark prerelease $name $version as both `prerelease` and '
+        '`latest`';
+  }
+  if (!pattern.contains('{{version}}')) {
+    return 'the tag pattern $pattern has no {{version}}, so every version '
+        'would get the same tag';
+  }
+  final tag = releaseTag(pattern, name, version);
+  if (tag.startsWith('-')) {
+    return 'invalid tag `$tag`: tag cannot start with `-`';
+  }
+  return null;
+}
+
+/// Why [tagRelease] would refuse [name]'s [version] for how it was asked, or
+/// null where it would not: what a publish asks before an upload that cannot
+/// be taken back.
+String? releaseTagRefusal(
+  String directory, {
+  required String pattern,
+  required String name,
+  required String version,
+  required String changelog,
+  required String remote,
+  required bool? prerelease,
+  required bool? latest,
+}) =>
+    _settingsRefusal(directory, changelog: changelog, remote: remote) ??
+    _versionRefusal(
+      pattern: pattern,
+      name: name,
+      version: version,
+      prerelease: prerelease,
+      latest: latest,
+    );
+
+/// The refusal where [tag], here at [there], is not at [commit]: a tag is not
+/// moved.
+String tagMovedRefusal(String tag, String there, String commit) =>
+    'the tag $tag is at $there, not at $commit: a tag is not moved; delete it '
+    'first if it is wrong';
 
 /// The commit [tag] is at in [listing], what `git ls-remote --tags` answers
 /// for it: the peeled `^{}` line of an annotated tag, else its own line;

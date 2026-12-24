@@ -97,11 +97,11 @@ final class PubPackage {
 
   /// The tag a version uploaded gets ([releaseTag]: `{{name}}` and
   /// `{{version}}` in it, [releaseTagPattern] where a repository publishes
-  /// several packages), at HEAD, pushed, with a GitHub release of its
-  /// changelog entry where `gh` is on the PATH ([tagRelease]); null, the
-  /// default, for none. Only a version this publish uploaded is tagged: one
-  /// the registry served already may have gone out from another commit, and
-  /// is tagged there with [pubTagRelease].
+  /// several packages), at the commit published, pushed, with a GitHub
+  /// release of its changelog entry where `gh` is on the PATH ([tagRelease]);
+  /// null, the default, for none. Only a version this publish uploaded is
+  /// tagged: one the registry served already may have gone out from another
+  /// commit, and is tagged there with [pubTagRelease].
   final String? tag;
 
   /// Git remote used when pushing [tag], defaulting to `origin`.
@@ -462,7 +462,10 @@ Verb pubPublish(
 ///   asked first as well where [PubPackage.alreadyServed] is
 ///   [AlreadyServed.skip], a version it serves then being a `0` with
 ///   nothing else checked, and a version served by the time of the second
-///   look a `0` too.
+///   look a `0` too;
+/// - where [PubPackage.tag] is set, the tag can be made as asked: the
+///   pattern, the remote, the changelog path and the release flags are ones
+///   [tagRelease] takes, and no tag of that name is here at another commit.
 ///
 /// Then `dart pub publish --force` in the package. `--force` because the
 /// checks above are the confirmation, and a prompt is what a CI job cannot
@@ -591,6 +594,25 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     }
   }
 
+  // What the tag would be refused for after the upload, refused before it.
+  final tagPattern = package.tag;
+  if (tagPattern != null) {
+    if (releaseTagRefusal(
+          package.directory,
+          pattern: tagPattern,
+          name: name,
+          version: version,
+          changelog: package.changelog,
+          remote: package.remote,
+          prerelease: package.prerelease,
+          latest: package.latest,
+        )
+        case final why?) {
+      context.log(why);
+      return (code: ExitCode.invalidFile, uploaded: false);
+    }
+  }
+
   if (package.requireChangelog) {
     final changelog = File(
       p.joinAll([directory.path, ...p.posix.split(normalizedChangelog!)]),
@@ -654,6 +676,29 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
       case final refusal?) {
     context.log(refusal);
     return (code: ExitCode.taskFailed, uploaded: false);
+  }
+
+  // The commit the tree was just found matching, and so the one to tag: by
+  // the time the registry serves the version HEAD may have moved.
+  var commit = '';
+  if (tagPattern != null) {
+    final head = await context.capture([
+      'git',
+      'rev-parse',
+      '--verify',
+      'HEAD',
+    ], workingDirectory: context.root);
+    if (context.isInterrupted) {
+      return (code: ExitCode.taskFailed, uploaded: false);
+    }
+    if (head.exitCode != 0) {
+      context.log(
+        '`git rev-parse HEAD` failed (exit ${head.exitCode}), so there is no '
+        'commit to tag: ${head.stderr.trim()}',
+      );
+      return (code: ExitCode.taskFailed, uploaded: false);
+    }
+    commit = head.stdout.trim();
   }
 
   final pubTool = flutter ? 'flutter' : 'dart';
@@ -738,6 +783,61 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     return (code: ExitCode.taskFailed, uploaded: false);
   }
 
+  // Looked at last, after the refusals about the version itself: a version
+  // out already has its tag where it went out from.
+  if (tagPattern != null) {
+    final tag = releaseTag(tagPattern, name, version);
+    final format = await context.capture([
+      'git',
+      'check-ref-format',
+      'refs/tags/$tag',
+    ], workingDirectory: context.root);
+    if (context.isInterrupted) {
+      return (code: ExitCode.taskFailed, uploaded: false);
+    }
+    if (format.exitCode != 0) {
+      context.log(
+        'git takes no tag named `$tag`: change the pattern $tagPattern',
+      );
+      return (code: ExitCode.invalidFile, uploaded: false);
+    }
+    final local = await context.capture([
+      'git',
+      'rev-parse',
+      '-q',
+      '--verify',
+      'refs/tags/$tag^{commit}',
+    ], workingDirectory: context.root);
+    if (context.isInterrupted) {
+      return (code: ExitCode.taskFailed, uploaded: false);
+    }
+    if (local.exitCode == 0 && local.stdout.trim() != commit) {
+      context.log(tagMovedRefusal(tag, local.stdout.trim(), commit));
+      return (code: ExitCode.taskFailed, uploaded: false);
+    }
+  }
+
+  // What is left to do by hand where the run ends before its tag is made:
+  // run again, the version is out and nothing tags it.
+  final howToTag = tagPattern == null ? '' : _howToTag(package, commit);
+
+  ({int code, bool uploaded}) stoppedAfterUpload() {
+    context.log(
+      '$release is uploaded, and that is not undone'
+      '${tagPattern == null ? '' : ', but its tag is not made: $howToTag'}',
+    );
+    return (code: ExitCode.taskFailed, uploaded: true);
+  }
+
+  ({int code, bool uploaded}) stoppedInUpload() {
+    context.log(
+      'stopped during the upload, so whether $release went up is not known. '
+      'Look at $registry before publishing it again'
+      '${tagPattern == null ? '' : '; if it serves it, $howToTag'}',
+    );
+    return (code: ExitCode.taskFailed, uploaded: false);
+  }
+
   context.log('publishing $release to $registry');
   final published = await context.run([
     pubTool,
@@ -746,14 +846,14 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     '--force',
   ], workingDirectory: package.directory);
   if (context.isInterrupted) {
-    return (code: ExitCode.taskFailed, uploaded: false);
+    return stoppedInUpload();
   }
   if (published != ExitCode.success) {
     String why;
     try {
       final versions = await probe(registry, name);
       if (context.isInterrupted) {
-        return (code: ExitCode.taskFailed, uploaded: false);
+        return stoppedInUpload();
       }
       if (versions.contains(version)) {
         context.log(
@@ -761,7 +861,13 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
           '$release: the upload went through',
         );
         return (
-          code: await _tagged(context, package, release, ExitCode.success),
+          code: await _tagged(
+            context,
+            package,
+            release,
+            commit,
+            ExitCode.success,
+          ),
           uploaded: true,
         );
       }
@@ -779,17 +885,18 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
       why = '$registry does not list it yet';
     } on Object catch (error) {
       if (context.isInterrupted) {
-        return (code: ExitCode.taskFailed, uploaded: false);
+        return stoppedInUpload();
       }
       why = error is RegistryUnavailable ? error.reason : '$error';
     }
     if (context.isInterrupted) {
-      return (code: ExitCode.taskFailed, uploaded: false);
+      return stoppedInUpload();
     }
     context.log(
       '`$pubTool pub publish` answered $published, and whether $release may '
       'have been uploaded is not known — $why. Look at $registry before '
-      'publishing it again',
+      'publishing it again${tagPattern == null ? '' : '; if it serves it, '
+                '$howToTag'}',
     );
     return (code: ExitCode.continuationFailed, uploaded: true);
   }
@@ -800,7 +907,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
       'nothing here needs it to',
     );
     return (
-      code: await _tagged(context, package, release, ExitCode.success),
+      code: await _tagged(context, package, release, commit, ExitCode.success),
       uploaded: true,
     );
   }
@@ -815,7 +922,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
   String? said;
   for (final delay in package.waits) {
     if (context.isInterrupted) {
-      return (code: ExitCode.taskFailed, uploaded: true);
+      return stoppedAfterUpload();
     }
     if (pause == null) {
       await _cancellableDelay(delay, context.interrupted);
@@ -825,24 +932,30 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
       await pause(delay);
     }
     if (context.isInterrupted) {
-      return (code: ExitCode.taskFailed, uploaded: true);
+      return stoppedAfterUpload();
     }
     String? why;
     try {
       final versions = await probe(registry, name);
       if (context.isInterrupted) {
-        return (code: ExitCode.taskFailed, uploaded: true);
+        return stoppedAfterUpload();
       }
       if (versions.contains(version)) {
         context.log('✓ $registry serves $release');
         return (
-          code: await _tagged(context, package, release, ExitCode.success),
+          code: await _tagged(
+            context,
+            package,
+            release,
+            commit,
+            ExitCode.success,
+          ),
           uploaded: true,
         );
       }
     } on Object catch (error) {
       if (context.isInterrupted) {
-        return (code: ExitCode.taskFailed, uploaded: true);
+        return stoppedAfterUpload();
       }
       // After the upload, a registry that cannot be asked is one more reason
       // to look again, not a verdict: what is being waited out is the
@@ -852,7 +965,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
       why = error is RegistryUnavailable ? error.reason : '$error';
     }
     if (context.isInterrupted) {
-      return (code: ExitCode.taskFailed, uploaded: true);
+      return stoppedAfterUpload();
     }
     if (why != null && why != said) {
       context.log('  $why');
@@ -860,7 +973,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     said = why;
   }
   if (context.isInterrupted) {
-    return (code: ExitCode.taskFailed, uploaded: true);
+    return stoppedAfterUpload();
   }
   context.log(
     'the upload succeeded and is not undone, but $registry does not serve '
@@ -868,7 +981,13 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     'give it a few minutes before running what depends on it',
   );
   return (
-    code: await _tagged(context, package, release, ExitCode.continuationFailed),
+    code: await _tagged(
+      context,
+      package,
+      release,
+      commit,
+      ExitCode.continuationFailed,
+    ),
     uploaded: true,
   );
 }
@@ -881,6 +1000,7 @@ Future<int> _tagged(
   VerbContext context,
   PubPackage package,
   String release,
+  String commit,
   int answer,
 ) async {
   final pattern = package.tag;
@@ -890,6 +1010,7 @@ Future<int> _tagged(
   final tagged = await tagRelease(
     context,
     package.directory,
+    commit: commit,
     pattern: pattern,
     changelog: package.changelog,
     requireChangelog: package.requireChangelog,
@@ -900,13 +1021,18 @@ Future<int> _tagged(
   if (tagged != ExitCode.success) {
     context.log(
       '$release is uploaded, and that is not undone, but its tag is not '
-      'made: make it with pubTagRelease, from the commit it was published '
-      'from',
+      'made: ${_howToTag(package, commit)}',
     );
     return ExitCode.continuationFailed;
   }
   return answer;
 }
+
+/// How [package]'s tag is made by hand, for the upload of [commit].
+String _howToTag(PubPackage package, String commit) =>
+    'make it with pubTagRelease'
+    '${package.remote == 'origin' ? '' : ' (`remote: ${package.remote}`)'}'
+    ': -- ${package.directory} $commit';
 
 /// [span] as a person reads a wait: `10 min`, `1 min 30 s`, `45 s`.
 String _span(Duration span) {

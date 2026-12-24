@@ -2,7 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- `remote:` on `pubTagRelease`, so a tag that failed for a `PubPackage.remote`
+  other than `origin` can be made there.
+
 ### Fixed
+
+- A publish naming a `tag` tags the commit it checked the package against,
+  not whatever HEAD is once the registry serves the version.
+- What `tagRelease` would refuse the tag for after the upload — a pattern
+  without `{{version}}` or giving a name git does not take, a `remote` or
+  changelog path it refuses, `latest` on a prerelease, a local tag of that
+  name at another commit — now refuses before the upload (`2`, or `1` for the
+  tag).
+- A publish stopped during or after its upload says whether the version is
+  out, and what to give `pubTagRelease`.
 
 - `replaceDirectory`, and so `linuxAppInstall`, no longer deletes a
   `<dir>.old` or `<dir>.new` somebody else put beside the installed directory.
