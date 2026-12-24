@@ -1079,6 +1079,259 @@ void main() {
     );
   });
 
+  group('a token does not travel unencrypted', () {
+    Future<void> open(
+      String url, {
+      required List<_RecordedCmd> commands,
+      SecretSource? token = const InlineSecret('vault-token-value'),
+    }) => withGitVault(
+      makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              commands.add((
+                argv: argv,
+                workingDirectory: workingDirectory,
+                env: env,
+              ));
+              return (exitCode: 0, stdout: '', stderr: '');
+            },
+      ),
+      GitVaultConfig(repositoryUrl: url, gitToken: token),
+      (_) async {},
+      host: ShipHost.fake(isLinux: true),
+    );
+
+    test('an `http://` address is refused before git starts', () async {
+      for (final url in [
+        'http://example.invalid/vault.git',
+        'HTTP://example.invalid/vault.git',
+      ]) {
+        final commands = <_RecordedCmd>[];
+        await expectLater(
+          () => open(url, commands: commands),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having((e) => e.message, 'message', contains('https://')),
+          ),
+          reason: url,
+        );
+        expect(commands, isEmpty, reason: url);
+      }
+    });
+
+    test(
+      'git may not fall back to http with a token, and may without',
+      () async {
+        final withToken = <_RecordedCmd>[];
+        await open('https://example.invalid/vault.git', commands: withToken);
+        expect(
+          withToken.single.env?['GIT_ALLOW_PROTOCOL'],
+          'https:ssh:git:file',
+        );
+
+        final without = <_RecordedCmd>[];
+        await open(
+          'http://example.invalid/vault.git',
+          token: null,
+          commands: without,
+        );
+        expect(
+          without.single.env?['GIT_ALLOW_PROTOCOL'],
+          'https:http:ssh:git:file',
+        );
+      },
+    );
+
+    // git's own rewriting of an address is past what ship can read in the
+    // configuration, so this asks a real git and a real server.
+    test('an `insteadOf` of the machine cannot send it over http', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final received = <String?>[];
+      server.listen((request) async {
+        received.add(request.headers.value('authorization'));
+        request.response.statusCode = HttpStatus.unauthorized;
+        request.response.headers.set('www-authenticate', 'Basic realm="v"');
+        await request.response.close();
+      });
+      final gitConfig = File(p.join(root.path, 'gitconfig'))
+        ..writeAsStringSync(
+          '[url "http://127.0.0.1:${server.port}/"]\n'
+          '\tinsteadOf = https://vault.invalid/\n',
+        );
+
+      Future<Captured> real(
+        List<String> argv, {
+        String? workingDirectory,
+        Map<String, String>? env,
+      }) async {
+        final result = await Process.run(
+          argv.first,
+          argv.sublist(1),
+          workingDirectory: workingDirectory,
+          environment: {
+            ...?env,
+            'GIT_CONFIG_GLOBAL': gitConfig.path,
+            'GIT_CONFIG_NOSYSTEM': '1',
+            'no_proxy': '127.0.0.1',
+          },
+        );
+        return (
+          exitCode: result.exitCode,
+          stdout: result.stdout as String,
+          stderr: result.stderr as String,
+        );
+      }
+
+      final ctx = makeContext(
+        startWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async =>
+                (await real(argv, workingDirectory: workingDirectory)).exitCode,
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) => real(argv, workingDirectory: workingDirectory, env: env),
+      );
+
+      await expectLater(
+        withGitVault(
+          ctx,
+          const GitVaultConfig(
+            repositoryUrl: 'https://vault.invalid/vault.git',
+            gitToken: InlineSecret('vault-token-value'),
+          ),
+          (_) async {},
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(isA<ShipException>()),
+      );
+      expect(received, isEmpty);
+    }, testOn: '!windows');
+  });
+
+  group('sshKnownHostsPath', () {
+    Future<List<String>> sshCommands(
+      String knownHosts, {
+      Map<String, String> env = const {},
+      ShipHost? host,
+    }) async {
+      final commands = <String>[];
+      await withGitVault(
+        makeContext(
+          env: env,
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async {
+                commands.add(env?['GIT_SSH_COMMAND'] ?? '');
+                return (exitCode: 0, stdout: '', stderr: '');
+              },
+        ),
+        GitVaultConfig(
+          repositoryUrl: 'git@github.com:org/cert-vault.git',
+          sshKnownHostsPath: knownHosts,
+        ),
+        (_) async {},
+        host: host ?? ShipHost.fake(isLinux: true),
+      );
+      return commands;
+    }
+
+    String slashed(String path) => path.replaceAll(r'\', '/');
+
+    File write(String path) => File(path)..createSync(recursive: true);
+
+    Matcher refused(String named) => throwsA(
+      isA<ShipException>()
+          .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+          .having((e) => e.message, 'message', contains(named)),
+    );
+
+    test('a relative path is read from the repository root', () async {
+      write(p.join(root.path, 'ci', 'known_hosts'));
+      final command = (await sshCommands('ci/known_hosts')).single;
+      expect(
+        command,
+        contains(
+          'UserKnownHostsFile="'
+          '${slashed(p.join(root.path, 'ci', 'known_hosts'))}"',
+        ),
+      );
+    }, testOn: '!windows');
+
+    test('a missing file is named before git starts', () async {
+      for (final path in ['ci/known_hosts', p.join(root.path, 'absent')]) {
+        await expectLater(sshCommands(path), refused(path), reason: path);
+      }
+    });
+
+    test('`~/` is the home of the task, and the file must be there', () async {
+      final home = p.join(root.path, 'home');
+      write(p.join(home, '.ssh', 'known_hosts'));
+      final expected =
+          'UserKnownHostsFile="'
+          '${slashed(p.join(home, '.ssh', 'known_hosts'))}"';
+
+      expect(
+        (await sshCommands('~/.ssh/known_hosts', env: {'HOME': home})).single,
+        contains(expected),
+      );
+      expect(
+        (await sshCommands(
+          '~/.ssh/known_hosts',
+          env: {'UserProfile': home},
+          host: ShipHost.fake(isWindows: true),
+        )).single,
+        contains(expected),
+      );
+      await expectLater(
+        sshCommands('~/.ssh/other', env: {'HOME': home}),
+        refused('~/.ssh/other'),
+      );
+      await expectLater(sshCommands('~/.ssh/known_hosts'), refused('HOME'));
+      await expectLater(
+        sshCommands('~somebody/known_hosts', env: {'HOME': home}),
+        refused('~/'),
+      );
+    });
+
+    // ssh reads `%` in this option as the start of a token.
+    test('a `%` in the path reaches ssh as itself', () async {
+      write(p.join(root.path, '100%', 'known_hosts'));
+      final command = (await sshCommands('100%/known_hosts')).single;
+      expect(command, contains('100%%/known_hosts"'));
+    });
+  });
+
   group('every git command of a vault', () {
     // A clone that fails for a branch that does not exist yet, so that the run
     // goes through every command.
@@ -1475,11 +1728,13 @@ void main() {
       // wrapping UserKnownHostsFile in inner double quotes inside single quotes
       // so spaces work, and normalizing `\` -> `/` on Windows.
       recordedCapture.clear();
+      final spaced = File(p.join(root.path, 'my dir', 'known_hosts'))
+        ..createSync(recursive: true);
       await withGitVault(
         ctx,
-        const GitVaultConfig(
+        GitVaultConfig(
           repositoryUrl: 'git@github.com:org/cert-vault.git',
-          sshKnownHostsPath: '/tmp/my dir/known_hosts',
+          sshKnownHostsPath: spaced.path,
         ),
         (_) async {},
         host: ShipHost.fake(isLinux: true),
@@ -1491,18 +1746,22 @@ void main() {
       expect(knownHostsOnlyCmd, contains('BatchMode=yes'));
       expect(
         knownHostsOnlyCmd,
-        contains('''-o 'UserKnownHostsFile="/tmp/my dir/known_hosts"' '''),
+        contains(
+          '''-o 'UserKnownHostsFile="${spaced.path.replaceAll(r'\', '/')}"' ''',
+        ),
       );
       expect(knownHostsOnlyCmd, contains('-o StrictHostKeyChecking=yes'));
 
       // Windows normalizes backslashes to forward slashes in GIT_SSH_COMMAND.
       recordedCapture.clear();
+      // A file of this very name on POSIX, and `ci/known_hosts` on Windows.
+      File(p.join(root.path, r'ci\known_hosts')).createSync(recursive: true);
       await withGitVault(
         ctx,
         const GitVaultConfig(
           repositoryUrl: 'git@github.com:org/cert-vault.git',
           sshPrivateKey: InlineSecret('-----BEGIN OPENSSH PRIVATE KEY-----\n'),
-          sshKnownHostsPath: r'C:\Users\CI Runner\known_hosts',
+          sshKnownHostsPath: r'ci\known_hosts',
         ),
         (_) async {},
         host: ShipHost.fake(isWindows: true),
@@ -1510,9 +1769,7 @@ void main() {
       final winSshCmd = recordedCapture.single.env?['GIT_SSH_COMMAND'] ?? '';
       expect(
         winSshCmd,
-        contains(
-          '''-o 'UserKnownHostsFile="C:/Users/CI Runner/known_hosts"' ''',
-        ),
+        contains('/ci/known_hosts"'),
       );
       expect(winSshCmd, isNot(contains(r'\')));
 

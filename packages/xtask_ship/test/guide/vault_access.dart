@@ -18,6 +18,6 @@ final sshVault = GitVaultConfig(
     'VAULT_SSH_KEY_BASE64',
     encoding: SecretEncoding.base64,
   ),
-  // An absolute path: `ssh` does not run in the repository.
+  // Set by the CI before the task.
   sshKnownHostsPath: Platform.environment['VAULT_KNOWN_HOSTS'],
 );

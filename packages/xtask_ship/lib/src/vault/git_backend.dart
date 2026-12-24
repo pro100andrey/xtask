@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../common/errors.dart';
+import '../common/paths.dart';
 import '../common/platform.dart';
 import '../common/process.dart';
 import '../common/redaction.dart';
@@ -49,7 +50,8 @@ final class GitVaultConfig {
   final bool readonly;
 
   /// Optional HTTPS access token supplied via `GIT_ASKPASS` and environment
-  /// variables (never embedded in the repository URL or argv).
+  /// variables (never embedded in the repository URL or argv). With it, an
+  /// `http://` [repositoryUrl] is refused and `git` may not use `http` at all.
   final SecretSource? gitToken;
 
   /// Username returned by `GIT_ASKPASS` when [gitToken] is set.
@@ -59,7 +61,9 @@ final class GitVaultConfig {
   /// `0600` and wired via `GIT_SSH_COMMAND`.
   final SecretSource? sshPrivateKey;
 
-  /// Optional SSH `known_hosts` file path passed to `GIT_SSH_COMMAND`.
+  /// Optional SSH `known_hosts` file passed to `GIT_SSH_COMMAND`. A relative
+  /// path is read from the repository root and `~/` from the home directory of
+  /// the task; the file must exist.
   final String? sshKnownHostsPath;
 
   /// Git `user.name` used when committing vault updates.
@@ -488,11 +492,16 @@ Future<T> withGitVault<T>(
     );
   }
   final effectiveHost = host ?? ShipHost.current();
+  final knownHosts = _resolveKnownHosts(context, config, effectiveHost);
 
   return context.withScratchDir((scratchDir) async {
     final gitEnv = <String, String>{
       'GIT_TERMINAL_PROMPT': '0',
-      'GIT_ALLOW_PROTOCOL': 'https:http:ssh:git:file',
+      // git holds to this list after `url.<base>.insteadOf` and redirects
+      // too, so with a token no setting of the machine leads it to `http`.
+      'GIT_ALLOW_PROTOCOL': config.gitToken == null
+          ? 'https:http:ssh:git:file'
+          : 'https:ssh:git:file',
     };
     final redactions = <String>[];
     final git = _Git(context, gitEnv, redactions);
@@ -524,10 +533,7 @@ Future<T> withGitVault<T>(
       gitEnv['GIT_CONFIG_VALUE_0'] = '';
     }
 
-    final trimmedKnownHosts = config.sshKnownHostsPath?.trim();
-    final hasKnownHosts =
-        trimmedKnownHosts != null && trimmedKnownHosts.isNotEmpty;
-    if (config.sshPrivateKey != null || hasKnownHosts) {
+    if (config.sshPrivateKey != null || knownHosts != null) {
       String? sshKeyPath;
       if (config.sshPrivateKey case final sshKeySource?) {
         final keyFile = await materializeSecretFile(
@@ -546,11 +552,13 @@ Future<T> withGitVault<T>(
             ? keyFile.path.replaceAll(r'\', '/')
             : keyFile.path;
       }
-      final normalizedKnownHosts = hasKnownHosts
-          ? (effectiveHost.isWindows
-                ? trimmedKnownHosts.replaceAll(r'\', '/')
-                : trimmedKnownHosts)
-          : null;
+      // ssh reads `%` in this option as the start of a token.
+      final knownHostsOption = knownHosts == null
+          ? null
+          : (effectiveHost.isWindows
+                    ? knownHosts.replaceAll(r'\', '/')
+                    : knownHosts)
+                .replaceAll('%', '%%');
       final sshArgs = <String>[
         'ssh',
         if (sshKeyPath != null) ...[
@@ -561,9 +569,9 @@ Future<T> withGitVault<T>(
         ],
         '-o',
         'BatchMode=yes',
-        if (normalizedKnownHosts != null) ...[
+        if (knownHostsOption != null) ...[
           '-o',
-          _posixShellQuote('UserKnownHostsFile="$normalizedKnownHosts"'),
+          _posixShellQuote('UserKnownHostsFile="$knownHostsOption"'),
           '-o',
           'StrictHostKeyChecking=yes',
         ],
@@ -670,6 +678,53 @@ Future<T> withGitVault<T>(
   }, prefix: 'xtask_vault_');
 }
 
+/// The file [GitVaultConfig.sshKnownHostsPath] names, or `null` when it names
+/// none. `git` runs outside the repository, so `ssh` is given the whole path.
+String? _resolveKnownHosts(
+  VerbContext context,
+  GitVaultConfig config,
+  ShipHost host,
+) {
+  final written = config.sshKnownHostsPath?.trim();
+  if (written == null || written.isEmpty) {
+    return null;
+  }
+  var path = written;
+  // `ssh` would expand `~` itself, from the user database, which may name
+  // another directory than the one checked here.
+  if (written.startsWith('~')) {
+    if (!written.startsWith('~/') && !written.startsWith(r'~\')) {
+      throw ShipException(
+        'sshKnownHostsPath `$written`: only `~/` is expanded; write the path '
+        'out',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    var home = host.envValue('HOME', env: context.env);
+    if ((home == null || home.isEmpty) && host.isWindows) {
+      home = host.envValue('USERPROFILE', env: context.env);
+    }
+    if (home == null || !p.isAbsolute(home)) {
+      throw ShipException(
+        'sshKnownHostsPath `$written` needs `HOME` set to an absolute path',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    path = p.join(home, written.substring(2));
+  }
+  try {
+    return resolveExistingFile(context, path, label: 'sshKnownHostsPath');
+  } on ShipException catch (error) {
+    if (path == written) {
+      rethrow;
+    }
+    throw ShipException(
+      '${error.message} (written `$written`)',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+}
+
 void _validateGitVaultConfig(GitVaultConfig config) {
   final url = config.repositoryUrl.trim();
   if (url.isEmpty) {
@@ -694,6 +749,13 @@ void _validateGitVaultConfig(GitVaultConfig config) {
   if (RegExp('^[a-z0-9+.-]+::').hasMatch(lowerUrl)) {
     throw const ShipException(
       'refusing git vault repositoryUrl with helper transport syntax (`::`)',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (config.gitToken != null && lowerUrl.startsWith('http://')) {
+    throw const ShipException(
+      'refusing to send `gitToken` over `http://`, where it travels '
+      'unencrypted — use an `https://` repositoryUrl',
       exitCode: ExitCode.invalidFile,
     );
   }

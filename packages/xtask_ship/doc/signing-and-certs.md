@@ -46,7 +46,7 @@ final sshVault = GitVaultConfig(
     'VAULT_SSH_KEY_BASE64',
     encoding: SecretEncoding.base64,
   ),
-  // An absolute path: `ssh` does not run in the repository.
+  // Set by the CI before the task.
   sshKnownHostsPath: Platform.environment['VAULT_KNOWN_HOSTS'],
 );
 ```
@@ -59,9 +59,13 @@ for the job that fills the vault, and store it as `VAULT_GIT_TOKEN`. The
 [cannot reach another repository](https://docs.github.com/en/actions/concepts/security/github_token).
 `git` gets the token from a helper through the environment, never in the
 address or on a command line, and the machine's credential helpers are turned
-off for the run. Use an `https://` address: over `http://` the token travels
-unencrypted, and the verb does not refuse such an address. A server that wants
-a user name other than `x-access-token` gets it from `gitUsername`.
+off for the run. With a token an `http://` address is refused with `2`, and
+`git` may not use `http` at all, so neither a redirect of the server nor a
+`url.<base>.insteadOf` of the machine sends the token unencrypted. A proxy is
+the machine's own: one given over `http://` with a user name and no password
+makes `git` ask for the proxy's password, and the helper answers with the
+token. A server that wants a user name other than `x-access-token` gets it
+from `gitUsername`.
 
 **SSH.** Make a key without a passphrase (`ssh-keygen -t ed25519 -N '' -f
 vault_key`), add the public half to the vault repository as a
@@ -71,8 +75,9 @@ half base64-encoded as `VAULT_SSH_KEY_BASE64`. It is written to the scratch
 directory for the run.
 
 `sshKnownHostsPath` names a `known_hosts` file with the server's host keys;
-with it `ssh` connects only to a server whose key is known. Give an absolute
-path, as `ssh` runs outside the repository. Without it `ssh` uses the
+with it `ssh` connects only to a server whose key is known. A relative path is
+read from the repository root, `~/` from the home directory the task has, and a
+file that is not there is refused with `2`. Without it `ssh` uses the
 `known_hosts` files and settings of the machine: it cannot ask, so a server
 they do not list fails the clone, and a machine set to accept any key accepts
 an impostor's. For GitHub, write the line from
