@@ -15,21 +15,23 @@
 library;
 
 export 'src/bash.dart' show bashScript, findBash, findGitBash, runBashScript;
+export 'src/bundle_conflicts.dart' show conflictingLibraries;
 export 'src/changelog.dart' show changelogEntry, changelogNames;
 export 'src/cli.dart'
+    show
+        cliInstall,
+        cliUninstall,
+        installCli,
+        uninstallCli,
+        uninstallCliWithOutcome;
+export 'src/dart_cli.dart'
     show
         CliPlaces,
         CliStep,
         CliUninstallStep,
         DartCli,
         ForeignRetired,
-        Uninstalled,
-        cliInstall,
-        cliUninstall,
-        conflictingLibraries,
-        installCli,
-        uninstallCli,
-        uninstallCliWithOutcome;
+        Uninstalled;
 export 'src/drift.dart'
     show
         FileSnapshot,
