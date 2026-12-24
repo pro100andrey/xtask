@@ -15,45 +15,36 @@ const _maxStandardZipEntries = 0xfffe; // 65,534 (< 0xffff ZIP64 sentinel)
 const _maxStandardZipUint32 = 0xfffffffe; // < 0xffffffff ZIP64 sentinel
 const int _streamChunkBytes = 64 * 1024;
 
-void _writeU16Le(BytesBuilder out, int v) {
-  out.add(<int>[v & 0xff, (v >>> 8) & 0xff]);
-}
-
-void _writeU32Le(BytesBuilder out, int v) {
-  out.add(<int>[
-    v & 0xff,
-    (v >>> 8) & 0xff,
-    (v >>> 16) & 0xff,
-    (v >>> 24) & 0xff,
-  ]);
-}
-
 // ---------------------------------------------------------------------------
 // ZipWriter
 // ---------------------------------------------------------------------------
 
-final class _WrittenEntryRecord {
-  const _WrittenEntryRecord({
-    required this.nameBytes,
-    required this.methodCode,
-    required this.dosTime,
-    required this.dosDate,
-    required this.crc32,
-    required this.compressedSize,
-    required this.uncompressedSize,
-    required this.localHeaderOffset,
-    required this.isDirectory,
-  });
-
-  final Uint8List nameBytes;
-  final int methodCode;
-  final int dosTime;
-  final int dosDate;
-  final int crc32;
-  final int compressedSize;
-  final int uncompressedSize;
-  final int localHeaderOffset;
-  final bool isDirectory;
+/// The central directory of [records] and the record that closes the archive,
+/// for a directory that starts at [offset].
+Uint8List _archiveTail(List<ZipRecord> records, int offset) {
+  if (offset > _maxStandardZipUint32) {
+    throw const ZipException(
+      'ZIP Central Directory offset exceeds non-ZIP64 32-bit limit',
+    );
+  }
+  final out = BytesBuilder(copy: false);
+  for (final record in records) {
+    out.add(centralDirectoryHeader(record));
+  }
+  final size = out.length;
+  if (size > _maxStandardZipUint32) {
+    throw const ZipException(
+      'ZIP Central Directory exceeds non-ZIP64 32-bit limit',
+    );
+  }
+  out.add(
+    endOfCentralDirectory(
+      entries: records.length,
+      size: size,
+      offset: offset,
+    ),
+  );
+  return out.takeBytes();
 }
 
 final class _CountingFileSink implements Sink<List<int>> {
@@ -90,7 +81,7 @@ final class ZipWriter {
     }
 
     final out = BytesBuilder(copy: false);
-    final records = <_WrittenEntryRecord>[];
+    final records = <ZipRecord>[];
     final seenNames = <String>{};
     final deflateCodec = ZLibCodec(raw: true);
 
@@ -134,87 +125,24 @@ final class ZipWriter {
       final checksum = crc32(payload);
       final (dosTime, dosDate) = encodeDosDateTime(entry.lastModified);
 
-      // Local File Header (30 bytes + filename + compressed payload)
-      _writeU32Le(out, sigLocalFileHeader);
-      _writeU16Le(out, 20); // version needed to extract: 2.0
-      _writeU16Le(out, flagUtf8); // UTF-8 filename flag (bit 11)
-      _writeU16Le(out, method.code);
-      _writeU16Le(out, dosTime);
-      _writeU16Le(out, dosDate);
-      _writeU32Le(out, checksum);
-      _writeU32Le(out, compressed.length);
-      _writeU32Le(out, payload.length);
-      _writeU16Le(out, nameBytes.length);
-      _writeU16Le(out, 0); // extra field length
+      final record = (
+        nameBytes: nameBytes,
+        methodCode: method.code,
+        dosTime: dosTime,
+        dosDate: dosDate,
+        crc32: checksum,
+        compressedSize: compressed.length,
+        uncompressedSize: payload.length,
+        localHeaderOffset: localOffset,
+        isDirectory: entry.isDirectory,
+      );
       out
-        ..add(nameBytes)
+        ..add(localFileHeader(record))
         ..add(compressed);
-
-      records.add(
-        _WrittenEntryRecord(
-          nameBytes: nameBytes,
-          methodCode: method.code,
-          dosTime: dosTime,
-          dosDate: dosDate,
-          crc32: checksum,
-          compressedSize: compressed.length,
-          uncompressedSize: payload.length,
-          localHeaderOffset: localOffset,
-          isDirectory: entry.isDirectory,
-        ),
-      );
+      records.add(record);
     }
 
-    final cdOffset = out.length;
-    if (cdOffset > _maxStandardZipUint32) {
-      throw const ZipException(
-        'ZIP Central Directory offset exceeds non-ZIP64 32-bit limit',
-      );
-    }
-
-    for (final rec in records) {
-      // External attributes: Unix permissions (high 16) + DOS attr (low 16).
-      final externalAttrs = rec.isDirectory
-          ? (0x41ed << 16) |
-                0x10 // drwxr-xr-x + DOS directory
-          : (0x81a4 << 16); // -rw-r--r--
-
-      _writeU32Le(out, sigCentralDirHeader);
-      _writeU16Le(out, 0x0314); // version made by: Unix (3), spec 2.0 (20)
-      _writeU16Le(out, 20); // version needed to extract: 2.0
-      _writeU16Le(out, flagUtf8);
-      _writeU16Le(out, rec.methodCode);
-      _writeU16Le(out, rec.dosTime);
-      _writeU16Le(out, rec.dosDate);
-      _writeU32Le(out, rec.crc32);
-      _writeU32Le(out, rec.compressedSize);
-      _writeU32Le(out, rec.uncompressedSize);
-      _writeU16Le(out, rec.nameBytes.length);
-      _writeU16Le(out, 0); // extra length
-      _writeU16Le(out, 0); // comment length
-      _writeU16Le(out, 0); // disk number start
-      _writeU16Le(out, 0); // internal attributes
-      _writeU32Le(out, externalAttrs);
-      _writeU32Le(out, rec.localHeaderOffset);
-      out.add(rec.nameBytes);
-    }
-
-    final cdSize = out.length - cdOffset;
-    if (cdSize > _maxStandardZipUint32) {
-      throw const ZipException(
-        'ZIP Central Directory exceeds non-ZIP64 32-bit limit',
-      );
-    }
-
-    // End of Central Directory Record (22 bytes)
-    _writeU32Le(out, sigEocd);
-    _writeU16Le(out, 0); // disk number
-    _writeU16Le(out, 0); // CD start disk
-    _writeU16Le(out, records.length);
-    _writeU16Le(out, records.length);
-    _writeU32Le(out, cdSize);
-    _writeU32Le(out, cdOffset);
-    _writeU16Le(out, 0); // comment length
+    out.add(_archiveTail(records, out.length));
 
     return out.takeBytes();
   }
@@ -281,7 +209,7 @@ final class ZipWriter {
     var succeeded = false;
     try {
       outRaf = outFile.openSync(mode: FileMode.write);
-      final records = <_WrittenEntryRecord>[];
+      final records = <ZipRecord>[];
       final chunk = Uint8List(_streamChunkBytes);
       var offset = 0;
 
@@ -303,20 +231,24 @@ final class ZipWriter {
           (entry.lastModified ?? stat.modified).toUtc(),
         );
 
-        final lfhPlaceholder = BytesBuilder(copy: false);
-        _writeU32Le(lfhPlaceholder, sigLocalFileHeader);
-        _writeU16Le(lfhPlaceholder, 20);
-        _writeU16Le(lfhPlaceholder, flagUtf8);
-        _writeU16Le(lfhPlaceholder, ZipCompressionMethod.deflate.code);
-        _writeU16Le(lfhPlaceholder, dosTime);
-        _writeU16Le(lfhPlaceholder, dosDate);
-        _writeU32Le(lfhPlaceholder, 0);
-        _writeU32Le(lfhPlaceholder, 0);
-        _writeU32Le(lfhPlaceholder, 0);
-        _writeU16Le(lfhPlaceholder, nameBytes.length);
-        _writeU16Le(lfhPlaceholder, 0);
-        lfhPlaceholder.add(nameBytes);
-        final headerBytes = lfhPlaceholder.takeBytes();
+        // The CRC and the sizes are known only after the data, so the header
+        // is written with zeros here and again over itself once they are.
+        ZipRecord record({
+          int crc32 = 0,
+          int compressedSize = 0,
+          int uncompressedSize = 0,
+        }) => (
+          nameBytes: nameBytes,
+          methodCode: ZipCompressionMethod.deflate.code,
+          dosTime: dosTime,
+          dosDate: dosDate,
+          crc32: crc32,
+          compressedSize: compressedSize,
+          uncompressedSize: uncompressedSize,
+          localHeaderOffset: localOffset,
+          isDirectory: false,
+        );
+        final headerBytes = localFileHeader(record());
         outRaf.writeFromSync(headerBytes);
         offset += headerBytes.length;
 
@@ -352,74 +284,22 @@ final class ZipWriter {
           );
         }
         final checksum = (crcAccum ^ 0xffffffff) & 0xffffffff;
-        final patch = BytesBuilder(copy: false);
-        _writeU32Le(patch, checksum);
-        _writeU32Le(patch, compressedSize);
-        _writeU32Le(patch, uncompressedSize);
+        final written = record(
+          crc32: checksum,
+          compressedSize: compressedSize,
+          uncompressedSize: uncompressedSize,
+        );
         outRaf
-          ..setPositionSync(localOffset + 14)
-          ..writeFromSync(patch.takeBytes());
+          ..setPositionSync(localOffset)
+          ..writeFromSync(localFileHeader(written));
         offset += compressedSize;
         outRaf.setPositionSync(offset);
 
-        records.add(
-          _WrittenEntryRecord(
-            nameBytes: nameBytes,
-            methodCode: ZipCompressionMethod.deflate.code,
-            dosTime: dosTime,
-            dosDate: dosDate,
-            crc32: checksum,
-            compressedSize: compressedSize,
-            uncompressedSize: uncompressedSize,
-            localHeaderOffset: localOffset,
-            isDirectory: false,
-          ),
-        );
+        records.add(written);
       }
 
-      final cdOffset = offset;
-      if (cdOffset > _maxStandardZipUint32) {
-        throw const ZipException(
-          'ZIP Central Directory offset exceeds non-ZIP64 32-bit limit',
-        );
-      }
-      final cdAndEocd = BytesBuilder(copy: false);
-      for (final rec in records) {
-        _writeU32Le(cdAndEocd, sigCentralDirHeader);
-        _writeU16Le(cdAndEocd, 0x0314);
-        _writeU16Le(cdAndEocd, 20);
-        _writeU16Le(cdAndEocd, flagUtf8);
-        _writeU16Le(cdAndEocd, rec.methodCode);
-        _writeU16Le(cdAndEocd, rec.dosTime);
-        _writeU16Le(cdAndEocd, rec.dosDate);
-        _writeU32Le(cdAndEocd, rec.crc32);
-        _writeU32Le(cdAndEocd, rec.compressedSize);
-        _writeU32Le(cdAndEocd, rec.uncompressedSize);
-        _writeU16Le(cdAndEocd, rec.nameBytes.length);
-        _writeU16Le(cdAndEocd, 0);
-        _writeU16Le(cdAndEocd, 0);
-        _writeU16Le(cdAndEocd, 0);
-        _writeU16Le(cdAndEocd, 0);
-        _writeU32Le(cdAndEocd, 0x81a4 << 16);
-        _writeU32Le(cdAndEocd, rec.localHeaderOffset);
-        cdAndEocd.add(rec.nameBytes);
-      }
-      final cdSize = cdAndEocd.length;
-      if (cdSize > _maxStandardZipUint32) {
-        throw const ZipException(
-          'ZIP Central Directory exceeds non-ZIP64 32-bit limit',
-        );
-      }
-      _writeU32Le(cdAndEocd, sigEocd);
-      _writeU16Le(cdAndEocd, 0);
-      _writeU16Le(cdAndEocd, 0);
-      _writeU16Le(cdAndEocd, records.length);
-      _writeU16Le(cdAndEocd, records.length);
-      _writeU32Le(cdAndEocd, cdSize);
-      _writeU32Le(cdAndEocd, cdOffset);
-      _writeU16Le(cdAndEocd, 0);
       outRaf
-        ..writeFromSync(cdAndEocd.takeBytes())
+        ..writeFromSync(_archiveTail(records, offset))
         ..flushSync();
       succeeded = true;
     } finally {
@@ -510,58 +390,25 @@ final class ZipWriter {
 
     // Pass 2: stream Local File Header, payload bytes, CD header, and EOCD.
     outFile.parent.createSync(recursive: true);
-    final lfh = BytesBuilder(copy: false);
-    _writeU32Le(lfh, sigLocalFileHeader);
-    _writeU16Le(lfh, 20);
-    _writeU16Le(lfh, flagUtf8);
-    _writeU16Le(lfh, ZipCompressionMethod.store.code);
-    _writeU16Le(lfh, dosTime);
-    _writeU16Le(lfh, dosDate);
-    _writeU32Le(lfh, checksum);
-    _writeU32Le(lfh, totalBytes);
-    _writeU32Le(lfh, totalBytes);
-    _writeU16Le(lfh, nameBytes.length);
-    _writeU16Le(lfh, 0);
-    lfh.add(nameBytes);
-
-    final cdOffset = lfh.length + totalBytes;
-    final cdAndEocd = BytesBuilder(copy: false);
-    const externalAttrs = 0x81a4 << 16; // -rw-r--r--
-    _writeU32Le(cdAndEocd, sigCentralDirHeader);
-    _writeU16Le(cdAndEocd, 0x0314);
-    _writeU16Le(cdAndEocd, 20);
-    _writeU16Le(cdAndEocd, flagUtf8);
-    _writeU16Le(cdAndEocd, ZipCompressionMethod.store.code);
-    _writeU16Le(cdAndEocd, dosTime);
-    _writeU16Le(cdAndEocd, dosDate);
-    _writeU32Le(cdAndEocd, checksum);
-    _writeU32Le(cdAndEocd, totalBytes);
-    _writeU32Le(cdAndEocd, totalBytes);
-    _writeU16Le(cdAndEocd, nameBytes.length);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU32Le(cdAndEocd, externalAttrs);
-    _writeU32Le(cdAndEocd, 0); // localHeaderOffset
-    cdAndEocd.add(nameBytes);
-
-    final cdSize = cdAndEocd.length;
-    _writeU32Le(cdAndEocd, sigEocd);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU16Le(cdAndEocd, 0);
-    _writeU16Le(cdAndEocd, 1);
-    _writeU16Le(cdAndEocd, 1);
-    _writeU32Le(cdAndEocd, cdSize);
-    _writeU32Le(cdAndEocd, cdOffset);
-    _writeU16Le(cdAndEocd, 0);
+    final record = (
+      nameBytes: nameBytes,
+      methodCode: ZipCompressionMethod.store.code,
+      dosTime: dosTime,
+      dosDate: dosDate,
+      crc32: checksum,
+      compressedSize: totalBytes,
+      uncompressedSize: totalBytes,
+      localHeaderOffset: 0,
+      isDirectory: false,
+    );
+    final header = localFileHeader(record);
+    final tail = _archiveTail([record], header.length + totalBytes);
 
     final inRaf2 = sourceFile.openSync();
     RandomAccessFile? outRaf;
     var succeeded = false;
     try {
-      outRaf = outFile.openSync(mode: FileMode.write)
-        ..writeFromSync(lfh.takeBytes());
+      outRaf = outFile.openSync(mode: FileMode.write)..writeFromSync(header);
       var verifyCrc = 0xffffffff;
       var writtenBytes = 0;
       while (true) {
@@ -580,7 +427,7 @@ final class ZipWriter {
         );
       }
       outRaf
-        ..writeFromSync(cdAndEocd.takeBytes())
+        ..writeFromSync(tail)
         ..flushSync();
       succeeded = true;
     } finally {
