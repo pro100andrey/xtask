@@ -68,30 +68,57 @@ final class ResolvedAppleTarget {
   const ResolvedAppleTarget({
     required this.target,
     required this.certificate,
-    required this.profilePath,
+    this.profilePath,
   });
 
-  final AppleCertSyncTarget target;
+  final AppleSyncTarget target;
   final AppleVaultCertificate certificate;
-  final String profilePath;
+
+  /// `null` for a target that has no profile.
+  final String? profilePath;
 }
 
 final _fileNameTeam = RegExp(r'^[A-Za-z0-9]+$');
 
-/// Refuses targets whose names cannot be file names, and targets that would
-/// write over or delete one another.
-void validateTargets(List<AppleCertSyncTarget> targets) {
+/// Refuses targets whose names cannot be file names, targets of a certificate
+/// their kind does not take, and targets that would write over or delete one
+/// another.
+void validateTargets(List<AppleSyncTarget> targets) {
   Never refuse(String message) =>
       throw ShipException(message, exitCode: ExitCode.invalidFile);
 
-  String describe(int i) =>
-      'target ${i + 1} (`${targets[i].bundleId}`, '
-      '`${targets[i].profileName}`)';
+  String describe(int i) {
+    final what = switch (targets[i]) {
+      AppleCertSyncTarget(:final profileName) => '`$profileName`',
+      AppleCertOnlySyncTarget(:final certificateType) =>
+        certificateType.apiValue,
+    };
+    return 'target ${i + 1} (`${targets[i].bundleId}`, $what)';
+  }
 
   for (var i = 0; i < targets.length; i++) {
-    // Refuses a bundle id that is not one segment of a path.
-    vaultProfilePath(targets[i]);
-    final team = trimmedTeamId(targets[i].teamId);
+    final target = targets[i];
+    switch (target) {
+      case AppleCertSyncTarget():
+        if (target.certificateType ==
+            AppleCertificateType.macInstallerDistribution) {
+          refuse(
+            '${describe(i)} asks for a profile of an installer certificate, '
+            'and Apple has none for it; declare it as an '
+            '`AppleCertOnlySyncTarget`',
+          );
+        }
+        // Refuses a bundle id that is not one segment of a path.
+        vaultProfilePath(target);
+      case AppleCertOnlySyncTarget():
+        _refuseCertificateOnlyType(target, describe(i), refuse);
+        // It is saved in the certificate's metadata, which refuses an empty
+        // one only after Apple has issued the certificate.
+        if (target.bundleId.trim().isEmpty) {
+          refuse('${describe(i)} has an empty `bundleId`');
+        }
+    }
+    final team = trimmedTeamId(target.teamId);
     if (team != null && !_fileNameTeam.hasMatch(team)) {
       refuse(
         '${describe(i)} has `teamId` `$team`; a team id is letters and digits',
@@ -116,7 +143,9 @@ void validateTargets(List<AppleCertSyncTarget> targets) {
           'the same way in both',
         );
       }
-      if (a.profileType != b.profileType) {
+      if (a is! AppleCertSyncTarget ||
+          b is! AppleCertSyncTarget ||
+          a.profileType != b.profileType) {
         continue;
       }
       // Case-insensitive, as Apple's bundle ids and macOS file names are.
@@ -136,6 +165,33 @@ void validateTargets(List<AppleCertSyncTarget> targets) {
       }
     }
   }
+}
+
+/// Only an installer certificate is both without a profile and one an API key
+/// can create.
+void _refuseCertificateOnlyType(
+  AppleCertOnlySyncTarget target,
+  String described,
+  Never Function(String message) refuse,
+) {
+  final type = target.certificateType;
+  if (type == AppleCertificateType.macInstallerDistribution) {
+    return;
+  }
+  if (type == AppleCertificateType.developerIdApplication ||
+      type == AppleCertificateType.developerIdApplicationG2) {
+    refuse(
+      '$described: only the Account Holder can create a Developer ID '
+      'certificate and no App Store Connect API key can act as one; create it '
+      'in Xcode or the developer portal, export it as a `.p12` and give that '
+      'to `AppleSigningConfig.certificateP12`',
+    );
+  }
+  refuse(
+    '$described: `AppleCertOnlySyncTarget` takes `macInstallerDistribution`; '
+    'declare a certificate that has a provisioning profile as an '
+    '`AppleCertSyncTarget`',
+  );
 }
 
 String? trimmedTeamId(String? value) {
@@ -274,7 +330,7 @@ List<VaultEntry> certificatesOfType(
 ({VaultEntry? certificate, String? issue, List<VaultEntry> passedOver})
 readonlyCertificate(
   List<VaultEntry> certEntries,
-  AppleCertSyncTarget target,
+  AppleSyncTarget target,
 ) {
   final team = trimmedTeamId(target.teamId);
   final ofType = certificatesOfType(certEntries, target.certificateType);

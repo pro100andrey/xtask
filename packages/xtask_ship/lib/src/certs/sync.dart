@@ -335,6 +335,18 @@ Future<String?> _syncReadonly(
       }
     }
 
+    if (target is! AppleCertSyncTarget) {
+      if (certMatch != null) {
+        resolvedTargets.add(
+          ResolvedAppleTarget(
+            target: target,
+            certificate: AppleVaultCertificate.fromEntry(certMatch),
+          ),
+        );
+      }
+      continue;
+    }
+
     final profileTeam = team ?? certMatch?.teamId;
     final profileMatch = findVaultProfile(
       appleMeta,
@@ -508,16 +520,21 @@ Future<void> _exportResolvedTargets(
       }
     }
 
-    final profileBytes = await vault.readBytes(item.profilePath);
-    if (profileBytes != null) {
-      await _writeExportFile(
-        context,
-        exportDir,
-        p.basename(files.provisioningProfile),
-        profileBytes,
-        secret: false,
-        host: host,
-      );
+    if ((files, item.profilePath) case (
+      AppleExportedFiles(:final provisioningProfile),
+      final profilePath?,
+    )) {
+      final profileBytes = await vault.readBytes(profilePath);
+      if (profileBytes != null) {
+        await _writeExportFile(
+          context,
+          exportDir,
+          p.basename(provisioningProfile),
+          profileBytes,
+          secret: false,
+          host: host,
+        );
+      }
     }
   }
 }

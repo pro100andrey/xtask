@@ -237,11 +237,13 @@ the object lives, and nowhere else.
 
 `certsSync` takes a `CertSyncConfig`: the vault, its passphrase, and one
 `AppleCertSyncTarget` per certificate and profile the app needs, as under
-[Sync, then build](#sync-then-build).
+[Sync, then build](#sync-then-build), and one `AppleCertOnlySyncTarget` for a
+certificate that has [no profile](#a-mac-app-store-pkg).
 
 By default (`readonly: true`) it only reads: it clones the vault, checks that
-every target has a certificate and a profile, that neither has expired, and
-that the profile names the certificate, and can export the decrypted files to
+every target has a certificate and, unless it is an `AppleCertOnlySyncTarget`,
+a profile, that neither has expired, and that the profile names the
+certificate, and can export the decrypted files to
 `exportDirectory` for the build to use ([under names known in
 advance](#exported-files)). This is the mode for CI.
 
@@ -292,8 +294,9 @@ The types are Apple's names in lower case, as in
 `distribution-ABCDE12345.p12` and
 `ios_app_store_com.example.myapp.mobileprovision`; a target without a
 `teamId` leaves out `-<teamId>`. Do not spell them out:
-`AppleCertSyncTarget.exportedFiles(directory)` gives the four paths, as in the
-example below. Targets of one certificate type and team share the certificate
+`exportedFiles(directory)` of a target gives the paths, four of an
+`AppleCertSyncTarget` and the three certificate files of an
+`AppleCertOnlySyncTarget`, as in the examples below. Targets of one certificate type and team share the certificate
 files. A `teamId` other than letters and digits, or one team written in two
 letter cases, is refused with `2`.
 
@@ -385,6 +388,111 @@ tasks:
     needs: [certs-sync]
     do: build-ipa
 ```
+
+### A Mac App Store `.pkg`
+
+A `.pkg` for the Mac App Store takes two certificates: the one that signs the
+app, with its `MAC_APP_STORE` profile, and the Mac Installer Distribution
+certificate, which signs the package and has no profile. The second is an
+`AppleCertOnlySyncTarget`. It is synced, shared between targets of one team,
+exported and checked as any certificate is, and no profile is asked for.
+
+```dart
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const teamId = 'ABCDE12345';
+
+/// Where the sync writes and the build reads.
+const signingDirectory = 'build/signing';
+
+/// Signs the app.
+const macStore = AppleCertSyncTarget(
+  bundleId: 'com.example.myapp',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.macAppStore,
+  profileName: 'com.example.myapp Mac App Store',
+  teamId: teamId,
+);
+
+/// Signs the `.pkg`. Apple has no profile for this certificate.
+const installer = AppleCertOnlySyncTarget(
+  bundleId: 'com.example.myapp',
+  certificateType: AppleCertificateType.macInstallerDistribution,
+  teamId: teamId,
+);
+
+final certSync = CertSyncConfig.git(
+  gitVault: const GitVaultConfig(
+    repositoryUrl: 'git@github.com:example/signing-vault.git',
+  ),
+  passphrase: const EnvSecret('VAULT_PASSPHRASE'),
+  appleTargets: [macStore, installer],
+  exportDirectory: signingDirectory,
+);
+
+final AppleExportedFiles appFiles = macStore.exportedFiles(signingDirectory);
+final AppleCertificateFiles installerFiles = installer.exportedFiles(
+  signingDirectory,
+);
+
+final macApp = AppleApp(
+  bundleId: macStore.bundleId,
+  teamId: teamId,
+  platform: ApplePlatform.macos,
+  ascApiKey: const AscApiKey.env(),
+  signing: AppleSigningConfig(
+    certificateP12: FileSecret(appFiles.certificateP12),
+    certificatePassword: FileSecret(appFiles.certificateP12Password),
+    provisioningProfiles: [FileSecret(appFiles.provisioningProfile)],
+    signingIdentity: 'Apple Distribution: Example Inc (ABCDE12345)',
+    installerCertificateP12: FileSecret(installerFiles.certificateP12),
+    installerCertificatePassword: FileSecret(
+      installerFiles.certificateP12Password,
+    ),
+    installerIdentity:
+        '3rd Party Mac Developer Installer: Example Inc (ABCDE12345)',
+  ),
+);
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'certs-sync': certsSync(certSync),
+      'build-pkg': appleBuildMacosPkg(macApp, outputPkgPath: 'build/MyApp.pkg'),
+    },
+  );
+}
+```
+
+```yaml
+version: 1
+
+secret-env:
+  - VAULT_PASSPHRASE
+  - ASC_KEY_P8_BASE64
+
+tasks:
+  certs-sync:
+    desc: fetch the signing certificates and profile into build/signing
+    do: certs-sync
+
+  build-pkg:
+    desc: build a signed .pkg for the Mac App Store
+    needs: [certs-sync]
+    do: build-pkg
+```
+
+`AppleCertOnlySyncTarget` takes `macInstallerDistribution` only, and refuses
+any other type with `2`. A Developer ID certificate has no profile either when
+the app needs none, but only the Account Holder can create one and no App
+Store Connect API key can act as one: create it in Xcode or the developer
+portal and give its `.p12` to `AppleSigningConfig.certificateP12` from a
+secret of your own. An `AppleCertSyncTarget` of an installer certificate is
+refused with `2`.
 
 ### One vault, several Apple teams
 
@@ -552,6 +660,10 @@ add `VAULT_GIT_TOKEN` or `VAULT_SSH_KEY_BASE64` to `secret-env:`.
 | `profileName` | The name of the profile at Apple. | required |
 | `teamId` | The team the certificate has to be of. | not checked against one |
 | `commonName`, `email` | The name and e-mail in the request for a new certificate. | `xtask_ship` and the certificate type, no e-mail |
+
+`AppleCertOnlySyncTarget` takes the same settings without `profileType` and
+`profileName`; its `bundleId` is the app the certificate signs, and its
+`certificateType` is `macInstallerDistribution`.
 
 ### `AppleDevicesRegisterConfig`
 

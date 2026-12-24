@@ -41,31 +41,27 @@ final class BackendCertVaultSource extends CertVaultSource {
   final VaultBackend backend;
 }
 
-/// Declares an Apple signing certificate + provisioning profile pair managed by
-/// [syncCertificates] / [certsSync].
-final class AppleCertSyncTarget {
-  /// Creates an [AppleCertSyncTarget].
-  const AppleCertSyncTarget({
+/// A certificate managed by [syncCertificates] / [certsSync]: one with a
+/// provisioning profile ([AppleCertSyncTarget]) or one that has none
+/// ([AppleCertOnlySyncTarget]).
+///
+/// Targets that share [certificateType] and [teamId] share one certificate,
+/// whichever kind each is.
+sealed class AppleSyncTarget {
+  const AppleSyncTarget({
     required this.bundleId,
     required this.certificateType,
-    required this.profileType,
-    required this.profileName,
     this.commonName,
     this.email,
     this.teamId,
   });
 
-  /// Reverse-DNS Apple Bundle ID (for example `com.example.app`).
+  /// Reverse-DNS Apple Bundle ID (for example `com.example.app`) of the app
+  /// this target signs.
   final String bundleId;
 
   /// Signing certificate type required for this target.
   final AppleCertificateType certificateType;
-
-  /// Provisioning profile type required for this target.
-  final AppleProfileType profileType;
-
-  /// Display name of the provisioning profile in App Store Connect.
-  final String profileName;
 
   /// Optional OpenSSL CSR Common Name when creating a new certificate.
   final String? commonName;
@@ -87,14 +83,49 @@ final class AppleCertSyncTarget {
   ///
   /// The certificate files are named by [certificateType] and [teamId],
   /// `distribution-ABCDE12345.p12`, so targets that share both share them.
-  /// The profile is named by [profileType] and [bundleId].
-  AppleExportedFiles exportedFiles(String exportDirectory) {
+  AppleCertificateFiles exportedFiles(String exportDirectory) {
+    final certificate = _certificateFileStem(exportDirectory);
+    return AppleCertificateFiles._(
+      certificate: '$certificate.cer',
+      certificateP12: '$certificate.p12',
+      certificateP12Password: '$certificate.p12.pass',
+    );
+  }
+
+  String _certificateFileStem(String exportDirectory) {
     final team = trimmedTeamId(teamId);
-    final certificate = p.join(
+    return p.join(
       exportDirectory.trim(),
       '${certificateType.apiValue.toLowerCase()}'
       '${team == null ? '' : '-$team'}',
     );
+  }
+}
+
+/// Declares an Apple signing certificate + provisioning profile pair.
+final class AppleCertSyncTarget extends AppleSyncTarget {
+  /// Creates an [AppleCertSyncTarget].
+  const AppleCertSyncTarget({
+    required super.bundleId,
+    required super.certificateType,
+    required this.profileType,
+    required this.profileName,
+    super.commonName,
+    super.email,
+    super.teamId,
+  });
+
+  /// Provisioning profile type required for this target.
+  final AppleProfileType profileType;
+
+  /// Display name of the provisioning profile in App Store Connect.
+  final String profileName;
+
+  /// As [AppleSyncTarget.exportedFiles], with the profile, which is named by
+  /// [profileType] and [bundleId].
+  @override
+  AppleExportedFiles exportedFiles(String exportDirectory) {
+    final certificate = _certificateFileStem(exportDirectory);
     return AppleExportedFiles._(
       certificate: '$certificate.cer',
       certificateP12: '$certificate.p12',
@@ -108,14 +139,31 @@ final class AppleCertSyncTarget {
   }
 }
 
-/// The paths of one target's files in an export directory, relative where the
-/// directory is. See [AppleCertSyncTarget.exportedFiles].
-final class AppleExportedFiles {
-  const AppleExportedFiles._({
+/// Declares a signing certificate that has no provisioning profile: the Mac
+/// Installer Distribution certificate, which signs the `.pkg` of a Mac App
+/// Store app.
+///
+/// [certificateType] must be
+/// [AppleCertificateType.macInstallerDistribution]; any other is refused with
+/// [ExitCode.invalidFile].
+final class AppleCertOnlySyncTarget extends AppleSyncTarget {
+  /// Creates an [AppleCertOnlySyncTarget].
+  const AppleCertOnlySyncTarget({
+    required super.bundleId,
+    required super.certificateType,
+    super.commonName,
+    super.email,
+    super.teamId,
+  });
+}
+
+/// The paths of a certificate's files in an export directory, relative where
+/// the directory is. See [AppleSyncTarget.exportedFiles].
+final class AppleCertificateFiles {
+  const AppleCertificateFiles._({
     required this.certificate,
     required this.certificateP12,
     required this.certificateP12Password,
-    required this.provisioningProfile,
   });
 
   /// The DER certificate (`.cer`).
@@ -129,6 +177,16 @@ final class AppleExportedFiles {
   /// Written only for a generated password: with
   /// [CertSyncConfig.p12ExportPassword] the password stays where that reads it.
   final String certificateP12Password;
+}
+
+/// The paths of one [AppleCertSyncTarget]'s files.
+final class AppleExportedFiles extends AppleCertificateFiles {
+  const AppleExportedFiles._({
+    required super.certificate,
+    required super.certificateP12,
+    required super.certificateP12Password,
+    required this.provisioningProfile,
+  }) : super._();
 
   /// The provisioning profile (`.mobileprovision` or `.provisionprofile`).
   final String provisioningProfile;
@@ -204,14 +262,14 @@ final class CertSyncConfig {
 
   /// Apple signing targets to verify (when [readonly] is `true`) or
   /// create/repair (when [readonly] is `false`).
-  final List<AppleCertSyncTarget> appleTargets;
+  final List<AppleSyncTarget> appleTargets;
 
   /// Warning window used to log upcoming certificate or profile expirations.
   final Duration warnBeforeExpiry;
 
   /// Optional directory (inside [VerbContext.root] or system temp scratch)
   /// into which decrypted certificates, `.p12` bundles, and profiles are
-  /// exported, under the names [AppleCertSyncTarget.exportedFiles] gives.
+  /// exported, under the names [AppleSyncTarget.exportedFiles] gives.
   final String? exportDirectory;
 
   /// Optional explicit password used when exporting newly created `.p12`
@@ -281,12 +339,12 @@ final class CertCheckConfig {
   /// entries.
   ///
   /// Only resources related to [appleTargets] are audited (certificates of
-  /// their types, profiles with their names and types) unless
-  /// [auditWholeTeam] is set.
+  /// their types, profiles with the names and types of those that have one)
+  /// unless [auditWholeTeam] is set.
   final AscApiKey? ascApiKey;
 
   /// Apple signing targets that scope the live App Store Connect audit.
-  final List<AppleCertSyncTarget> appleTargets;
+  final List<AppleSyncTarget> appleTargets;
 
   /// Audit every certificate and profile of the team instead of only the ones
   /// related to [appleTargets]. A real team usually holds expired or unrelated

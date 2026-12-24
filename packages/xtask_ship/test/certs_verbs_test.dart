@@ -299,6 +299,8 @@ ShipHttpTransport _fakeAsc(
   Map<String, List<int>> certs = const {},
   Map<String, String> profiles = const {},
   List<int> newCert = const [1, 2, 3],
+  String certificateType = 'DISTRIBUTION',
+  List<String>? reads,
 }) => checkedAsc((request) async {
   final path = request.uri.path;
   Map<String, Object?> cert(String id, List<int> der) => {
@@ -306,7 +308,7 @@ ShipHttpTransport _fakeAsc(
     'type': 'certificates',
     'attributes': {
       'name': 'Dist',
-      'certificateType': 'DISTRIBUTION',
+      'certificateType': certificateType,
       'serialNumber': 'SN',
       'expirationDate': '2027-12-01T00:00:00Z',
       'certificateContent': base64.encode(der),
@@ -326,6 +328,8 @@ ShipHttpTransport _fakeAsc(
   };
   if (request.method != 'GET') {
     mutations.add('${request.method} ${path.split('/').skip(2).join('/')}');
+  } else {
+    reads?.add(path.split('/').skip(2).join('/'));
   }
   if (request.method == 'DELETE') {
     return ShipHttpResponse(statusCode: 204);
@@ -2038,7 +2042,7 @@ void main() {
 
     Future<int> sync(
       VaultBackend backend,
-      List<AppleCertSyncTarget> targets, {
+      List<AppleSyncTarget> targets, {
       ShipHttpTransport? asc,
       String? exportDirectory,
     }) => certsSync(
@@ -2119,6 +2123,18 @@ void main() {
               'p12PassPath': '$p12Path.pass',
             },
           },
+        );
+        expect(
+          await backend.listPaths(prefix: 'apple'),
+          [
+            certPathOf('NEW_CERT'),
+            keyPathOf('NEW_CERT'),
+            p12Path,
+            '$p12Path.pass',
+            profilePath,
+            '${certPathOf('NEW_CERT')}.meta.json',
+            '$profilePath.meta.json',
+          ]..sort(),
         );
         expect((await vaultOn(backend).readMetadata(profilePath))!.toJson(), {
           'id': 'NEW_PROF',
@@ -2369,6 +2385,25 @@ void main() {
       expect(code, ExitCode.success);
       await expectKept(vault, 'OLD');
       expect(logs.where((l) => l.contains(certPathOf('OLD'))), hasLength(1));
+    });
+
+    test('refuses a profile for an installer certificate and names the kind '
+        'that has none', () async {
+      final backend = MemoryVaultBackend();
+      final mutations = <String>[];
+
+      final code = await sync(backend, const [
+        AppleCertSyncTarget(
+          bundleId: 'com.example.b',
+          certificateType: AppleCertificateType.macInstallerDistribution,
+          profileType: AppleProfileType.macAppStore,
+          profileName: 'B installer',
+        ),
+      ], asc: _fakeAsc(mutations));
+
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+      expect(logs.join('\n'), contains('AppleCertOnlySyncTarget'));
     });
 
     test('takes the team from the certificate itself and records it', () async {
@@ -2879,6 +2914,251 @@ void main() {
       expect(output, contains('delete profile `NEW_PROF`'));
       expect(output, isNot(contains('was deleted')));
     });
+  });
+
+  group('a certificate without a profile', () {
+    const passphrase = InlineSecret('installer-pass');
+    const type = 'MAC_INSTALLER_DISTRIBUTION';
+    const installer = AppleCertOnlySyncTarget(
+      bundleId: 'com.example.app',
+      certificateType: AppleCertificateType.macInstallerDistribution,
+      teamId: _teamB,
+    );
+    const otherApp = AppleCertOnlySyncTarget(
+      bundleId: 'com.example.other',
+      certificateType: AppleCertificateType.macInstallerDistribution,
+      teamId: _teamB,
+    );
+
+    CertVault vaultOn(VaultBackend backend) => CertVault(
+      backend: backend,
+      passphrase: 'installer-pass',
+      format: fastFormat,
+    );
+
+    String certPathOf(String id) =>
+        CertVault.appleCertPath('mac_installer_distribution', id);
+
+    Future<int> sync(
+      VaultBackend backend, {
+      List<AppleSyncTarget> targets = const [installer],
+      ShipHttpTransport? asc,
+      String? exportDirectory,
+    }) {
+      logs.clear();
+      return certsSync(
+        CertSyncConfig.backend(
+          backend: backend,
+          passphrase: passphrase,
+          readonly: asc == null,
+          ascApiKey: asc == null ? null : _testAscKey,
+          appleTargets: targets,
+          exportDirectory: exportDirectory,
+          format: fastFormat,
+        ),
+        connection: AscConnection(
+          transport: asc,
+          jwtSigner: FakeJwtSigner(),
+          now: () => fixedNow,
+        ),
+        host: ShipHost.fake(isLinux: true),
+        now: () => fixedNow,
+      )(makeContext(collectWith: fakeOpenSsl(calls: [])));
+    }
+
+    Future<int> check(VaultBackend backend, {ShipHttpTransport? asc}) {
+      logs.clear();
+      return certsCheck(
+        CertCheckConfig.backend(
+          backend: backend,
+          passphrase: passphrase,
+          ascApiKey: asc == null ? null : _testAscKey,
+          appleTargets: const [installer],
+          format: fastFormat,
+        ),
+        connection: AscConnection(
+          transport: asc,
+          jwtSigner: FakeJwtSigner(),
+          now: () => fixedNow,
+        ),
+        host: ShipHost.fake(isLinux: true),
+        now: () => fixedNow,
+      )(makeContext());
+    }
+
+    Future<void> seed(
+      VaultBackend backend, {
+      required DateTime expiresAt,
+      String teamId = _teamB,
+    }) async {
+      final vault = vaultOn(backend);
+      await vault.writeBytes(certPathOf('OLD'), Uint8List.fromList([1]));
+      await vault.writeMetadata(
+        certPathOf('OLD'),
+        CertMetadata(
+          id: 'OLD',
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.app',
+          displayName: 'Installer',
+          expiresAt: expiresAt,
+          teamId: teamId,
+          extra: const {'certificateType': type},
+        ),
+      );
+    }
+
+    test('is created without reading a bundle id or a profile, and exported '
+        'as a certificate, a .p12 and its password', () async {
+      final backend = MemoryVaultBackend();
+      final mutations = <String>[];
+      final reads = <String>[];
+
+      final code = await sync(
+        backend,
+        asc: _fakeAsc(mutations, reads: reads, certificateType: type),
+        exportDirectory: 'out',
+      );
+
+      expect(code, ExitCode.success, reason: logs.join('\n'));
+      expect(mutations, ['POST certificates']);
+      expect(reads, ['certificates']);
+      final files = installer.exportedFiles(p.join(root.path, 'out'));
+      expect(
+        [
+          for (final file in Directory(p.join(root.path, 'out')).listSync())
+            file.path,
+        ]..sort(),
+        [
+          files.certificate,
+          files.certificateP12,
+          files.certificateP12Password,
+        ],
+      );
+      final metadata = await vaultOn(
+        backend,
+      ).readMetadata(certPathOf('NEW_CERT'));
+      expect(metadata?.identifier, 'com.example.app');
+      expect(metadata?.extra['certificateType'], type);
+    });
+
+    test('is one certificate for every target of its team, whether it is '
+        'created now or was saved before', () async {
+      final backend = MemoryVaultBackend();
+      final mutations = <String>[];
+      final asc = _fakeAsc(mutations, certificateType: type);
+
+      expect(
+        await sync(backend, targets: const [installer, otherApp], asc: asc),
+        ExitCode.success,
+        reason: logs.join('\n'),
+      );
+      expect(mutations, ['POST certificates']);
+
+      mutations.clear();
+      expect(
+        await sync(
+          backend,
+          targets: const [otherApp],
+          asc: _fakeAsc(
+            mutations,
+            certificateType: type,
+            certs: {
+              'NEW_CERT': const [1, 2, 3],
+            },
+          ),
+        ),
+        ExitCode.success,
+        reason: logs.join('\n'),
+      );
+      expect(mutations, isEmpty);
+    });
+
+    test(
+      'is verified by a readonly sync and a check with no profile',
+      () async {
+        final backend = MemoryVaultBackend();
+        await seed(backend, expiresAt: DateTime.utc(2027, 6));
+        final reads = <String>[];
+
+        expect(await sync(backend), ExitCode.success, reason: logs.join('\n'));
+        expect(
+          await check(
+            backend,
+            asc: _fakeAsc(
+              [],
+              reads: reads,
+              certificateType: type,
+              certs: {
+                'OLD': const [1],
+              },
+            ),
+          ),
+          ExitCode.success,
+          reason: logs.join('\n'),
+        );
+        expect(reads, ['certificates']);
+        expect(logs.join('\n'), contains('asc://certificates/OLD'));
+      },
+    );
+
+    test('fails a readonly sync and a check once it has expired', () async {
+      final backend = MemoryVaultBackend();
+      await seed(backend, expiresAt: DateTime.utc(2026, 11));
+
+      expect(await sync(backend), ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('expired $type certificate'));
+      expect(await check(backend), ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('EXPIRED'));
+    });
+
+    test("is missed by a check when only another team's is saved", () async {
+      final backend = MemoryVaultBackend();
+      await seed(backend, expiresAt: DateTime.utc(2027, 6), teamId: _teamA);
+
+      expect(await check(backend), ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('missing $type certificate'));
+    });
+
+    for (final (name, certificateType, bundleId, message) in [
+      (
+        'a certificate that has a profile',
+        AppleCertificateType.distribution,
+        'com.example.app',
+        'as an `AppleCertSyncTarget`',
+      ),
+      (
+        'a Developer ID certificate, which no API key can create',
+        AppleCertificateType.developerIdApplication,
+        'com.example.app',
+        '`AppleSigningConfig.certificateP12`',
+      ),
+      (
+        'an empty bundle id, before Apple issues a certificate',
+        AppleCertificateType.macInstallerDistribution,
+        ' ',
+        'empty `bundleId`',
+      ),
+    ]) {
+      test('is refused for $name', () async {
+        final mutations = <String>[];
+
+        final code = await sync(
+          MemoryVaultBackend(),
+          targets: [
+            AppleCertOnlySyncTarget(
+              bundleId: bundleId,
+              certificateType: certificateType,
+            ),
+          ],
+          asc: _fakeAsc(mutations),
+        );
+
+        expect(code, ExitCode.invalidFile);
+        expect(mutations, isEmpty);
+        expect(logs.join('\n'), contains(message));
+      });
+    }
   });
 
   group('certsCheck targets', () {

@@ -78,7 +78,14 @@ final class AppleCertSync {
         ResolvedAppleTarget(
           target: target,
           certificate: AppleVaultCertificate.fromEntry(certificate),
-          profilePath: await ensureProfile(i, target, certificate),
+          profilePath: switch (target) {
+            AppleCertSyncTarget() => await ensureProfile(
+              i,
+              target,
+              certificate,
+            ),
+            AppleCertOnlySyncTarget() => null,
+          },
         ),
       );
     }
@@ -148,6 +155,9 @@ final class AppleCertSync {
           }
         }
         _reusableCerts[target.certificateType] = reusableCert;
+      }
+      if (target is! AppleCertSyncTarget) {
+        continue;
       }
 
       final liveProfiles = _liveProfiles[target.profileType] ??=
@@ -222,7 +232,7 @@ final class AppleCertSync {
 
   /// The certificate of [target]: the one of this run, the saved one that is
   /// still good, or a new one, stored and pushed.
-  Future<VaultEntry> ensureCertificate(AppleCertSyncTarget target) async {
+  Future<VaultEntry> ensureCertificate(AppleSyncTarget target) async {
     var activeCert = _activeCerts[target.certificateType];
     if (activeCert == null) {
       final reusableCert = _reusableCerts[target.certificateType];
@@ -459,7 +469,7 @@ final class AppleCertSync {
   }
 
   Future<VaultEntry> _createAndStoreCertificate(
-    AppleCertSyncTarget target,
+    AppleSyncTarget target,
   ) => _context.withScratchDir((scratchDir) async {
     // Resolve export password before creating a certificate in ASC so invalid
     // secret configuration fails locally without burning Apple cert quota.

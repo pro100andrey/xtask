@@ -144,8 +144,10 @@ Future<CertAuditReport> checkCertificates(
             final certTypes = {
               for (final target in config.appleTargets) target.certificateType,
             };
+            final profiled = config.appleTargets
+                .whereType<AppleCertSyncTarget>();
             final profileKeys = {
-              for (final target in config.appleTargets)
+              for (final target in profiled)
                 (target.profileType, target.profileName),
             };
             final seenCerts = <String>{};
@@ -160,7 +162,7 @@ Future<CertAuditReport> checkCertificates(
             final seenProfiles = <String>{};
             liveProfiles = [
               for (final profileType in {
-                for (final target in config.appleTargets) target.profileType,
+                for (final target in profiled) target.profileType,
               })
                 for (final profile in await provisioning.listProfiles(
                   context,
