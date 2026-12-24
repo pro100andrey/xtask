@@ -251,5 +251,26 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       },
     );
+
+    test('interrupted before it starts, announces no wait and reports the '
+        'interruption even with no attempt to make', () async {
+      final logs = <String>[];
+      final context = makeContext(logs: logs, isInterrupted: () => true);
+
+      for (final waits in const [
+        [Duration.zero],
+        <Duration>[],
+      ]) {
+        final result = await pollUntil<String>(
+          context,
+          waits: waits,
+          label: 'processing',
+          check: (_) async => fail('nothing is left to check'),
+        );
+        expect(result.interrupted, isTrue);
+        expect(result.timedOut, isFalse);
+      }
+      expect(logs, isEmpty);
+    });
   });
 }
