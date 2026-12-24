@@ -2128,7 +2128,7 @@ Uint8List aes256CbcDecrypt({
 }
 
 // ---------------------------------------------------------------------------
-// VaultCipher Seam, Aes256GcmCipher, FastlaneMatchCipher
+// VaultCipher seam, VaultFormat, FastlaneMatchCipher
 // ---------------------------------------------------------------------------
 
 /// Injectable symmetric encryption seam for signing/certificate vaults.
