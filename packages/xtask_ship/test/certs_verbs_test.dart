@@ -17,14 +17,8 @@ import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
 import 'contracts/asc/asc_contract.dart';
-
-final class _FakeEs256Signer implements JwtSigner {
-  @override
-  String get algorithm => 'ES256';
-
-  @override
-  Uint8List sign(Uint8List data) => Uint8List.fromList(List<int>.filled(64, 3));
-}
+import 'support/jwt_signer.dart';
+import 'support/verb_context.dart';
 
 final class _FailingCommitBackend implements VaultBackend {
   _FailingCommitBackend(this._delegate);
@@ -295,25 +289,16 @@ void main() {
     StartProcess? startWith,
     CaptureProcess? collectWith,
     bool Function()? isInterrupted,
-  }) => VerbContext(
+  }) => testContext(
+    root: root.path,
     args: args,
     env: env,
-    root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    startWith:
-        startWith ??
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    collectWith: collectWith,
+    logs: logs,
     isInterrupted: isInterrupted,
+    script: answerWith(
+      startWith: startWith,
+      collectWith: collectWith,
+    ),
   );
 
   /// Fake OpenSSL process handler that simulates `openssl req` and
@@ -1112,7 +1097,7 @@ void main() {
               }
               fail('unexpected request: ${request.method} ${request.uri}');
             }),
-            jwtSigner: _FakeEs256Signer(),
+            jwtSigner: FakeJwtSigner(),
             now: () => fixedNow,
           ),
           host: ShipHost.fake(isLinux: true),
@@ -1342,7 +1327,7 @@ void main() {
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -1491,7 +1476,7 @@ void main() {
               ],
             });
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -1609,7 +1594,7 @@ void main() {
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -1759,7 +1744,7 @@ void main() {
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -1871,7 +1856,7 @@ void main() {
             }
             return _jsonResponse({'data': const <Object>[]});
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -1950,7 +1935,7 @@ void main() {
             }
             return _jsonResponse({'data': const <Object>[]});
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -2015,7 +2000,7 @@ void main() {
             }
             return _jsonResponse({'data': const <Object>[]});
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -2181,7 +2166,7 @@ void main() {
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -2344,7 +2329,7 @@ void main() {
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -2466,7 +2451,7 @@ void main() {
       ),
       connection: AscConnection(
         transport: asc,
-        jwtSigner: _FakeEs256Signer(),
+        jwtSigner: FakeJwtSigner(),
         now: () => fixedNow,
       ),
       host: ShipHost.fake(isLinux: true),
@@ -2644,7 +2629,7 @@ void main() {
           ),
           connection: AscConnection(
             transport: asc ?? _fakeAsc([]),
-            jwtSigner: _FakeEs256Signer(),
+            jwtSigner: FakeJwtSigner(),
             now: () => fixedNow,
           ),
           host: ShipHost.fake(isLinux: true),
@@ -3220,7 +3205,7 @@ void main() {
             ),
             connection: AscConnection(
               transport: _fakeAsc(mutations),
-              jwtSigner: _FakeEs256Signer(),
+              jwtSigner: FakeJwtSigner(),
               now: () => fixedNow,
             ),
             host: ShipHost.fake(isLinux: true),
@@ -3549,7 +3534,7 @@ void main() {
         ),
         connection: AscConnection(
           transport: portal(),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -3612,7 +3597,7 @@ void main() {
               ],
             });
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -3697,7 +3682,7 @@ void main() {
           ),
           connection: AscConnection(
             transport: checkedAsc(transport),
-            jwtSigner: _FakeEs256Signer(),
+            jwtSigner: FakeJwtSigner(),
             now: () => fixedNow,
           ),
           host: ShipHost.fake(isLinux: true),
@@ -3809,7 +3794,7 @@ void main() {
                     },
                   }, statusCode: 201),
           ),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
         host: ShipHost.fake(isLinux: true),
       );
@@ -3982,7 +3967,7 @@ udid,name,platform
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -4013,7 +3998,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: checkedAsc(transport),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
       )(makeContext());
       expect(badUdidCode, ExitCode.invalidFile);
@@ -4031,7 +4016,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: checkedAsc(transport),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
       )(makeContext());
       expect(emptyNameCode, ExitCode.invalidFile);
@@ -4041,7 +4026,7 @@ udid,name,platform
         const AppleDevicesRegisterConfig(ascApiKey: _testAscKey),
         connection: AscConnection(
           transport: checkedAsc(transport),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
       )(makeContext(args: const ['a.tsv', 'b.tsv']));
       expect(tooManyArgsCode, ExitCode.invalidFile);
@@ -4054,7 +4039,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: checkedAsc(transport),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
       )(makeContext(args: const ['extra.tsv']));
       expect(duplicateArgCode, ExitCode.invalidFile);
@@ -4075,7 +4060,7 @@ udid,name,platform
           transport: checkedAsc(
             (_) async => _jsonResponse({'data': const <Object>[]}),
           ),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
         ),
       )(ctx);
       expect(missingCode, ExitCode.invalidFile);
@@ -4132,7 +4117,7 @@ udid,name,platform
               statusCode: 409,
             );
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
       )(ctx);
@@ -4258,7 +4243,7 @@ udid,name,platform
             }
             return _jsonResponse({'data': const <Object>[]});
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -4380,7 +4365,7 @@ udid,name,platform
             }
             fail('unexpected request: ${request.method} ${request.uri}');
           }),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           now: () => fixedNow,
         ),
         host: ShipHost.fake(isLinux: true),
@@ -4501,7 +4486,7 @@ udid,name,platform
               }
               fail('unexpected request: ${request.method} ${request.uri}');
             }),
-            jwtSigner: _FakeEs256Signer(),
+            jwtSigner: FakeJwtSigner(),
             now: () => fixedNow,
           ),
           host: ShipHost.fake(isLinux: true),
@@ -4565,7 +4550,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: unavailableAsc(),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           sleep: sleep,
           now: () => fixedNow,
         ),
@@ -4586,7 +4571,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: unavailableAsc(),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           sleep: sleep,
           now: () => fixedNow,
         ),
@@ -4609,7 +4594,7 @@ udid,name,platform
         ),
         connection: AscConnection(
           transport: unavailableAsc(),
-          jwtSigner: _FakeEs256Signer(),
+          jwtSigner: FakeJwtSigner(),
           sleep: sleep,
           now: () => fixedNow,
         ),

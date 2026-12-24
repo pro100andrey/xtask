@@ -6,20 +6,13 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_provisioning.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
-import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
 import 'contracts/asc/asc_contract.dart';
-
-final class _FakeEs256Signer implements JwtSigner {
-  @override
-  String get algorithm => 'ES256';
-
-  @override
-  Uint8List sign(Uint8List data) => Uint8List.fromList(List<int>.filled(64, 7));
-}
+import 'support/jwt_signer.dart';
+import 'support/verb_context.dart';
 
 ShipHttpResponse _jsonResponse(
   Map<String, Object?> body, {
@@ -52,25 +45,15 @@ void main() {
     StartProcess? startWith,
     CaptureProcess? collectWith,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: scratch.path,
-    workingDirectory: scratch.path,
-    log: logs.add,
-    startWith:
-        startWith ??
-        (
-          argv, {
-          workingDirectory,
-          env,
-          unsetEnv,
-          includeParentEnvironment = true,
-          timeout,
-          stdin,
-        }) async => ExitCode.success,
-    collectWith: collectWith,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
+    script: answerWith(
+      startWith: startWith,
+      collectWith: collectWith,
+    ),
   );
 
   // [contract] is `false` only where a test fakes values Apple's specification
@@ -87,7 +70,7 @@ void main() {
             '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----',
       ),
       transport: contract ? checkedAsc(transport) : transport,
-      signer: _FakeEs256Signer(),
+      signer: FakeJwtSigner(),
       now: () => DateTime.utc(2026, 12),
     );
     return AppleProvisioningClient(ascClient);
@@ -1129,7 +1112,7 @@ void main() {
         );
         final ascClient = AscApiClient(
           key: key,
-          signer: _FakeEs256Signer(),
+          signer: FakeJwtSigner(),
           transport: (request) async => _jsonResponse({
             'errors': [
               {
@@ -1157,7 +1140,7 @@ void main() {
       final prov = AppleProvisioningClient(
         AscApiClient(
           key: key,
-          signer: _FakeEs256Signer(),
+          signer: FakeJwtSigner(),
           transport: (request) async => _jsonResponse({
             'errors': [
               {
