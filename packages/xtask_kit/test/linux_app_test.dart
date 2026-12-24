@@ -297,47 +297,41 @@ void main() {
           contents: contents,
         );
 
-    for (final (what, contents, missing) in [
-      ('the executable', ['lib', 'data'], 'demo'),
-      ('a file it requires', ['demo', 'data'], 'lib/libapp.so'),
-    ]) {
-      test('refuses contents that leave out $what', () async {
-        bundle();
+    test('refuses contents that leave out the executable', () async {
+      bundle();
 
-        expect(
-          await linuxAppInstall(staging(contents))(context()),
-          ExitCode.taskFailed,
-        );
-        expect(said.single, contains('`contents:` leaves out $missing'));
-        expect(home.listSync(), isEmpty);
-      });
-    }
+      expect(
+        await linuxAppInstall(staging(['lib', 'data']))(context()),
+        ExitCode.taskFailed,
+      );
+      expect(said.single, contains('`contents:` leaves out demo'));
+      expect(home.listSync(), isEmpty);
+    });
 
-    // Each of these installs what it should, so none is to be refused: the
-    // names are compared as `cp` reads them, not as they are spelt.
-    for (final (contents, requires) in [
-      (['./demo', 'lib/'], ['./lib/libapp.so']),
-      (['.'], ['lib/libapp.so']),
-      (['demo', 'lib/.'], <String>[]),
-      (['demo', 'lib/libapp.so'], <String>[]),
+    // A sign that the build is the one to install need not be installed.
+    test('takes a required file that contents leave out', () async {
+      bundle();
+      File(p.join(root.path, 'build/bundle/RELEASE')).writeAsStringSync('');
+      final app = staging(['demo', 'lib', 'data'], requires: ['RELEASE']);
+
+      expect(await linuxAppInstall(app)(context()), ExitCode.success);
+    });
+
+    // Each of these puts the executable where the link leads: the names are
+    // compared as `cp` reads them, not as they are spelt.
+    for (final contents in [
+      ['./demo', 'lib/'],
+      ['.'],
     ]) {
       test('takes contents: $contents as cp does', () async {
         bundle();
-        final app = staging(contents, requires: requires);
+        final app = staging(contents);
 
         expect(await linuxAppInstall(app)(context()), ExitCode.success);
         final into = LinuxAppPlaces.of(app, home: home.path).app;
         expect(File(p.join(into, 'demo')).existsSync(), isTrue);
       });
     }
-
-    test('asks nothing of a required file outside the bundle', () async {
-      bundle();
-      final outside = p.join(root.path, 'packaging/icon.png');
-      final app = staging(['demo'], requires: [outside]);
-
-      expect(await linuxAppInstall(app)(context()), ExitCode.success);
-    });
 
     test('takes the icons of a hicolor tree as they are laid out', () async {
       bundle();

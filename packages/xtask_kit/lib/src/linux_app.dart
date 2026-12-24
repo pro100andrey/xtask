@@ -45,8 +45,7 @@ final class LinuxApp {
 
   /// What of [bundle] is installed, by name; null for all of it. A staged
   /// release that also carries its `README` and its licences names the three
-  /// the app runs from. It has to take in [binary] and every one of
-  /// [requires], or the install refuses.
+  /// the app runs from. It has to take in [binary], or the install refuses.
   final List<String>? contents;
 
   /// Files, from [bundle], without which it is not the app to install — a
@@ -148,7 +147,7 @@ final class LinuxAppPlaces {
 ///
 /// It refuses, naming why, off Linux, without `HOME`, when the bundle lacks
 /// what [LinuxApp.requires] says it has, when [LinuxApp.contents] leaves out
-/// [LinuxApp.binary] or one of those, when `~/.local/bin/<binary>` is
+/// [LinuxApp.binary], when `~/.local/bin/<binary>` is
 /// something other than a link into the app's directory, and when
 /// `~/.local/lib/<binary>` is there without the app's mark and
 /// [LinuxApp.adopt] does not show it the app's — either would be somebody
@@ -227,33 +226,21 @@ String? missingFromBundle(LinuxApp app, String bundle) {
   return null;
 }
 
-/// Which of [LinuxApp.binary] and [LinuxApp.requires] [LinuxApp.contents]
-/// would not put at the same path in the installed directory, where the link
-/// and the app look for them. A required path outside [bundle] is not one the
-/// install copies, and is not asked about.
-Set<String> _leftOut(LinuxApp app, String bundle) {
-  final contents = app.contents;
-  if (contents == null) {
-    return const {};
-  }
-  bool copied(String file) => contents.any((name) {
-    // `cp` names the copy after the last part of the source, and copies what
-    // is inside one that ends in `.`.
-    final source = p.join(bundle, name);
-    final last = p.basename(source);
-    if (last != '.' && p.split(file).first != last) {
-      return false;
-    }
-    final from = last == '.' ? source : p.dirname(source);
-    return FileSystemEntity.typeSync(p.join(from, file)) !=
-        FileSystemEntityType.notFound;
-  });
-  return {
-    for (final file in [app.binary, ...app.requires])
-      if (p.isWithin(bundle, p.join(bundle, file)))
-        p.relative(p.join(bundle, file), from: bundle),
-  }.where((file) => !copied(file)).toSet();
-}
+/// Whether what [LinuxApp.contents] names puts [LinuxApp.binary] where the
+/// link leads.
+bool _installsBinary(LinuxApp app, String bundle) =>
+    app.contents?.any((name) {
+      // `cp` names the copy after the last part of the source, and copies what
+      // is inside one that ends in `.`.
+      final source = p.join(bundle, name);
+      return switch (p.basename(source)) {
+        '.' =>
+          FileSystemEntity.typeSync(p.join(source, app.binary)) !=
+              FileSystemEntityType.notFound,
+        final last => last == app.binary,
+      };
+    }) ??
+    true;
 
 Future<int> _install(VerbContext context, LinuxApp app) async {
   if (!Platform.isLinux) {
@@ -270,11 +257,10 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
     context.log(missing);
     return ExitCode.taskFailed;
   }
-  if (_leftOut(app, bundle) case final left when left.isNotEmpty) {
-    final names = {for (final file in left) p.split(file).first};
+  if (!_installsBinary(app, bundle)) {
     context.log(
-      '`contents:` leaves out ${left.join(', ')}, so ${app.binary} would be '
-      'installed only in part; name ${names.join(', ')} in it',
+      '`contents:` leaves out ${app.binary}, so the link on PATH would lead '
+      'nowhere; name ${app.binary} in it',
     );
     return ExitCode.taskFailed;
   }
