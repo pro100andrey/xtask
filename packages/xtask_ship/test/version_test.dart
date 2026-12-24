@@ -8,6 +8,8 @@ import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/version.dart';
 
+import 'support/verb_context.dart';
+
 void main() {
   late Directory root;
   late List<String> logs;
@@ -32,15 +34,18 @@ void main() {
     })?
     collect,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    start: (_, {workingDirectory}) async => ExitCode.success,
-    collect: collect,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
+    script: collect == null
+        ? null
+        : (call) => collect(
+            call.argv,
+            workingDirectory: call.workingDirectory,
+            timeout: call.timeout,
+          ),
   );
 
   void writePubspec(String version, {String dir = '.'}) {

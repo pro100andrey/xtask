@@ -12,18 +12,16 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 
+import 'support/verb_context.dart';
+
 void main() {
   VerbContext makeContext({
     required List<String> logs,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
-  }) => VerbContext(
-    args: const [],
-    env: const {},
+  }) => testContext(
     root: '/tmp',
-    workingDirectory: '/tmp',
-    log: logs.add,
-    start: (_, {workingDirectory}) async => ExitCode.success,
+    logs: logs,
     isInterrupted: isInterrupted,
     interrupted: interrupted,
   );

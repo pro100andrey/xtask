@@ -9,6 +9,8 @@ import 'package:xtask_ship/src/_internal.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
+import 'support/verb_context.dart';
+
 void main() {
   late Directory root;
   late Directory outside;
@@ -39,15 +41,29 @@ void main() {
     })?
     collect,
     bool Function()? isInterrupted,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: root.path,
-    workingDirectory: root.path,
-    log: logs.add,
-    start: start ?? (_, {workingDirectory}) async => ExitCode.success,
-    collect: collect,
+    env: env,
+    logs: logs,
     isInterrupted: isInterrupted,
+    script: (call) async {
+      if (call.kind != VerbCallKind.run) {
+        return collect?.call(
+          call.argv,
+          workingDirectory: call.workingDirectory,
+          timeout: call.timeout,
+        );
+      }
+      if (start == null) {
+        return null;
+      }
+      return answer(
+        exitCode: await start(
+          call.argv,
+          workingDirectory: call.workingDirectory,
+        ),
+      );
+    },
   );
 
   group('ShipException', () {
@@ -304,16 +320,11 @@ void main() {
         addTearDown(() => nonGitRoot.deleteSync(recursive: true));
         File(p.join(nonGitRoot.path, 'key.txt')).writeAsStringSync('plain-key');
 
-        final ctx = VerbContext(
-          args: const [],
-          env: const {},
+        final ctx = testContext(
           root: nonGitRoot.path,
-          workingDirectory: nonGitRoot.path,
-          log: logs.add,
-          start: (_, {workingDirectory}) async => ExitCode.success,
-          collect: (argv, {workingDirectory, timeout}) async => (
+          logs: logs,
+          script: (_) => answer(
             exitCode: 128,
-            stdout: '',
             stderr: 'fatal: not a git repository (or any of the parent dirs)',
           ),
         );
@@ -377,26 +388,13 @@ void main() {
 
       // Verify exact argv & LC_ALL=C env on POSIX and Windows via collectWith.
       final calls = <({List<String> argv, Map<String, String>? env})>[];
-      final inspectCtx = VerbContext(
-        args: const [],
-        env: const {},
+      final inspectCtx = testContext(
         root: root.path,
-        workingDirectory: root.path,
-        log: logs.add,
-        start: (_, {workingDirectory}) async => ExitCode.success,
-        collectWith:
-            (
-              argv, {
-              workingDirectory,
-              env,
-              unsetEnv,
-              includeParentEnvironment = true,
-              timeout,
-              stdin,
-            }) async {
-              calls.add((argv: argv, env: env));
-              return (exitCode: 1, stdout: '', stderr: '');
-            },
+        logs: logs,
+        script: (call) {
+          calls.add((argv: call.argv, env: call.env));
+          return answer(exitCode: 1);
+        },
       );
       File(p.join(root.path, 'probe.key')).writeAsStringSync('ok');
 
@@ -769,18 +767,21 @@ void main() {
       );
 
       // Minimal test context (no locate/locateWith): returns executable as-is.
-      expect(ensureToolAvailable(makeContext(), 'openssl'), 'openssl');
-
-      // Wired locate: resolves or throws ExitCode.missingTool.
-      final wiredCtx = VerbContext(
+      final bare = VerbContext(
         args: const [],
         env: const {},
         root: root.path,
         workingDirectory: root.path,
         log: logs.add,
         start: (_, {workingDirectory}) async => ExitCode.success,
-        locate: (name, {workingDirectory}) =>
-            name == 'openssl' ? '/usr/bin/openssl' : null,
+      );
+      expect(ensureToolAvailable(bare, 'openssl'), 'openssl');
+
+      // Wired locate: resolves or throws ExitCode.missingTool.
+      final wiredCtx = testContext(
+        root: root.path,
+        logs: logs,
+        which: (name) => name == 'openssl' ? '/usr/bin/openssl' : null,
       );
       expect(ensureToolAvailable(wiredCtx, 'openssl'), '/usr/bin/openssl');
       expect(

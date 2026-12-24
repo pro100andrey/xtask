@@ -11,6 +11,8 @@ import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
 import 'contracts/asc/asc_contract.dart';
+import 'support/jwt_signer.dart';
+import 'support/verb_context.dart';
 
 /// Builds a valid PKCS#8 `.p8` PEM for a deterministic NIST P-256 test scalar
 /// (`d = 0x112233...`, well within `1..n-1`) without shelling out to OpenSSL.
@@ -61,21 +63,6 @@ String _makeTestP8Pem() {
   return '-----BEGIN PRIVATE KEY-----\n$b64\n-----END PRIVATE KEY-----\n';
 }
 
-final class _FakeJwtSigner implements JwtSigner {
-  _FakeJwtSigner({this.algorithm = 'ES256'});
-
-  @override
-  final String algorithm;
-
-  var signCount = 0;
-
-  @override
-  Uint8List sign(Uint8List data) {
-    signCount++;
-    return Uint8List.fromList(List<int>.filled(64, signCount));
-  }
-}
-
 void main() {
   registerAscContractCheck();
 
@@ -85,13 +72,18 @@ void main() {
     Map<String, String> env = const {},
     Future<int> Function(List<String> argv, {String? workingDirectory})? start,
     List<String>? logs,
-  }) => VerbContext(
-    args: const [],
-    env: env,
+  }) => testContext(
     root: Directory.systemTemp.path,
-    workingDirectory: Directory.systemTemp.path,
-    log: (logs ?? <String>[]).add,
-    start: start ?? (_, {workingDirectory}) async => ExitCode.success,
+    env: env,
+    logs: logs,
+    script: start == null
+        ? null
+        : (call) async => answer(
+            exitCode: await start(
+              call.argv,
+              workingDirectory: call.workingDirectory,
+            ),
+          ),
   );
 
   group('AscApiKey & resolveAscApiKey', () {
@@ -283,7 +275,7 @@ void main() {
     test('caches JWT until < 60s remain and refreshes on expiry or backward '
         'clock skew', () {
       var currentTime = DateTime.utc(2026, 12, 2, 12);
-      final signer = _FakeJwtSigner();
+      final signer = FakeJwtSigner();
       final client = AscApiClient(
         key: const ResolvedAscApiKey(
           keyId: 'KEY1',
@@ -346,7 +338,7 @@ void main() {
             privateKeyPem: 'ignored',
           ),
           transport: (_) async => ShipHttpResponse(statusCode: 200),
-          signer: _FakeJwtSigner(algorithm: 'RS256'),
+          signer: FakeJwtSigner(algorithm: 'RS256'),
         ),
         throwsArgumentError,
       );
@@ -360,7 +352,7 @@ void main() {
             privateKeyPem: 'ignored',
           ),
           transport: (_) async => ShipHttpResponse(statusCode: 200),
-          signer: _FakeJwtSigner(),
+          signer: FakeJwtSigner(),
         ),
         throwsA(isA<SecretException>()),
       );
@@ -372,7 +364,7 @@ void main() {
             privateKeyPem: 'ignored',
           ),
           transport: (_) async => ShipHttpResponse(statusCode: 200),
-          signer: _FakeJwtSigner(),
+          signer: FakeJwtSigner(),
           maxAttempts: 0,
         ),
         throwsArgumentError,
@@ -386,7 +378,7 @@ void main() {
           privateKeyPem: 'ignored',
         ),
         transport: (_) async => ShipHttpResponse(statusCode: 200),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
       );
       final parts = trimmedClient.bearerToken().split('.');
       final hdr =
@@ -401,7 +393,7 @@ void main() {
 
     test('clears cached bearer token on HTTP 401 so next call mints a fresh '
         'JWT', () async {
-      final signer = _FakeJwtSigner();
+      final signer = FakeJwtSigner();
       final authHeaders = <String>[];
       var call = 0;
       final client = AscApiClient(
@@ -450,7 +442,7 @@ void main() {
           issuerId: 'ISS99',
           privateKeyPem: testP8Pem,
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         sleep: (_) async {},
         transport: checkedAsc((req) async {
           seen.add(req);
@@ -551,7 +543,7 @@ void main() {
 
     test('parses Apple errors array into concise ShipException and redacts '
         'echoed tokens', () async {
-      final signer = _FakeJwtSigner();
+      final signer = FakeJwtSigner();
       late String issuedToken;
       final client = AscApiClient(
         key: const ResolvedAscApiKey(
@@ -625,7 +617,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: checkedAsc(
           (req) async => ShipHttpResponse(
             statusCode: 409,
@@ -697,7 +689,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: (_) async {
           called = true;
           return ShipHttpResponse(statusCode: 200);
@@ -735,7 +727,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: checkedAsc((req) async {
           seenUris.add(req.uri);
           return ShipHttpResponse(
@@ -768,7 +760,7 @@ void main() {
             issuerId: 'ISS1',
             privateKeyPem: 'unused',
           ),
-          signer: _FakeJwtSigner(),
+          signer: FakeJwtSigner(),
           transport: (req) async {
             seenUris.add(req.uri);
             return ShipHttpResponse(
@@ -796,7 +788,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: checkedAsc((req) async {
           attempts++;
           return ShipHttpResponse(statusCode: 504);
@@ -831,7 +823,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: checkedAsc((req) async {
           seen.add(req.uri);
           page++;
@@ -903,7 +895,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: (_) async => ShipHttpResponse(
           statusCode: 200,
           bodyBytes: Uint8List.fromList(
@@ -934,7 +926,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: (_) async => ShipHttpResponse(
           statusCode: 200,
           bodyBytes: Uint8List.fromList(
@@ -968,7 +960,7 @@ void main() {
           issuerId: 'ISS1',
           privateKeyPem: 'unused',
         ),
-        signer: _FakeJwtSigner(),
+        signer: FakeJwtSigner(),
         transport: (_) async {
           capPage++;
           return ShipHttpResponse(
@@ -1007,7 +999,7 @@ void main() {
             privateKeyPem:
                 '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
           ),
-          signer: _FakeJwtSigner(),
+          signer: FakeJwtSigner(),
           transport: (request) async {
             requests.add('${request.method} ${request.uri.path}');
             return ShipHttpResponse(statusCode: status);
