@@ -861,49 +861,104 @@ final class GitVaultBackend implements VaultBackend {
       action: 'push vault changes to `${_config.branch}`',
       checkAfter: false,
     );
-    if (pushResult.exitCode != ExitCode.success) {
-      final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
-      final lower = stderr.toLowerCase();
-      final isConcurrentConflict =
-          lower.contains('non-fast-forward') || lower.contains('fetch first');
-      // A killed `git push` may have been accepted before it could say so.
-      if (_context.isInterrupted &&
-          !isConcurrentConflict &&
-          !lower.contains('rejected')) {
-        throw VaultPushOutcomeUnknownException(
-          'interrupted while pushing vault changes to `${_config.branch}`; the '
-          'push may or may not have arrived',
-        );
-      }
-      if (isConcurrentConflict) {
-        final detail = stderr.isEmpty ? '' : ' ($stderr)';
-        throw ShipException(
-          'concurrent push conflict while pushing certificate vault branch '
-          '`${_config.branch}` — another sync updated the remote branch '
-          'first; re-run `certsSync` to pull the latest vault state and retry'
-          '$detail',
-          exitCode: pushResult.exitCode == ExitCode.missingTool
-              ? ExitCode.missingTool
-              : ExitCode.taskFailed,
-        );
-      }
-      final detail = stderr.isEmpty ? '' : ': $stderr';
-      // A hook or a protected branch also prints "rejected"; re-running does
-      // not help there, so the message must not promise a retry.
-      if (lower.contains('rejected') || lower.contains('remote:')) {
-        throw ShipException(
-          'the remote refused the push to certificate vault branch '
-          '`${_config.branch}` (rejected by a hook or branch protection, not a '
-          'concurrent push)$detail',
-        );
-      }
-      throw ShipException(
-        'git failed to push vault changes to `${_config.branch}` '
-        '(exit ${pushResult.exitCode})$detail',
-        exitCode: pushResult.exitCode == ExitCode.missingTool
-            ? ExitCode.missingTool
-            : ExitCode.taskFailed,
+    if (pushResult.exitCode == ExitCode.success) {
+      return;
+    }
+
+    // A push that was cut off may have been accepted before it could say so.
+    // When git did not start, nothing was sent.
+    final arrived = pushResult.exitCode == ExitCode.missingTool
+        ? false
+        : await _remoteHasHead();
+    if (arrived ?? false) {
+      _context.log(
+        'warning: `git push` exited ${pushResult.exitCode}, but '
+        '`${_config.branch}` on the remote has the commit',
       );
+      return;
+    }
+
+    final stderr = redactSecrets(pushResult.stderr.trim(), _redactions);
+    final detail = stderr.isEmpty ? '' : ': $stderr';
+    if (arrived == null) {
+      final cause = _context.isInterrupted
+          ? 'interrupted while pushing'
+          : 'git failed to push (exit ${pushResult.exitCode}) and the remote '
+                'could not be asked about';
+      throw VaultPushOutcomeUnknownException(
+        '$cause vault changes to `${_config.branch}`; the push may or may not '
+        'have arrived$detail',
+      );
+    }
+
+    final lower = stderr.toLowerCase();
+    if (lower.contains('non-fast-forward') || lower.contains('fetch first')) {
+      final output = stderr.isEmpty ? '' : ' ($stderr)';
+      throw ShipException(
+        'concurrent push conflict while pushing certificate vault branch '
+        '`${_config.branch}` — another sync updated the remote branch '
+        'first; re-run `certsSync` to pull the latest vault state and retry'
+        '$output',
+      );
+    }
+    // A hook or a protected branch also prints "rejected"; re-running does
+    // not help there, so the message must not promise a retry.
+    if (lower.contains('rejected') || lower.contains('remote:')) {
+      throw ShipException(
+        'the remote refused the push to certificate vault branch '
+        '`${_config.branch}` (rejected by a hook or branch protection, not a '
+        'concurrent push)$detail',
+      );
+    }
+    throw ShipException(
+      'git failed to push vault changes to `${_config.branch}` '
+      '(exit ${pushResult.exitCode})$detail',
+      exitCode: pushResult.exitCode == ExitCode.missingTool
+          ? ExitCode.missingTool
+          : ExitCode.taskFailed,
+    );
+  }
+
+  /// Whether the branch on the remote holds the local commit, or `null` when
+  /// that cannot be found out, as after Ctrl-C, when no command is started.
+  Future<bool?> _remoteHasHead() async {
+    final ref = 'refs/heads/${_config.branch}';
+    try {
+      final head = await _runGit([
+        'rev-parse',
+        'HEAD',
+      ], action: 'read the vault commit');
+      final listed = await _runGit([
+        'ls-remote',
+        'origin',
+        ref,
+      ], action: 'list the remote vault branch');
+      final tip = _lsRemoteCommit(listed.stdout, ref);
+      if (tip == null) {
+        return false;
+      }
+      if (tip == head.stdout.trim()) {
+        return true;
+      }
+      // Somebody may have pushed on top of the commit since it arrived.
+      await _runGit([
+        'fetch',
+        'origin',
+        ref,
+      ], action: 'fetch the remote vault branch');
+      final ancestry = await _captureGit([
+        'merge-base',
+        '--is-ancestor',
+        'HEAD',
+        'FETCH_HEAD',
+      ], action: 'compare the vault branches');
+      return switch (ancestry.exitCode) {
+        0 => true,
+        1 => false,
+        _ => null,
+      };
+    } on Object {
+      return null;
     }
   }
 
@@ -1868,19 +1923,22 @@ Future<File> _createAskpassHelper(
 
 String _posixShellQuote(String value) => "'${value.replaceAll("'", r"'\''")}'";
 
-bool _lsRemoteHasBranch(String stdout, String branch) {
-  final expectedRef = 'refs/heads/$branch';
+bool _lsRemoteHasBranch(String stdout, String branch) =>
+    _lsRemoteCommit(stdout, 'refs/heads/$branch') != null;
+
+/// The commit [ref] is on in `git ls-remote` output, or `null` when absent.
+String? _lsRemoteCommit(String stdout, String ref) {
   for (final rawLine in stdout.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
     if (line.isEmpty) {
       continue;
     }
     final tabIdx = line.indexOf('\t');
-    if (tabIdx > 0 && line.substring(tabIdx + 1).trim() == expectedRef) {
-      return true;
+    if (tabIdx > 0 && line.substring(tabIdx + 1).trim() == ref) {
+      return line.substring(0, tabIdx);
     }
   }
-  return false;
+  return null;
 }
 
 bool _looksLikeValidFastlanePayload(Uint8List bytes) {

@@ -635,37 +635,24 @@ Future<int> _syncReadonly(
     }
 
     final team = _teamId(target.teamId);
-    final ofType = _certificatesOfType(certEntries, target.certificateType);
-    final (:candidates, :ambiguous) = _readonlyCandidates(ofType, team);
-    final certMatch = candidates.firstOrNull;
-    if (team != null && !ambiguous) {
-      for (final entry in ofType) {
-        if (!candidates.contains(entry) && reportedPaths.add(entry.path)) {
-          context.log(
-            _leftEntry(
-              entry,
-              team,
-              unproven: 'nothing shows that it is of team `$team`',
-            ),
-          );
-        }
+    final (:certificate, :issue, :passedOver) = _readonlyCertificate(
+      certEntries,
+      target,
+    );
+    final certMatch = certificate;
+    for (final entry in passedOver) {
+      if (reportedPaths.add(entry.path)) {
+        context.log(
+          _leftEntry(
+            entry,
+            team,
+            unproven: 'nothing shows that it is of team `$team`',
+          ),
+        );
       }
     }
-    if (ambiguous) {
-      final remedy = team == null
-          ? 'set `teamId` on the target'
-          : 'run with `readonly: false` to settle it against App Store '
-                'Connect';
-      issues.add(
-        'cannot tell which ${target.certificateType.apiValue} certificate is '
-        'of the team of `${target.bundleId}`: '
-        '${ofType.map(_describeCandidate).join(', ')}; $remedy',
-      );
-    } else if (certMatch == null) {
-      issues.add(
-        'missing ${target.certificateType.apiValue} certificate for '
-        '`${target.bundleId}`',
-      );
+    if (certMatch == null) {
+      issues.add(issue!);
     } else {
       final certBytes = await vault.readBytes(certMatch.path);
       if (certBytes == null || certBytes.isEmpty) {
@@ -1186,6 +1173,7 @@ _syncMutableApple(
       liveProfiles.add(createdProfile);
 
       final profileBytes = createdProfile.profileBytes;
+      final profilePath = _profilePath(target);
       try {
         if (profileBytes == null || profileBytes.isEmpty) {
           throw ShipException(
@@ -1194,7 +1182,6 @@ _syncMutableApple(
           );
         }
 
-        final profilePath = _profilePath(target);
         final profileMeta = CertMetadata(
           id: createdProfile.id,
           platform: VaultPlatform.apple,
@@ -1227,6 +1214,17 @@ _syncMutableApple(
         await pushVault('profile `${createdProfile.id}`');
       } on Object catch (error) {
         final reason = error is ShipException ? error.message : '$error';
+        // Deleting would break a profile that did reach the vault.
+        if (error is VaultPushOutcomeUnknownException) {
+          throw ShipException(
+            'profile `${createdProfile.id}`: $reason. Look in the history of '
+            "the vault branch for this run's change of `$profilePath`, and "
+            'only if it is not there delete profile `${createdProfile.id}` in '
+            'App Store Connect by hand',
+            exitCode: ExitCode.continuationFailed,
+            cause: error,
+          );
+        }
         try {
           await provisioning.deleteProfile(context, createdProfile.id);
         } on Object catch (deleteError) {
@@ -1476,6 +1474,8 @@ Future<int> checkCertificates(
   final clock = now ?? DateTime.now;
 
   try {
+    _validateTargets(config.appleTargets);
+
     final passphrase = await resolveSecretString(
       context,
       config.passphrase,
@@ -1483,6 +1483,7 @@ Future<int> checkCertificates(
     );
     emitCiMask(context, passphrase, host: effectiveHost);
 
+    final certificateIssues = <String>[];
     final vaultFindings = await _withVaultBackend(
       context,
       config.vault,
@@ -1500,6 +1501,23 @@ Future<int> checkCertificates(
           now: clock,
           platform: config.platform,
         );
+        if (config.appleTargets.isNotEmpty &&
+            (config.platform ?? VaultPlatform.apple) == VaultPlatform.apple) {
+          final certEntries = await _loadVaultCertificates(
+            vault,
+            await vault.listMetadata(platform: VaultPlatform.apple),
+          );
+          // A vault with no certificate of a type has nothing to choose from:
+          // targets also just scope the App Store Connect audit.
+          certificateIssues.addAll([
+            for (final target in config.appleTargets)
+              if (_certificatesOfType(
+                certEntries,
+                target.certificateType,
+              ).isNotEmpty)
+                ?_readonlyCertificate(certEntries, target).issue,
+          ]);
+        }
         return report.findings;
       },
     );
@@ -1648,7 +1666,12 @@ Future<int> checkCertificates(
       '${report.expired.length} expired, '
       '${report.invalid.length} invalid',
     );
-    return report.hasIssues ? ExitCode.taskFailed : ExitCode.success;
+    for (final issue in certificateIssues) {
+      context.log('certsCheck: $issue');
+    }
+    return report.hasIssues || certificateIssues.isNotEmpty
+        ? ExitCode.taskFailed
+        : ExitCode.success;
   } on ShipException catch (error) {
     context.log('certsCheck error: ${error.message}');
     return error.exitCode;
@@ -1974,6 +1997,21 @@ void _validateCertSyncConfig(CertSyncConfig config) {
       'be exported; name the targets to export or remove `exportDirectory`',
     );
   }
+  _validateTargets(targets);
+
+  final teams = targets.map((target) => _teamId(target.teamId)).nonNulls;
+  if (!config.readonly && teams.toSet().length > 1) {
+    refuse(
+      'targets name the teams ${teams.toSet().map((t) => '`$t`').join(', ')}, '
+      'and one `ascApiKey` is of one team; sync each team with its own key',
+    );
+  }
+}
+
+/// Refuses targets that would write over or delete one another.
+void _validateTargets(List<AppleCertSyncTarget> targets) {
+  Never refuse(String message) =>
+      throw ShipException(message, exitCode: ExitCode.invalidFile);
 
   String describe(int i) =>
       'target ${i + 1} (`${targets[i].bundleId}`, '
@@ -2002,14 +2040,6 @@ void _validateCertSyncConfig(CertSyncConfig config) {
         );
       }
     }
-  }
-
-  final teams = targets.map((target) => _teamId(target.teamId)).nonNulls;
-  if (!config.readonly && teams.toSet().length > 1) {
-    refuse(
-      'targets name the teams ${teams.toSet().map((t) => '`$t`').join(', ')}, '
-      'and one `ascApiKey` is of one team; sync each team with its own key',
-    );
   }
 }
 
@@ -2144,6 +2174,45 @@ List<_VaultEntry> _certificatesOfType(
   return unknown.isNotEmpty && unknown.length < ofType.length
       ? (candidates: const [], ambiguous: true)
       : (candidates: unknown, ambiguous: false);
+}
+
+/// The certificate a sync without App Store Connect takes for [target], or why
+/// it takes none; `passedOver` are the entries the target team rules out.
+({_VaultEntry? certificate, String? issue, List<_VaultEntry> passedOver})
+_readonlyCertificate(
+  List<_VaultEntry> certEntries,
+  AppleCertSyncTarget target,
+) {
+  final team = _teamId(target.teamId);
+  final ofType = _certificatesOfType(certEntries, target.certificateType);
+  final (:candidates, :ambiguous) = _readonlyCandidates(ofType, team);
+  if (ambiguous) {
+    final remedy = team == null
+        ? 'set `teamId` on the target'
+        : 'run `certsSync` with `readonly: false` to settle it against App '
+              'Store Connect';
+    return (
+      certificate: null,
+      issue:
+          'cannot tell which ${target.certificateType.apiValue} certificate is '
+          'of the team of `${target.bundleId}`: '
+          '${ofType.map(_describeCandidate).join(', ')}; $remedy',
+      passedOver: const [],
+    );
+  }
+  final certificate = candidates.firstOrNull;
+  return (
+    certificate: certificate,
+    issue: certificate == null
+        ? 'missing ${target.certificateType.apiValue} certificate for '
+              '`${target.bundleId}`'
+        : null,
+    passedOver: [
+      if (team != null)
+        for (final entry in ofType)
+          if (!candidates.contains(entry)) entry,
+    ],
+  );
 }
 
 String _describeCandidate(_VaultEntry entry) =>

@@ -49,6 +49,36 @@ final class _FailingCommitBackend implements VaultBackend {
       Future.error(const ShipException('git push rejected by remote'));
 }
 
+/// Pushes certificates, and answers for a profile that it cannot tell.
+final class _UnknownProfilePushBackend implements VaultBackend {
+  _UnknownProfilePushBackend(this._delegate);
+
+  final MemoryVaultBackend _delegate;
+  var _pushes = 0;
+
+  @override
+  Future<Uint8List?> readEncrypted(String relativePath) =>
+      _delegate.readEncrypted(relativePath);
+
+  @override
+  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
+      _delegate.writeEncrypted(relativePath, bytes);
+
+  @override
+  Future<void> delete(String relativePath) => _delegate.delete(relativePath);
+
+  @override
+  Future<List<String>> listPaths({String? prefix}) =>
+      _delegate.listPaths(prefix: prefix);
+
+  @override
+  Future<void> commitAndPush(String message) => ++_pushes == 1
+      ? _delegate.commitAndPush(message)
+      : Future.error(
+          const VaultPushOutcomeUnknownException('the connection dropped'),
+        );
+}
+
 final class _RecordingBackend implements VaultBackend {
   _RecordingBackend(this._delegate, this.events);
 
@@ -2677,6 +2707,146 @@ void main() {
       final output = logs.join('\n');
       expect(output, contains(certPathOf('NEW_CERT')));
       expect(output, contains('only if it is not there'));
+    });
+
+    test('keeps a profile whose push has an unknown outcome, and says what '
+        'to check', () async {
+      final mutations = <String>[];
+
+      final code = await sync(
+        _UnknownProfilePushBackend(MemoryVaultBackend()),
+        [target()],
+        asc: _fakeAsc(mutations, profiles: {'OLD_PROF': 'B AppStore'}),
+      );
+
+      expect(code, ExitCode.continuationFailed);
+      expect(mutations, ['POST certificates', 'POST profiles']);
+      final output = logs.join('\n');
+      expect(output, contains('`NEW_PROF`'));
+      expect(output, contains(profilePath));
+      expect(output, contains('only if it is not there'));
+    });
+
+    test('answers 4 and names the profile it could not delete', () async {
+      final backend = MemoryVaultBackend();
+      await seedCert(vaultOn(backend), 'CERT');
+      final mutations = <String>[];
+      final asc = _fakeAsc(
+        mutations,
+        certs: {
+          'CERT': const [1],
+        },
+      );
+
+      final code = await sync(
+        _FailingCommitBackend(backend),
+        [target()],
+        asc: checkedAsc(
+          (request) async => request.method == 'DELETE'
+              ? ShipHttpResponse(statusCode: 403)
+              : await asc(request),
+        ),
+      );
+
+      expect(code, ExitCode.continuationFailed);
+      final output = logs.join('\n');
+      expect(output, contains('could not delete it'));
+      expect(output, contains('delete profile `NEW_PROF`'));
+      expect(output, isNot(contains('was deleted')));
+    });
+  });
+
+  group('certsCheck targets', () {
+    const distribution = AppleCertSyncTarget(
+      bundleId: 'com.example.b',
+      certificateType: AppleCertificateType.distribution,
+      profileType: AppleProfileType.iosAppStore,
+      profileName: 'B AppStore',
+    );
+
+    Future<int> check(
+      List<AppleCertSyncTarget> targets, {
+      Map<String, String?> certs = const {},
+    }) async {
+      final backend = MemoryVaultBackend();
+      final vault = CertVault(
+        backend: backend,
+        passphrase: 'check-pass',
+        cipher: fastCipher,
+      );
+      for (final MapEntry(key: id, value: teamId) in certs.entries) {
+        await vault.writeMetadata(
+          CertVault.appleCertPath('distribution', id),
+          CertMetadata(
+            id: id,
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleCertificate,
+            identifier: 'com.example.a',
+            displayName: id,
+            expiresAt: DateTime.utc(2027, 6),
+            teamId: teamId,
+            extra: const {'certificateType': 'DISTRIBUTION'},
+          ),
+        );
+      }
+      return checkCertificates(
+        makeContext(),
+        CertCheckConfig.backend(
+          backend: backend,
+          passphrase: const InlineSecret('check-pass'),
+          appleTargets: targets,
+          cipher: fastCipher,
+        ),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+    }
+
+    AppleCertSyncTarget ofTeam(String team) => AppleCertSyncTarget(
+      bundleId: 'com.example.b',
+      certificateType: AppleCertificateType.distribution,
+      profileType: AppleProfileType.iosAppStore,
+      profileName: 'B AppStore',
+      teamId: team,
+    );
+
+    test('refuses two targets of one profile', () async {
+      final code = await check(const [distribution, distribution]);
+
+      expect(code, ExitCode.invalidFile);
+      expect(logs.join('\n'), contains('one vault path'));
+    });
+
+    test(
+      'fails when it cannot tell which certificate a target takes',
+      () async {
+        final code = await check(
+          const [distribution],
+          certs: {'ONE': 'AAAAAAAAAA', 'TWO': 'BBBBBBBBBB'},
+        );
+
+        expect(code, ExitCode.taskFailed);
+        expect(logs.join('\n'), contains('set `teamId` on the target'));
+      },
+    );
+
+    test("fails when the vault has only another team's certificate", () async {
+      final code = await check(
+        [ofTeam('BBBBBBBBBB')],
+        certs: {'ONE': 'AAAAAAAAAA'},
+      );
+
+      expect(code, ExitCode.taskFailed);
+      expect(logs.join('\n'), contains('missing DISTRIBUTION certificate'));
+    });
+
+    test("passes with the target's team's certificate", () async {
+      final code = await check(
+        [ofTeam('BBBBBBBBBB')],
+        certs: {'ONE': 'AAAAAAAAAA', 'TWO': 'BBBBBBBBBB'},
+      );
+
+      expect(code, ExitCode.success);
     });
   });
 

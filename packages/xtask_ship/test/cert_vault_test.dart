@@ -844,6 +844,210 @@ void main() {
     );
   });
 
+  group('a push that answers non-zero, against a real remote', () {
+    late String bare;
+    late String url;
+    late File gitConfig;
+
+    Future<String> git(List<String> args, {String? directory}) async {
+      final result = await Process.run(
+        'git',
+        args,
+        workingDirectory: directory ?? root.path,
+        environment: {
+          'GIT_CONFIG_GLOBAL': gitConfig.path,
+          'GIT_CONFIG_NOSYSTEM': '1',
+        },
+      );
+      expect(result.exitCode, 0, reason: 'git $args: ${result.stderr}');
+      return (result.stdout as String).trim();
+    }
+
+    /// Commits [file] to the remote the way another sync would.
+    Future<void> pushElsewhere(String file) async {
+      final other = p.join(root.path, 'other_$file');
+      await git(['clone', url, other]);
+      File(p.join(other, file)).writeAsStringSync(file);
+      await git(['add', '-A'], directory: other);
+      await git(['commit', '-m', file], directory: other);
+      await git(['push', 'origin', 'HEAD:main'], directory: other);
+    }
+
+    setUp(() async {
+      gitConfig = File(
+        p.join(root.path, 'gitconfig'),
+      )..writeAsStringSync('[user]\n\tname = t\n\temail = t@example.invalid\n');
+      bare = p.join(root.path, 'remote.git');
+      url = Uri.directory(bare).toString();
+      await git(['init', '--bare', '-b', 'main', bare]);
+      await pushElsewhere('seed');
+    });
+
+    /// Commits one file and pushes it. [onPush] stands where `git push` does:
+    /// it runs the real one or not, and says what the caller gets to see.
+    /// Returns the git commands run, with their environment.
+    Future<List<_RecordedCmd>> push(
+      Future<Captured> Function(Future<Captured> Function() real) onPush, {
+      String? failing,
+      Future<void> Function()? beforePush,
+    }) async {
+      final commands = <_RecordedCmd>[];
+      final ctx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              commands.add((
+                argv: argv,
+                workingDirectory: workingDirectory,
+                env: env,
+              ));
+              Future<Captured> real() async {
+                final result = await Process.run(
+                  argv.first,
+                  argv.sublist(1),
+                  workingDirectory: workingDirectory,
+                  environment: {
+                    ...?env,
+                    'GIT_CONFIG_GLOBAL': gitConfig.path,
+                    'GIT_CONFIG_NOSYSTEM': '1',
+                  },
+                );
+                return (
+                  exitCode: result.exitCode,
+                  stdout: result.stdout as String,
+                  stderr: result.stderr as String,
+                );
+              }
+
+              if (argv.contains(failing)) {
+                return (exitCode: 128, stdout: '', stderr: 'fatal: no');
+              }
+              return argv.contains('push') ? onPush(real) : real();
+            },
+      );
+      await withGitVault(
+        ctx,
+        GitVaultConfig(
+          repositoryUrl: url,
+          readonly: false,
+          gitToken: const InlineSecret('vault-token-value'),
+        ),
+        (backend) async {
+          await backend.writeEncrypted('ours', Uint8List.fromList([1]));
+          await beforePush?.call();
+          await backend.commitAndPush('ours');
+        },
+        host: ShipHost.fake(isLinux: true),
+      );
+      return commands;
+    }
+
+    const dropped = (
+      exitCode: 128,
+      stdout: '',
+      stderr: 'fatal: the remote end hung up unexpectedly (vault-token-value)',
+    );
+
+    Matcher failedPush({required bool unknown}) => throwsA(
+      isA<ShipException>()
+          .having(
+            (e) => e is VaultPushOutcomeUnknownException,
+            'outcome unknown',
+            unknown,
+          )
+          .having(
+            (e) => e.message,
+            'message',
+            isNot(contains('vault-token-value')),
+          ),
+    );
+
+    test('takes it for pushed when the remote has the commit', () async {
+      final commands = await push((real) async {
+        await real();
+        return dropped;
+      });
+
+      expect(
+        await git(['log', '-1', '--format=%s', 'main'], directory: bare),
+        'ours',
+      );
+      final pushed = commands.firstWhere((c) => c.argv.contains('push'));
+      final asked = commands.firstWhere((c) => c.argv.contains('ls-remote'));
+      expect(asked.argv, ['git', 'ls-remote', 'origin', 'refs/heads/main']);
+      expect(asked.env, pushed.env);
+      expect(logs.join('\n'), isNot(contains('vault-token-value\n')));
+    });
+
+    test('takes it for pushed when somebody pushed on top of it', () async {
+      await push((real) async {
+        await real();
+        await pushElsewhere('later');
+        return dropped;
+      });
+
+      expect(
+        await git(['log', '--format=%s', 'main'], directory: bare),
+        'later\nours\nseed',
+      );
+    });
+
+    test('takes it for not pushed when the branch is where it was', () async {
+      await expectLater(
+        push((real) async => dropped),
+        failedPush(unknown: false),
+      );
+    });
+
+    test('takes it for not pushed when somebody else got there first, and '
+        'says to run again', () async {
+      await expectLater(
+        push((real) => real(), beforePush: () => pushElsewhere('first')),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.message,
+            'message',
+            contains('concurrent push conflict'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'takes it for not pushed when the remote has no such branch',
+      () async {
+        await expectLater(
+          push((real) async {
+            await git(['update-ref', '-d', 'refs/heads/main'], directory: bare);
+            return dropped;
+          }),
+          failedPush(unknown: false),
+        );
+      },
+    );
+
+    for (final command in ['ls-remote', 'fetch', 'merge-base']) {
+      test('does not know the outcome when `git $command` fails', () async {
+        await expectLater(
+          push((real) async {
+            await real();
+            // Moves the branch off our commit, so that all three are needed.
+            await pushElsewhere('later');
+            return dropped;
+          }, failing: command),
+          failedPush(unknown: true),
+        );
+      });
+    }
+  });
+
   group('withGitVault & GitVaultBackend', () {
     test('clones with --depth=1 --branch, passes token via GIT_ASKPASS env '
         '(never URL/argv), masks token, and cleans scratch dir', () async {
@@ -1472,6 +1676,7 @@ void main() {
       test('commitAndPush interrupted during a push that exits $pushExit '
           '$outcome', () async {
         var interrupted = false;
+        final asked = <List<String>>[];
         final ctx = makeContext(
           isInterrupted: () => interrupted,
           collectWith:
@@ -1485,6 +1690,9 @@ void main() {
                 stdin,
               }) async {
                 final push = argv.contains('push');
+                if (interrupted) {
+                  asked.add(argv);
+                }
                 interrupted = interrupted || push;
                 return (
                   exitCode: push ? pushExit : ExitCode.success,
@@ -1511,6 +1719,8 @@ void main() {
           },
           host: ShipHost.fake(isLinux: true),
         );
+        // An interrupted verb starts nothing more, not even the question.
+        expect(asked, isEmpty);
       });
     }
 

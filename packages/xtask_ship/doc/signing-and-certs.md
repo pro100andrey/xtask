@@ -143,12 +143,16 @@ until then the new private key exists only on this machine:
   revoke it.
 - A profile is replaced by creating the new one and pushing it first, and
   deleting the old one only then, so a failure in between never leaves the
-  app without a profile.
+  app without a profile. A new profile that could not be pushed is deleted again; when that
+  fails too, the run answers `4` and names it.
 - Once App Store Connect was changed or the vault pushed, any later failure
   answers `4`.
-- If Ctrl-C stops a push before it says how it ended, the new certificate is
-  not revoked, since it may be in the vault. The run answers `4` and names the
-  file to look for.
+- A push that fails may still have arrived, so the vault is asked: when the
+  branch holds the commit, even under somebody else's, the run goes on. When
+  the question gets no answer, or Ctrl-C stopped the push before it said how
+  it ended, neither the new certificate nor the new profile is taken back,
+  since it may be in the vault. The run answers `4` and names the file to look
+  for.
 
 ### One vault, several Apple teams
 
@@ -177,6 +181,11 @@ so a scheduled CI job turns red a month before a release would. With an
 `ascApiKey` it also checks the certificates and profiles App Store Connect
 holds for the configured `appleTargets`; `auditWholeTeam: true` checks every
 one in the team instead, including the ones Xcode manages.
+
+`appleTargets` are checked as `certsSync` checks them, with `2` for two that
+would share a vault path or a profile name. Where the vault holds certificates
+of a target's type, `certsCheck` picks one by team as a readonly sync does,
+and answers `1` when none is the target's or it cannot tell which is.
 
 ## `appleDevicesRegister`
 
