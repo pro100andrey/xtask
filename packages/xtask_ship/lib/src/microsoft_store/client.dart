@@ -13,6 +13,7 @@ import '../platform.dart';
 import '../secret.dart';
 import '../windows_config.dart';
 import 'azure_blob.dart';
+import 'errors.dart';
 
 /// Parsed certification/publishing status returned by Partner Center
 /// `GET /v1.0/my/applications/{appId}/submissions/{submissionId}/status`.
@@ -262,7 +263,7 @@ final class MicrosoftStoreClient {
     );
 
     if (!response.isSuccess) {
-      throw _buildError(
+      throw buildError(
         service: 'Azure AD OAuth2 token exchange',
         method: 'POST',
         uri: tokenUri,
@@ -397,159 +398,18 @@ final class MicrosoftStoreClient {
     int? chunkThresholdBytes,
     int? chunkSizeBytes,
   }) async {
-    final effectiveThreshold = chunkThresholdBytes ?? this.chunkThresholdBytes;
-    final effectiveChunkSize = chunkSizeBytes ?? this.chunkSizeBytes;
-    if (effectiveThreshold <= 0) {
-      throw ArgumentError.value(
-        effectiveThreshold,
-        'chunkThresholdBytes',
-        'must be positive',
-      );
-    }
-    if (effectiveChunkSize <= 0) {
-      throw ArgumentError.value(
-        effectiveChunkSize,
-        'chunkSizeBytes',
-        'must be positive',
-      );
-    }
-    if (sasUrl.scheme != 'https' || sasUrl.host.isEmpty) {
-      throw const ShipException(
-        'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (!archiveFile.existsSync()) {
-      throw ShipException(
-        'package archive to upload does not exist: `${archiveFile.path}`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final normalizedSasUrl = normalizeAzureSasUri(sasUrl);
-    final length = archiveFile.lengthSync();
-    final sasSecrets = _collectSasSecrets(normalizedSasUrl, sasUrl);
-
-    if (length <= effectiveThreshold) {
-      final response = await sendWithRetry(
-        context,
-        transport,
-        () => ShipHttpRequest(
-          method: 'PUT',
-          uri: normalizedSasUrl,
-          headers: const {
-            'x-ms-blob-type': 'BlockBlob',
-            'Content-Type': 'application/zip',
-          },
-          bodyStream: archiveFile.openRead(),
-          contentLength: length,
-        ),
-        maxAttempts: maxAttempts,
-        sleep: sleep,
-        now: _now,
-      );
-
-      if (!response.isSuccess) {
-        throw _buildError(
-          service: 'Azure Blob package upload',
-          method: 'PUT',
-          uri: normalizedSasUrl,
-          response: response,
-          secrets: sasSecrets,
-        );
-      }
-      return;
-    }
-
-    final blockCount = (length + effectiveChunkSize - 1) ~/ effectiveChunkSize;
-    if (blockCount > maxAzureBlockCount) {
-      throw ShipException(
-        'package archive `${archiveFile.path}` ($length bytes) requires '
-        '$blockCount Azure Blob blocks at chunk size $effectiveChunkSize, '
-        'exceeding Azure limit of $maxAzureBlockCount blocks',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final blockIds = <String>[];
-    for (var blockIndex = 0; blockIndex < blockCount; blockIndex++) {
-      final offset = blockIndex * effectiveChunkSize;
-      final end = offset + effectiveChunkSize > length
-          ? length
-          : offset + effectiveChunkSize;
-      final blockLen = end - offset;
-      // Fixed 8-byte ASCII ID -> padded 12-char Base64 (all blocks must share
-      // identical pre-encoding length per Azure Blob Storage requirements).
-      final blockId = base64.encode(
-        utf8.encode(blockIndex.toString().padLeft(8, '0')),
-      );
-      blockIds.add(blockId);
-
-      final blockUri = appendQueryParams(
-        normalizedSasUrl,
-        'comp=block&blockid=${Uri.encodeQueryComponent(blockId)}',
-      );
-      final response = await sendWithRetry(
-        context,
-        transport,
-        () => ShipHttpRequest(
-          method: 'PUT',
-          uri: blockUri,
-          headers: const {'Content-Type': 'application/octet-stream'},
-          bodyStream: archiveFile.openRead(offset, end),
-          contentLength: blockLen,
-        ),
-        maxAttempts: maxAttempts,
-        sleep: sleep,
-        now: _now,
-      );
-
-      if (!response.isSuccess) {
-        throw _buildError(
-          service: 'Azure Blob Put Block ($blockIndex/$blockCount)',
-          method: 'PUT',
-          uri: blockUri,
-          response: response,
-          secrets: sasSecrets,
-        );
-      }
-    }
-
-    final xmlBuf = StringBuffer()
-      ..write('<?xml version="1.0" encoding="utf-8"?><BlockList>');
-    for (final id in blockIds) {
-      xmlBuf.write('<Latest>$id</Latest>');
-    }
-    xmlBuf.write('</BlockList>');
-    final xmlBytes = Uint8List.fromList(utf8.encode(xmlBuf.toString()));
-
-    final blockListUri = appendQueryParams(normalizedSasUrl, 'comp=blocklist');
-    final commitResponse = await sendWithRetry(
+    await putPackageBlob(
       context,
-      transport,
-      () => ShipHttpRequest(
-        method: 'PUT',
-        uri: blockListUri,
-        headers: const {
-          'Content-Type': 'application/xml; charset=utf-8',
-          'x-ms-blob-content-type': 'application/zip',
-        },
-        bodyBytes: xmlBytes,
-      ),
+      sasUrl,
+      archiveFile,
+      transport: transport,
+      chunkThresholdBytes: chunkThresholdBytes ?? this.chunkThresholdBytes,
+      chunkSizeBytes: chunkSizeBytes ?? this.chunkSizeBytes,
       maxAttempts: maxAttempts,
       sleep: sleep,
       now: _now,
+      knownSecrets: [?_cachedToken],
     );
-
-    if (!commitResponse.isSuccess) {
-      throw _buildError(
-        service: 'Azure Blob Put Block List',
-        method: 'PUT',
-        uri: blockListUri,
-        response: commitResponse,
-        secrets: sasSecrets,
-      );
-    }
   }
 
   /// Commits a submission for certification via
@@ -660,7 +520,7 @@ final class MicrosoftStoreClient {
     );
 
     if (!response.isSuccess) {
-      throw _buildError(
+      throw buildError(
         service: 'Microsoft Store API',
         method: method,
         uri: uri,
@@ -669,27 +529,6 @@ final class MicrosoftStoreClient {
       );
     }
     return response;
-  }
-
-  List<String> _collectSasSecrets(Uri normalizedUri, Uri originalUri) {
-    final secrets = <String>[?_cachedToken];
-    for (final uri in [normalizedUri, originalUri]) {
-      if (uri.hasQuery && uri.query.isNotEmpty) {
-        secrets.add(uri.query);
-        for (final part in uri.query.split('&')) {
-          final eq = part.indexOf('=');
-          if (eq >= 0 && eq + 1 < part.length) {
-            secrets.add(part.substring(eq + 1));
-          }
-        }
-        for (final value in uri.queryParameters.values) {
-          if (value.isNotEmpty) {
-            secrets.add(value);
-          }
-        }
-      }
-    }
-    return secrets;
   }
 
   Uri _resolveApiUri(String path) {
@@ -772,60 +611,4 @@ List<String> _extractDetailMessages(Object? raw) {
     }
   }
   return out;
-}
-
-ShipHttpException _buildError({
-  required String service,
-  required String method,
-  required Uri uri,
-  required ShipHttpResponse response,
-  required List<String> secrets,
-}) {
-  final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
-  final pathLabel = uri.path.isEmpty ? '/' : uri.path;
-  final target = '${uri.scheme}://$authority$pathLabel';
-  final summary = _extractApiErrorSummary(response, secrets);
-  final message = redactSecrets(
-    summary == null
-        ? '$service $method $target failed with HTTP ${response.statusCode}'
-        : '$service $method $target failed (HTTP ${response.statusCode}): '
-              '$summary',
-    secrets,
-  );
-  return ShipHttpException(message, statusCode: response.statusCode);
-}
-
-String? _extractApiErrorSummary(
-  ShipHttpResponse response,
-  List<String> secrets,
-) {
-  if (response.bodyBytes.isEmpty) {
-    return null;
-  }
-  try {
-    final json = response.jsonMap();
-    final parts = <String>[];
-    for (final key in const [
-      'code',
-      'error',
-      'message',
-      'error_description',
-    ]) {
-      final value = json[key];
-      if (value is String && value.trim().isNotEmpty) {
-        parts.add(value.trim());
-      }
-    }
-    if (parts.isNotEmpty) {
-      return parts.join(': ');
-    }
-  } on FormatException {
-    // Non-JSON response body (for example Azure Blob XML error).
-  }
-  // Redacted before the cut, which could leave the start of a secret.
-  final text = redactSecrets(response.bodyText, secrets).trim();
-  if (text.isEmpty) {
-    return null;
-  }
-  return text.length > 300 ? '${text.substring(0, 300)}...' : text;
 }

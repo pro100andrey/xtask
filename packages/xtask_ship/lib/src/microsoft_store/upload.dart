@@ -87,6 +87,55 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   Future<void> Function(Duration delay)? sleep,
 }) async {
   final effectiveHost = host ?? ShipHost.current();
+  final plan = await _planSubmission(
+    context,
+    target: target,
+    packagePath: packagePath,
+    version: version,
+  );
+
+  final ownsHttpClient = client == null && transport == null;
+  final ioClient = ownsHttpClient ? DartIoShipHttpClient() : null;
+  final activeClient =
+      client ??
+      MicrosoftStoreClient(
+        auth: target.auth,
+        transport: transport ?? ioClient!.call,
+        now: now,
+        sleep: sleep,
+        host: effectiveHost,
+      );
+
+  try {
+    return await _publishSubmission(context, activeClient, plan, sleep: sleep);
+  } finally {
+    ioClient?.close();
+  }
+}
+
+/// A submission [_planSubmission] found nothing to refuse in.
+typedef _SubmissionPlan = ({
+  MicrosoftStoreTarget target,
+  String safeAppId,
+  String packagePath,
+  File packageFile,
+
+  /// The extension of [packagePath], in lower case.
+  String ext,
+
+  /// The package as the submission lists it.
+  String packageFileName,
+  LocalizedNotes? notes,
+});
+
+/// Refuses everything that can be refused before Partner Center is asked
+/// anything: the target, the package and the release notes.
+Future<_SubmissionPlan> _planSubmission(
+  VerbContext context, {
+  required MicrosoftStoreTarget target,
+  required String packagePath,
+  required String? version,
+}) async {
   final safeAppId = validateResourceId(
     target.applicationId,
     'MicrosoftStoreTarget.applicationId',
@@ -144,317 +193,379 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
     packageFileName = p.basename(resolvedPackagePath);
   }
 
-  final ownsHttpClient = client == null && transport == null;
-  final ioClient = ownsHttpClient ? DartIoShipHttpClient() : null;
-  final activeClient =
-      client ??
-      MicrosoftStoreClient(
-        auth: target.auth,
-        transport: transport ?? ioClient!.call,
-        now: now,
-        sleep: sleep,
-        host: effectiveHost,
-      );
+  return (
+    target: target,
+    safeAppId: safeAppId,
+    packagePath: packagePath,
+    packageFile: packageFile,
+    ext: ext,
+    packageFileName: packageFileName,
+    notes: loadedNotes,
+  );
+}
 
-  try {
-    // A pending submission blocks creating a new one.
-    final app = await activeClient.getApplication(context, safeAppId);
-    final pending = app['pendingApplicationSubmission'];
-    if (pending is Map<String, Object?>) {
-      final pendingId = pending['id'];
-      if (pendingId is String && pendingId.trim().isNotEmpty) {
-        if (!target.deletePendingSubmission) {
-          throw ShipException(
-            'Microsoft Store application `$safeAppId` already has a pending '
-            'submission (`${pendingId.trim()}`); complete or delete it in '
-            'Partner Center, or set `deletePendingSubmission: true`',
-            exitCode: ExitCode.invalidFile,
-          );
-        }
-        context.log(
-          'deleting existing pending Microsoft Store submission '
-          '`${pendingId.trim()}`',
-        );
-        await activeClient.deleteSubmission(
-          context,
-          safeAppId,
-          pendingId.trim(),
-        );
-      }
-    }
+/// Carries out [plan]: a submission is created, filled and committed, and the
+/// Store is asked until it has taken the commit or certified the submission.
+Future<MicrosoftStoreUploadResult> _publishSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  _SubmissionPlan plan, {
+  required Future<void> Function(Duration delay)? sleep,
+}) async {
+  final created = await _createSubmission(context, client, plan);
+  final submissionId = created.id;
+  // From here to the commit this run owns a pending submission; leaving it
+  // behind blocks the next run, so every failure deletes it.
+  await _fillSubmission(context, client, plan, submissionId, created.clone);
+  await _commitSubmission(context, client, plan.safeAppId, submissionId);
+  return _awaitSubmission(context, client, plan, submissionId, sleep: sleep);
+}
 
-    // The clone carries the listings and the existing packages.
-    final created = await activeClient.createSubmission(context, safeAppId);
-    final rawSubId = created['id'];
-    if (rawSubId is! String || rawSubId.trim().isEmpty) {
-      throw const ShipException(
-        'Microsoft Store createSubmission response is missing `id`',
-      );
-    }
-    final submissionId = rawSubId.trim();
-
-    // From here to the commit this run owns a pending submission; leaving it
-    // behind blocks the next run, so every failure deletes it.
-    try {
-      final rawUploadUrl = created['fileUploadUrl'];
-      if (rawUploadUrl is! String || rawUploadUrl.trim().isEmpty) {
+/// Creates the submission of this run, first deleting a pending one if the
+/// target allows it.
+Future<({String id, Map<String, Object?> clone})> _createSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  _SubmissionPlan plan,
+) async {
+  final target = plan.target;
+  final safeAppId = plan.safeAppId;
+  // A pending submission blocks creating a new one.
+  final app = await client.getApplication(context, safeAppId);
+  final pending = app['pendingApplicationSubmission'];
+  if (pending is Map<String, Object?>) {
+    final pendingId = pending['id'];
+    if (pendingId is String && pendingId.trim().isNotEmpty) {
+      if (!target.deletePendingSubmission) {
         throw ShipException(
-          'Microsoft Store submission `$submissionId` is missing '
-          '`fileUploadUrl`',
-        );
-      }
-      final parsedUploadUri = Uri.tryParse(rawUploadUrl.trim());
-      if (parsedUploadUri == null ||
-          parsedUploadUri.scheme != 'https' ||
-          parsedUploadUri.host.isEmpty) {
-        throw const ShipException(
-          'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
+          'Microsoft Store application `$safeAppId` already has a pending '
+          'submission (`${pendingId.trim()}`); complete or delete it in '
+          'Partner Center, or set `deletePendingSubmission: true`',
           exitCode: ExitCode.invalidFile,
         );
       }
-      final uploadUri = normalizeAzureSasUri(parsedUploadUri);
-
-      // The Store rejects a package whose version and architecture are
-      // already in the submission only after the upload; the clone already
-      // lists those versions.
-      _requireUnusedPackageVersion(
-        created,
-        ownVersion: _readPackageVersion(packageFile, ext),
+      context.log(
+        'deleting existing pending Microsoft Store submission '
+        '`${pendingId.trim()}`',
       );
-
-      final updatedPayload = _buildUpdatedSubmissionPayload(
-        created,
-        packageFileName: packageFileName,
-        target: target,
-        releaseNotes: loadedNotes,
-        log: context.log,
+      await client.deleteSubmission(
+        context,
+        safeAppId,
+        pendingId.trim(),
       );
-      await activeClient.updateSubmission(
+    }
+  }
+
+  // The clone carries the listings and the existing packages.
+  final created = await client.createSubmission(context, safeAppId);
+  final rawSubId = created['id'];
+  if (rawSubId is! String || rawSubId.trim().isEmpty) {
+    throw const ShipException(
+      'Microsoft Store createSubmission response is missing `id`',
+    );
+  }
+  final submissionId = rawSubId.trim();
+
+  return (id: submissionId, clone: created);
+}
+
+/// Writes the package and the listing into the submission [submissionId], a
+/// clone of the last published one, and uploads the package.
+Future<void> _fillSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  _SubmissionPlan plan,
+  String submissionId,
+  Map<String, Object?> created,
+) async {
+  final (
+    :target,
+    :safeAppId,
+    :packagePath,
+    :packageFile,
+    :ext,
+    :packageFileName,
+    :notes,
+  ) = plan;
+  try {
+    final rawUploadUrl = created['fileUploadUrl'];
+    if (rawUploadUrl is! String || rawUploadUrl.trim().isEmpty) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` is missing '
+        '`fileUploadUrl`',
+      );
+    }
+    final parsedUploadUri = Uri.tryParse(rawUploadUrl.trim());
+    if (parsedUploadUri == null ||
+        parsedUploadUri.scheme != 'https' ||
+        parsedUploadUri.host.isEmpty) {
+      throw const ShipException(
+        'refusing to upload Microsoft Store package to non-HTTPS SAS URL',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    final uploadUri = normalizeAzureSasUri(parsedUploadUri);
+
+    // The Store rejects a package whose version and architecture are
+    // already in the submission only after the upload; the clone already
+    // lists those versions.
+    _requireUnusedPackageVersion(
+      created,
+      ownVersion: _readPackageVersion(packageFile, ext),
+    );
+
+    final updatedPayload = _buildUpdatedSubmissionPayload(
+      created,
+      packageFileName: packageFileName,
+      target: target,
+      releaseNotes: notes,
+      log: context.log,
+    );
+    await client.updateSubmission(
+      context,
+      safeAppId,
+      submissionId,
+      updatedPayload,
+    );
+
+    // The Store takes `.msixupload`; a bare package is wrapped first.
+    if (ext == '.msixupload') {
+      await client.uploadPackageBlob(context, uploadUri, packageFile);
+    } else {
+      await context.withScratchDir((scratchDir) async {
+        final uploadZip = File(
+          p.join(
+            scratchDir.path,
+            '${p.basenameWithoutExtension(packageFileName)}.msixupload',
+          ),
+        );
+        try {
+          ZipWriter.writeSingleStoredFile(
+            packageFile,
+            packageFileName,
+            uploadZip,
+          );
+        } on ZipException catch (error) {
+          throw ShipException(
+            'failed to package `$packagePath` into `.msixupload`: '
+            '${error.message}',
+            exitCode: ExitCode.invalidFile,
+          );
+        }
+        await client.uploadPackageBlob(context, uploadUri, uploadZip);
+      }, prefix: 'xtask_msstore_');
+    }
+  } on Object catch (error, stackTrace) {
+    // Only the returned exception names a submission that stayed behind.
+    Error.throwWithStackTrace(
+      await _abandonSubmission(
+        context,
+        client,
+        safeAppId,
+        submissionId,
+        error,
+      ),
+      stackTrace,
+    );
+  }
+}
+
+/// Commits the submission [submissionId]. Returns when the Store accepted the
+/// commit or may have; throws when it did not or nothing tells.
+Future<void> _commitSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  String safeAppId,
+  String submissionId,
+) async {
+  // Commit is the point of no return. A commit that fails without an
+  // answer may still have gone through, so the status decides.
+  try {
+    await client.commitSubmission(context, safeAppId, submissionId);
+  } on ShipHttpException catch (error) {
+    final status = error.statusCode;
+    if (status != null && status < 500) {
+      throw await _abandonSubmission(
+        context,
+        client,
+        safeAppId,
+        submissionId,
+        error,
+      );
+    }
+    if (context.isInterrupted) {
+      throw ShipException(
+        'Microsoft Store submission `$submissionId` commit was interrupted; '
+        'it may or may not have been accepted, so it was not deleted: check '
+        'Partner Center before re-running',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
+    final MicrosoftStoreSubmissionStatus current;
+    try {
+      current = await client.getSubmissionStatus(
         context,
         safeAppId,
         submissionId,
-        updatedPayload,
       );
-
-      // The Store takes `.msixupload`; a bare package is wrapped first.
-      if (ext == '.msixupload') {
-        await activeClient.uploadPackageBlob(context, uploadUri, packageFile);
-      } else {
-        await context.withScratchDir((scratchDir) async {
-          final uploadZip = File(
-            p.join(
-              scratchDir.path,
-              '${p.basenameWithoutExtension(packageFileName)}.msixupload',
-            ),
-          );
-          try {
-            ZipWriter.writeSingleStoredFile(
-              packageFile,
-              packageFileName,
-              uploadZip,
-            );
-          } on ZipException catch (error) {
-            throw ShipException(
-              'failed to package `$packagePath` into `.msixupload`: '
-              '${error.message}',
-              exitCode: ExitCode.invalidFile,
-            );
-          }
-          await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
-        }, prefix: 'xtask_msstore_');
-      }
-    } on Object catch (error, stackTrace) {
-      // Only the returned exception names a submission that stayed behind.
-      Error.throwWithStackTrace(
-        await _abandonSubmission(
-          context,
-          activeClient,
-          safeAppId,
-          submissionId,
-          error,
-        ),
-        stackTrace,
-      );
-    }
-
-    // Commit is the point of no return. A commit that fails without an
-    // answer may still have gone through, so the status decides.
-    try {
-      await activeClient.commitSubmission(context, safeAppId, submissionId);
-    } on ShipHttpException catch (error) {
-      final status = error.statusCode;
-      if (status != null && status < 500) {
-        throw await _abandonSubmission(
-          context,
-          activeClient,
-          safeAppId,
-          submissionId,
-          error,
-        );
-      }
-      if (context.isInterrupted) {
-        throw ShipException(
-          'Microsoft Store submission `$submissionId` commit was interrupted; '
-          'it may or may not have been accepted, so it was not deleted: check '
-          'Partner Center before re-running',
-          exitCode: ExitCode.continuationFailed,
-          cause: error,
-        );
-      }
-      final MicrosoftStoreSubmissionStatus current;
-      try {
-        current = await activeClient.getSubmissionStatus(
-          context,
-          safeAppId,
-          submissionId,
-        );
-      } on ShipException catch (statusError) {
-        throw ShipException(
-          'committing Microsoft Store submission `$submissionId` failed '
-          '(${error.message}) and its status could not be read '
-          '(${statusError.message}); check Partner Center before re-running, '
-          'the submission was not deleted',
-          exitCode: ExitCode.continuationFailed,
-          cause: error,
-        );
-      }
-      if (current.isPendingCommit || current.isCommitRejected) {
-        throw await _abandonSubmission(
-          context,
-          activeClient,
-          safeAppId,
-          submissionId,
-          ShipException(
-            'committing Microsoft Store submission `$submissionId` failed '
-            '(${error.message}) and it was not accepted (status '
-            '`${current.status}`)',
-          ),
-        );
-      }
-      if (current.isFailed) {
-        throw ShipException(
-          'Microsoft Store submission `$submissionId` was accepted after an '
-          'ambiguous commit error (${error.message}) and later failed with '
-          'status `${current.status}`',
-          exitCode: ExitCode.continuationFailed,
-          cause: error,
-        );
-      }
-      context.log(
-        'commit of Microsoft Store submission `$submissionId` gave no answer '
-        'but its status is `${current.status}`; treating it as committed',
-      );
-    }
-    context.log(
-      '✓ committed Microsoft Store submission `$submissionId` for `$safeAppId`',
-    );
-
-    // The commit call answers before the Store has taken the commit:
-    // `CommitFailed` comes later, from `CommitStarted` (submission status
-    // docs; msstore-cli polls out of `CommitStarted` the same way). Without
-    // waiting for certification, the poll ends once the commit is taken.
-    final commitOnly = !target.waitForCertification;
-
-    // The commit was accepted, so a failure from here on is exit 4, except
-    // a commit the Store refuses afterwards.
-    var commitRejected = false;
-    final PollResult<MicrosoftStoreSubmissionStatus> pollResult;
-    try {
-      pollResult = await pollUntil<MicrosoftStoreSubmissionStatus>(
-        context,
-        waits: target.waits,
-        sleep: sleep,
-        label: 'Microsoft Store submission $submissionId',
-        check: (_) async {
-          final status = await activeClient.getSubmissionStatus(
-            context,
-            safeAppId,
-            submissionId,
-          );
-          if (status.isPublished ||
-              (status.isPendingPublication &&
-                  target.publishMode != MicrosoftStorePublishMode.immediate)) {
-            return PollResult.succeeded(status, message: status.status);
-          }
-          if (status.isCommitRejected) {
-            commitRejected = true;
-            return PollResult.failed(
-              message: status.errors.isEmpty
-                  ? status.status
-                  : '${status.status}: ${status.errors.join('; ')}',
-            );
-          }
-          if (status.isFailed) {
-            final details = status.errors.isEmpty
-                ? status.status
-                : '${status.status}: ${status.errors.join('; ')}';
-            return PollResult.failed(message: details);
-          }
-          if (commitOnly && !status.isCommitInProgress) {
-            return PollResult.succeeded(status, message: status.status);
-          }
-          return PollResult.pending(message: 'status: ${status.status}');
-        },
-      );
-    } on ShipException catch (error) {
+    } on ShipException catch (statusError) {
       throw ShipException(
-        'Microsoft Store submission `$submissionId` was committed, but status '
-        'polling failed: ${error.message}',
+        'committing Microsoft Store submission `$submissionId` failed '
+        '(${error.message}) and its status could not be read '
+        '(${statusError.message}); check Partner Center before re-running, '
+        'the submission was not deleted',
         exitCode: ExitCode.continuationFailed,
+        cause: error,
       );
     }
-
-    if (commitRejected) {
+    if (current.isPendingCommit || current.isCommitRejected) {
       throw await _abandonSubmission(
         context,
-        activeClient,
+        client,
         safeAppId,
         submissionId,
         ShipException(
-          'Microsoft Store refused the commit of submission `$submissionId`: '
-          '${pollResult.message ?? 'unknown failure'}',
+          'committing Microsoft Store submission `$submissionId` failed '
+          '(${error.message}) and it was not accepted (status '
+          '`${current.status}`)',
         ),
       );
     }
-
-    if (pollResult.isSucceeded && pollResult.value != null) {
-      return MicrosoftStoreUploadResult(
-        applicationId: safeAppId,
-        submissionId: submissionId,
-        packageFileName: packageFileName,
-        committed: true,
-        finalStatus: pollResult.value,
-      );
-    }
-
-    if (pollResult.interrupted) {
+    if (current.isFailed) {
       throw ShipException(
-        'Microsoft Store submission `$submissionId` was committed, but '
-        'certification polling was interrupted',
+        'Microsoft Store submission `$submissionId` was accepted after an '
+        'ambiguous commit error (${error.message}) and later failed with '
+        'status `${current.status}`',
         exitCode: ExitCode.continuationFailed,
+        cause: error,
       );
     }
-    if (pollResult.timedOut) {
-      final unfinished = commitOnly
-          ? 'the Store did not finish taking the commit'
-          : 'certification did not finish';
-      throw ShipException(
-        'Microsoft Store submission `$submissionId` was committed, but '
-        '$unfinished within the polling budget '
-        '(${pollResult.message ?? 'pending'})',
-        exitCode: ExitCode.continuationFailed,
-      );
-    }
+    context.log(
+      'commit of Microsoft Store submission `$submissionId` gave no answer '
+      'but its status is `${current.status}`; treating it as committed',
+    );
+  }
+  context.log(
+    '✓ committed Microsoft Store submission `$submissionId` for `$safeAppId`',
+  );
+}
 
+/// Polls the committed submission [submissionId] until the Store has taken the
+/// commit, or has certified it when the target waits for that.
+Future<MicrosoftStoreUploadResult> _awaitSubmission(
+  VerbContext context,
+  MicrosoftStoreClient client,
+  _SubmissionPlan plan,
+  String submissionId, {
+  required Future<void> Function(Duration delay)? sleep,
+}) async {
+  final target = plan.target;
+  final safeAppId = plan.safeAppId;
+  final packageFileName = plan.packageFileName;
+  // The commit call answers before the Store has taken the commit:
+  // `CommitFailed` comes later, from `CommitStarted` (submission status
+  // docs; msstore-cli polls out of `CommitStarted` the same way). Without
+  // waiting for certification, the poll ends once the commit is taken.
+  final commitOnly = !target.waitForCertification;
+
+  // The commit was accepted, so a failure from here on is exit 4, except
+  // a commit the Store refuses afterwards.
+  var commitRejected = false;
+  final PollResult<MicrosoftStoreSubmissionStatus> pollResult;
+  try {
+    pollResult = await pollUntil<MicrosoftStoreSubmissionStatus>(
+      context,
+      waits: target.waits,
+      sleep: sleep,
+      label: 'Microsoft Store submission $submissionId',
+      check: (_) async {
+        final status = await client.getSubmissionStatus(
+          context,
+          safeAppId,
+          submissionId,
+        );
+        if (status.isPublished ||
+            (status.isPendingPublication &&
+                target.publishMode != MicrosoftStorePublishMode.immediate)) {
+          return PollResult.succeeded(status, message: status.status);
+        }
+        if (status.isCommitRejected) {
+          commitRejected = true;
+          return PollResult.failed(
+            message: status.errors.isEmpty
+                ? status.status
+                : '${status.status}: ${status.errors.join('; ')}',
+          );
+        }
+        if (status.isFailed) {
+          final details = status.errors.isEmpty
+              ? status.status
+              : '${status.status}: ${status.errors.join('; ')}';
+          return PollResult.failed(message: details);
+        }
+        if (commitOnly && !status.isCommitInProgress) {
+          return PollResult.succeeded(status, message: status.status);
+        }
+        return PollResult.pending(message: 'status: ${status.status}');
+      },
+    );
+  } on ShipException catch (error) {
     throw ShipException(
-      'Microsoft Store submission `$submissionId` was committed, but '
-      'certification/publishing failed: '
-      '${pollResult.message ?? 'unknown failure'}',
+      'Microsoft Store submission `$submissionId` was committed, but status '
+      'polling failed: ${error.message}',
       exitCode: ExitCode.continuationFailed,
     );
-  } finally {
-    ioClient?.close();
   }
+
+  if (commitRejected) {
+    throw await _abandonSubmission(
+      context,
+      client,
+      safeAppId,
+      submissionId,
+      ShipException(
+        'Microsoft Store refused the commit of submission `$submissionId`: '
+        '${pollResult.message ?? 'unknown failure'}',
+      ),
+    );
+  }
+
+  if (pollResult.isSucceeded && pollResult.value != null) {
+    return MicrosoftStoreUploadResult(
+      applicationId: safeAppId,
+      submissionId: submissionId,
+      packageFileName: packageFileName,
+      committed: true,
+      finalStatus: pollResult.value,
+    );
+  }
+
+  if (pollResult.interrupted) {
+    throw ShipException(
+      'Microsoft Store submission `$submissionId` was committed, but '
+      'certification polling was interrupted',
+      exitCode: ExitCode.continuationFailed,
+    );
+  }
+  if (pollResult.timedOut) {
+    final unfinished = commitOnly
+        ? 'the Store did not finish taking the commit'
+        : 'certification did not finish';
+    throw ShipException(
+      'Microsoft Store submission `$submissionId` was committed, but '
+      '$unfinished within the polling budget '
+      '(${pollResult.message ?? 'pending'})',
+      exitCode: ExitCode.continuationFailed,
+    );
+  }
+
+  throw ShipException(
+    'Microsoft Store submission `$submissionId` was committed, but '
+    'certification/publishing failed: '
+    '${pollResult.message ?? 'unknown failure'}',
+    exitCode: ExitCode.continuationFailed,
+  );
 }
 
 /// Returns an `xtask` [Verb] wrapping [uploadToMicrosoftStore].
