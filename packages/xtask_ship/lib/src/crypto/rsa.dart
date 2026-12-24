@@ -132,40 +132,31 @@ final class RsaPrivateKey {
 
   /// Parses a PKCS#8 `PrivateKeyInfo` DER structure containing an RSA key.
   factory RsaPrivateKey.fromPkcs8Der(Uint8List der) {
-    final root = parseDer(der);
-    if (root.tag != internalTagSequence) {
-      throw const CryptoException('Expected ASN.1 SEQUENCE for PKCS#8 key');
-    }
-    final fields = parseDerSequence(root.value);
-    if (fields.length < 3) {
-      throw const CryptoException('Incomplete PKCS#8 PrivateKeyInfo');
-    }
-    final version = derElementToBigInt(fields[0]);
-    if (version != BigInt.zero) {
-      throw const CryptoException('Unsupported PKCS#8 version');
-    }
-    if (fields[1].tag != internalTagSequence) {
-      throw const CryptoException('Expected AlgorithmIdentifier SEQUENCE');
-    }
-    final algFields = parseDerSequence(fields[1].value);
-    if (algFields.isEmpty) {
-      throw const CryptoException('Empty PKCS#8 AlgorithmIdentifier');
-    }
-    final oid = derElementToOid(algFields[0]);
-    if (oid != _oidRsaEncryption) {
-      throw const CryptoException('PKCS#8 key is not an RSA key');
-    }
-    if (algFields.length > 2) {
-      throw const CryptoException('Unexpected RSA AlgorithmIdentifier params');
-    }
-    if (algFields.length == 2 &&
-        (algFields[1].tag != _tagNull || algFields[1].value.isNotEmpty)) {
-      throw const CryptoException('Unexpected RSA AlgorithmIdentifier params');
-    }
-    if (fields[2].tag != internalTagOctetString) {
-      throw const CryptoException('Expected OCTET STRING for PKCS#8 key body');
-    }
-    return RsaPrivateKey.fromPkcs1Der(fields[2].value);
+    final body = internalPkcs8KeyBody(
+      der,
+      notSequence: 'Expected ASN.1 SEQUENCE for PKCS#8 key',
+      checkAlgorithm: (algFields) {
+        if (algFields.isEmpty) {
+          throw const CryptoException('Empty PKCS#8 AlgorithmIdentifier');
+        }
+        final oid = derElementToOid(algFields[0]);
+        if (oid != _oidRsaEncryption) {
+          throw const CryptoException('PKCS#8 key is not an RSA key');
+        }
+        if (algFields.length > 2) {
+          throw const CryptoException(
+            'Unexpected RSA AlgorithmIdentifier params',
+          );
+        }
+        if (algFields.length == 2 &&
+            (algFields[1].tag != _tagNull || algFields[1].value.isNotEmpty)) {
+          throw const CryptoException(
+            'Unexpected RSA AlgorithmIdentifier params',
+          );
+        }
+      },
+    );
+    return RsaPrivateKey.fromPkcs1Der(body);
   }
 
   /// RSA modulus `n`.

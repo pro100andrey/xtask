@@ -295,6 +295,38 @@ Uint8List derEncodeSequence(List<Uint8List> items) {
   return derEncodeTag(internalTagSequence, body);
 }
 
+/// The key inside a PKCS#8 `PrivateKeyInfo`: the content of its OCTET STRING.
+///
+/// [checkAlgorithm] is given the fields of the AlgorithmIdentifier and throws
+/// for one that is not the caller's, before the key body is looked at.
+/// [notSequence] is the message for a [der] that is not a SEQUENCE.
+Uint8List internalPkcs8KeyBody(
+  Uint8List der, {
+  required String notSequence,
+  required void Function(List<Asn1Element> algFields) checkAlgorithm,
+}) {
+  final root = parseDer(der);
+  if (root.tag != internalTagSequence) {
+    throw CryptoException(notSequence);
+  }
+  final fields = parseDerSequence(root.value);
+  if (fields.length < 3) {
+    throw const CryptoException('Incomplete PKCS#8 PrivateKeyInfo');
+  }
+  final version = derElementToBigInt(fields[0]);
+  if (version != BigInt.zero) {
+    throw const CryptoException('Unsupported PKCS#8 version');
+  }
+  if (fields[1].tag != internalTagSequence) {
+    throw const CryptoException('Expected AlgorithmIdentifier SEQUENCE');
+  }
+  checkAlgorithm(parseDerSequence(fields[1].value));
+  if (fields[2].tag != internalTagOctetString) {
+    throw const CryptoException('Expected OCTET STRING for PKCS#8 key body');
+  }
+  return fields[2].value;
+}
+
 /// Converts a 64-byte IEEE P1363 `(r || s)` ECDSA signature to ASN.1 DER.
 Uint8List ecdsaRawToDer(Uint8List rawSignature64) {
   if (rawSignature64.length != 64) {

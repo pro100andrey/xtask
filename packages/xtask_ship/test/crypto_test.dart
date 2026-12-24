@@ -1123,6 +1123,186 @@ void main() {
     });
   });
 
+  group('PKCS#8 envelope', () {
+    Uint8List tlv(int tag, List<int> content) => derEncodeTag(tag, content);
+    Uint8List seq(List<Uint8List> items) => derEncodeSequence(items);
+
+    // OID contents: rsaEncryption, id-ecPublicKey, prime256v1, secp384r1.
+    final rsaOid = tlv(0x06, _hexToBytes('2a864886f70d010101'));
+    final ecOid = tlv(0x06, _hexToBytes('2a8648ce3d0201'));
+    final p256Oid = tlv(0x06, _hexToBytes('2a8648ce3d030107'));
+    final p384Oid = tlv(0x06, _hexToBytes('2b81040022'));
+    final nul = tlv(0x05, const []);
+    final version = tlv(0x02, const [0]);
+    // A key body that is empty, so that an accepted envelope is told apart by
+    // the refusal of the key inside it.
+    final body = tlv(0x04, const []);
+    const pastEnvelope = 'Unexpected end of ASN.1 DER input';
+
+    Matcher refuses(String message) => throwsA(
+      isA<CryptoException>().having((e) => e.message, 'message', message),
+    );
+
+    final readers = <String, (void Function(Uint8List), Uint8List, String)>{
+      'RSA': (
+        RsaPrivateKey.fromPkcs8Der,
+        seq([rsaOid, nul]),
+        'Expected ASN.1 SEQUENCE for PKCS#8 key',
+      ),
+      'EC': (
+        EcPrivateKey.fromPkcs8Der,
+        seq([ecOid, p256Oid]),
+        'Expected ASN.1 SEQUENCE for PKCS#8 EC key',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: (read, algorithm, notSequence))
+        in readers.entries) {
+      test('the $name reader refuses a malformed envelope', () {
+        final whole = seq([version, algorithm, body]);
+        final cases = <(String, Uint8List, String)>[
+          ('no bytes', Uint8List(0), pastEnvelope),
+          (
+            'trailing bytes',
+            Uint8List.fromList([...whole, 0]),
+            'Trailing bytes after ASN.1 DER element',
+          ),
+          ('not a SEQUENCE', body, notSequence),
+          (
+            'a truncated field',
+            tlv(0x30, const [0x02]),
+            'Truncated ASN.1 DER length',
+          ),
+          (
+            'two fields',
+            seq([version, algorithm]),
+            'Incomplete PKCS#8 PrivateKeyInfo',
+          ),
+          (
+            'a version that is no INTEGER',
+            seq([nul, algorithm, body]),
+            'Expected ASN.1 DER INTEGER',
+          ),
+          (
+            'an empty version',
+            seq([tlv(0x02, const []), algorithm, body]),
+            'Expected ASN.1 DER INTEGER',
+          ),
+          (
+            'a negative version',
+            seq([
+              tlv(0x02, const [0x80]),
+              algorithm,
+              body,
+            ]),
+            'Unexpected negative ASN.1 DER INTEGER',
+          ),
+          (
+            'a padded version',
+            seq([
+              tlv(0x02, const [0, 0]),
+              algorithm,
+              body,
+            ]),
+            'Non-minimal ASN.1 DER INTEGER padding',
+          ),
+          (
+            'version 1',
+            seq([
+              tlv(0x02, const [1]),
+              algorithm,
+              body,
+            ]),
+            'Unsupported PKCS#8 version',
+          ),
+          (
+            'an algorithm that is no SEQUENCE',
+            seq([version, nul, body]),
+            'Expected AlgorithmIdentifier SEQUENCE',
+          ),
+          (
+            'a truncated algorithm field',
+            seq([
+              version,
+              tlv(0x30, const [0x06]),
+              body,
+            ]),
+            'Truncated ASN.1 DER length',
+          ),
+          (
+            'a key body that is no OCTET STRING',
+            seq([version, algorithm, nul]),
+            'Expected OCTET STRING for PKCS#8 key body',
+          ),
+          ('an empty key body', whole, pastEnvelope),
+        ];
+        for (final (what, der, message) in cases) {
+          expect(() => read(der), refuses(message), reason: what);
+        }
+      });
+    }
+
+    // The key body is wrong as well in each case: the algorithm is refused
+    // first.
+    test('the RSA reader refuses another AlgorithmIdentifier', () {
+      const params = 'Unexpected RSA AlgorithmIdentifier params';
+      final cases = <(List<Uint8List>, String)>[
+        ([], 'Empty PKCS#8 AlgorithmIdentifier'),
+        ([nul], 'Expected ASN.1 DER OBJECT IDENTIFIER'),
+        ([ecOid, p256Oid], 'PKCS#8 key is not an RSA key'),
+        ([rsaOid, nul, nul], params),
+        ([rsaOid, body], params),
+        (
+          [
+            rsaOid,
+            tlv(0x05, const [0]),
+          ],
+          params,
+        ),
+      ];
+      for (final (fields, message) in cases) {
+        expect(
+          () => RsaPrivateKey.fromPkcs8Der(seq([version, seq(fields), nul])),
+          refuses(message),
+        );
+      }
+      // The NULL parameter may be left out.
+      expect(
+        () => RsaPrivateKey.fromPkcs8Der(
+          seq([
+            version,
+            seq([rsaOid]),
+            body,
+          ]),
+        ),
+        refuses(pastEnvelope),
+      );
+    });
+
+    test('the EC reader refuses another AlgorithmIdentifier', () {
+      const count = 'Invalid EC AlgorithmIdentifier';
+      const notOid = 'Expected ASN.1 DER OBJECT IDENTIFIER';
+      final cases = <(List<Uint8List>, String)>[
+        ([], count),
+        ([ecOid], count),
+        ([ecOid, p256Oid, nul], count),
+        ([nul, p256Oid], notOid),
+        ([rsaOid, nul], 'PKCS#8 key is not an EC key'),
+        ([ecOid, nul], notOid),
+        (
+          [ecOid, p384Oid],
+          'Unsupported EC curve; only NIST P-256 (prime256v1) is supported',
+        ),
+      ];
+      for (final (fields, message) in cases) {
+        expect(
+          () => EcPrivateKey.fromPkcs8Der(seq([version, seq(fields), nul])),
+          refuses(message),
+        );
+      }
+    });
+  });
+
   group('generateSecurePassword', () {
     test(
       'generates URL-safe alphanumeric passwords free of metacharacters',

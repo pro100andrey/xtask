@@ -295,39 +295,26 @@ final class EcPrivateKey {
 
   /// Parses an RFC 5958 PKCS#8 `PrivateKeyInfo` DER structure for P-256.
   factory EcPrivateKey.fromPkcs8Der(Uint8List der) {
-    final root = parseDer(der);
-    if (root.tag != internalTagSequence) {
-      throw const CryptoException('Expected ASN.1 SEQUENCE for PKCS#8 EC key');
-    }
-    final fields = parseDerSequence(root.value);
-    if (fields.length < 3) {
-      throw const CryptoException('Incomplete PKCS#8 PrivateKeyInfo');
-    }
-    final version = derElementToBigInt(fields[0]);
-    if (version != BigInt.zero) {
-      throw const CryptoException('Unsupported PKCS#8 version');
-    }
-    if (fields[1].tag != internalTagSequence) {
-      throw const CryptoException('Expected AlgorithmIdentifier SEQUENCE');
-    }
-    final algFields = parseDerSequence(fields[1].value);
-    if (algFields.length != 2) {
-      throw const CryptoException('Invalid EC AlgorithmIdentifier');
-    }
-    final keyOid = derElementToOid(algFields[0]);
-    if (keyOid != _oidEcPublicKey) {
-      throw const CryptoException('PKCS#8 key is not an EC key');
-    }
-    final curveOid = derElementToOid(algFields[1]);
-    if (curveOid != _oidPrime256v1) {
-      throw const CryptoException(
-        'Unsupported EC curve; only NIST P-256 (prime256v1) is supported',
-      );
-    }
-    if (fields[2].tag != internalTagOctetString) {
-      throw const CryptoException('Expected OCTET STRING for PKCS#8 key body');
-    }
-    return EcPrivateKey.fromSec1Der(fields[2].value);
+    final body = internalPkcs8KeyBody(
+      der,
+      notSequence: 'Expected ASN.1 SEQUENCE for PKCS#8 EC key',
+      checkAlgorithm: (algFields) {
+        if (algFields.length != 2) {
+          throw const CryptoException('Invalid EC AlgorithmIdentifier');
+        }
+        final keyOid = derElementToOid(algFields[0]);
+        if (keyOid != _oidEcPublicKey) {
+          throw const CryptoException('PKCS#8 key is not an EC key');
+        }
+        final curveOid = derElementToOid(algFields[1]);
+        if (curveOid != _oidPrime256v1) {
+          throw const CryptoException(
+            'Unsupported EC curve; only NIST P-256 (prime256v1) is supported',
+          );
+        }
+      },
+    );
+    return EcPrivateKey.fromSec1Der(body);
   }
 
   /// Secret scalar `d` (`1 <= d < n`).
