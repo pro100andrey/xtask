@@ -174,10 +174,12 @@ If the release was created and uploading an asset failed, the run answers
 `4`: the release exists, and running again uploads to it. With `clobber:
 false`, first delete the assets that did arrive.
 
-Replacing an asset deletes the old one before the new one is uploaded, so an
-upload that fails can leave the release without it
-([`gh release upload`](https://cli.github.com/manual/gh_release_upload)); run
-again.
+Replacing an asset
+[deletes the old one before the new one is uploaded](https://cli.github.com/manual/gh_release_upload),
+so when the upload to an existing release fails or is interrupted, the release
+may be left without files of those names, and the run answers `4`: run again to
+upload them. With `clobber: false` nothing is deleted and such a failure
+answers `1`.
 
 ## Example
 
@@ -448,6 +450,6 @@ release the run creates; an existing release only gets the assets.
 | `3` | `signtool`, `MakeAppx`, `ISCC.exe`, `wix`, `msstore` or `gh` is not found. | Install it, or give its path. |
 | `4` | `microsoftStoreUpload`: the submission was committed, or may have been, and what followed failed or timed out. | Do not run again. Open the submission in Partner Center. With `deletePendingSubmission: true` a second run would delete it. |
 | `4` | `microsoftStoreCliUpload`: stopped while `msstore publish` was committing. | Check Partner Center before running again. |
-| `4` | `directReleaseUpload`: the release was created and the assets are not all there. | Run again: it uploads to the release it made. |
+| `4` | `directReleaseUpload`: the assets are not all there, on a release the run created, or on an existing one whose files it was replacing, which may then be gone. | Run again: it uploads to the release. |
 
 The build verbs never answer `4`: they can be run again.

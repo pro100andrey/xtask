@@ -88,7 +88,8 @@ void _exitCodeTests() {
     }
 
     // Each row: how `view`, `create` and `upload` end, and at which of them
-    // Ctrl-C arrives.
+    // Ctrl-C arrives. A `null` view is a release that is not there. Files of
+    // an existing one are replaced, as by default.
     for (final (name, view, create, upload, stopAt, code) in [
       ('view fails', 70, 0, 0, null, 1),
       ('view cannot start', 3, 0, 0, null, 3),
@@ -100,9 +101,12 @@ void _exitCodeTests() {
       ('upload fails after create', null, 0, 70, null, 4),
       ('upload cannot start after create', null, 0, 3, null, 4),
       ('Ctrl-C during upload after create', null, 0, 0, 'upload', 4),
-      ('upload fails', 0, 0, 70, null, 1),
+      // `gh` deletes a file of the release before it uploads the new one.
+      ('upload fails', 0, 0, 70, null, 4),
       ('upload cannot start', 0, 0, 3, null, 3),
-      ('Ctrl-C during upload', 0, 0, 0, 'upload', 1),
+      // 4 is how `gh` refuses without a login, before the command runs.
+      ('upload without a login', 0, 0, 4, null, 1),
+      ('Ctrl-C during upload', 0, 0, 0, 'upload', 4),
     ]) {
       test('$name: $code', () async {
         late final RecordingVerbContext verb;
@@ -135,6 +139,72 @@ void _exitCodeTests() {
         expect(answered, code);
       });
     }
+
+    for (final (name, upload, stopAt) in [
+      ('upload fails', 70, null),
+      ('Ctrl-C during upload', 0, 'upload'),
+    ]) {
+      test('$name, keeping the files there: 1', () async {
+        late final RecordingVerbContext verb;
+        verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) {
+            if (call.argv[2] == stopAt) {
+              verb.interrupt();
+            }
+            return answer(exitCode: call.argv[2] == 'upload' ? upload : 0);
+          },
+        );
+        final code = await _exitCode(
+          verb,
+          (c) => uploadDirectRelease(
+            c,
+            const DirectReleaseConfig(
+              tag: 'v1',
+              assets: ['app.exe'],
+              clobber: false,
+            ),
+          ),
+        );
+        expect(code, ExitCode.taskFailed);
+      });
+    }
+
+    test('a failed replacement says the earlier files may be gone', () async {
+      for (final stopAt in [null, 'upload']) {
+        late final RecordingVerbContext verb;
+        verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) {
+            if (call.argv[2] == stopAt) {
+              verb.interrupt();
+            }
+            return call.argv[2] == 'upload'
+                ? answer(exitCode: 1, stderr: 'HTTP 502')
+                : answer();
+          },
+        );
+        await expectLater(
+          uploadDirectRelease(
+            verb.context,
+            const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('may be gone'),
+                contains('run again'),
+                stopAt == null ? contains('HTTP 502') : contains('interrupted'),
+              ),
+            ),
+          ),
+        );
+      }
+    });
 
     test('returns the tag, what was uploaded and who created it', () async {
       for (final existing in [false, true]) {
@@ -495,33 +565,6 @@ void main() {
           logs.any((l) => l.contains('was created') && l.contains('re-run')),
           isTrue,
         );
-      },
-    );
-
-    test(
-      'returns ExitCode.taskFailed (1) when upload fails on an already '
-      'existing release',
-      () async {
-        final asset = File(p.join(root.path, 'app.exe'))
-          ..writeAsStringSync('binary');
-        final ctx = makeContext(
-          tools: {'gh': '/usr/bin/gh'},
-          onCapture: (call) async {
-            if (call.argv[2] == 'view') {
-              return (exitCode: ExitCode.success, stdout: '', stderr: '');
-            }
-            return (exitCode: 1, stdout: '', stderr: 'upload failed');
-          },
-        );
-
-        final code = await shipVerb(
-          'release',
-          (c) => uploadDirectRelease(
-            c,
-            DirectReleaseConfig(tag: 'v3.0.0', assets: [asset.path]),
-          ),
-        )(ctx);
-        expect(code, ExitCode.taskFailed);
       },
     );
 

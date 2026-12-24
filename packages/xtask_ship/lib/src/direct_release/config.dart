@@ -59,6 +59,7 @@ final class DirectReleaseConfig {
   final bool? latest;
 
   /// Whether to overwrite existing assets with the same name (`--clobber`).
+  /// `gh` deletes the old file before it uploads the new one.
   final bool clobber;
 
   /// Optional GitHub repository override (`[HOST/]OWNER/REPO`) passed to

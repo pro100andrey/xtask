@@ -84,6 +84,8 @@ Future<void> main(List<String> args) async {
         testFlight: const TestFlightOptions(
           betaGroups: ['Internal Testers'],
           releaseNotes: ChangelogReleaseNotes(),
+          // The app owner's answer about encryption, not a default:
+          // see "Export compliance" in doc/apple.md.
           usesNonExemptEncryption: false,
         ),
       ),
@@ -95,6 +97,8 @@ Future<void> main(List<String> args) async {
           releaseNotes: ChangelogReleaseNotes(),
           submitForReview: true,
           phasedRelease: true,
+          // The app owner's answer about encryption, not a default:
+          // see "Export compliance" in doc/apple.md.
           usesNonExemptEncryption: false,
         ),
       ),

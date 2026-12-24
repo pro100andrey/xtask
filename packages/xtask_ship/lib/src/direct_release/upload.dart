@@ -20,6 +20,10 @@ final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
 final _dashVersionPattern = RegExp('-v(?=[0-9])');
 final _leadingVersionVPattern = RegExp('^[vV](?=[0-9])');
 
+/// How `gh` exits when it has no login for the host: its root command refuses
+/// before the command runs (cli/cli `pkg/cmd/root/root.go`).
+const _ghNeedsLogin = 4;
+
 /// Characters that `gh release upload` expands as a glob in an asset argument.
 ///
 /// cli/cli `pkg/cmd/release/shared/upload.go` (`AssetsFromArgs`) passes every
@@ -120,10 +124,10 @@ final class DirectReleaseResult {
 /// - [ExitCode.invalidFile] (`2`) for invalid configuration, missing assets, or
 ///   duplicate asset basenames.
 /// - [ExitCode.missingTool] (`3`) when `gh` is not on `PATH`.
-/// - [ExitCode.continuationFailed] (`4`) if `gh release create` created a new
-///   release but uploading the assets subsequently failed or was interrupted.
-/// - [ExitCode.taskFailed] (`1`) on other `gh` failures or interruption prior
-///   to creating the release.
+/// - [ExitCode.continuationFailed] (`4`) if uploading the assets failed or was
+///   interrupted after `gh release create` made the release, or while replacing
+///   the files of an existing one ([DirectReleaseConfig.clobber]).
+/// - [ExitCode.taskFailed] (`1`) on other `gh` failures or interruption.
 Future<DirectReleaseResult> uploadDirectRelease(
   VerbContext context,
   DirectReleaseConfig config, {
@@ -511,6 +515,14 @@ Future<DirectReleaseResult> _publishDirectRelease(
       workingDirectory: context.root,
     );
 
+    // `gh release upload --clobber` deletes a file of the release before it
+    // uploads the new one, and does not say how far it got.
+    ShipException replacing(String what) => ShipException(
+      '$what; files of GitHub release `$tag` that had these names may be gone '
+      '— run again to upload them',
+      exitCode: ExitCode.continuationFailed,
+    );
+
     if (context.isInterrupted) {
       if (createdRelease) {
         throw ShipException(
@@ -519,7 +531,8 @@ Future<DirectReleaseResult> _publishDirectRelease(
           exitCode: ExitCode.continuationFailed,
         );
       }
-      throw ShipException('interrupted during `gh release upload $tag`');
+      final what = 'interrupted during `gh release upload $tag`';
+      throw config.clobber ? replacing(what) : ShipException(what);
     }
 
     if (uploaded.exitCode != ExitCode.success) {
@@ -532,9 +545,17 @@ Future<DirectReleaseResult> _publishDirectRelease(
           exitCode: ExitCode.continuationFailed,
         );
       }
+      final what =
+          '`gh release upload $tag` failed (exit ${uploaded.exitCode})'
+          '${detail.isEmpty ? '' : ': $detail'}';
+      final startedNothing =
+          uploaded.exitCode == ExitCode.missingTool ||
+          uploaded.exitCode == _ghNeedsLogin;
+      if (config.clobber && !startedNothing) {
+        throw replacing(what);
+      }
       throw ShipException(
-        '`gh release upload $tag` failed (exit ${uploaded.exitCode})'
-        '${detail.isEmpty ? '' : ': $detail'}',
+        what,
         exitCode: uploaded.exitCode == ExitCode.missingTool
             ? ExitCode.missingTool
             : ExitCode.taskFailed,
@@ -560,8 +581,7 @@ Verb directReleaseUpload(DirectReleaseConfig config, {ShipHost? host}) =>
     );
 
 bool _isReleaseNotFound(Captured result) {
-  if (result.exitCode == 4) {
-    // GitHub CLI exit code 4 indicates authentication failure.
+  if (result.exitCode == _ghNeedsLogin) {
     return false;
   }
   final stderrLower = result.stderr.toLowerCase();
