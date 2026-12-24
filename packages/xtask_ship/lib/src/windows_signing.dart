@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'common/errors.dart';
 import 'common/paths.dart';
 import 'common/process.dart';
 import 'platform.dart';

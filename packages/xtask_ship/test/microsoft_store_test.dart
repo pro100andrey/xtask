@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/microsoft_store.dart';
 import 'package:xtask_ship/src/platform.dart';

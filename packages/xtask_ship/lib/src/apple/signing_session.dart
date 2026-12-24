@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:xtask/xtask.dart';
 
 import '../apple_config.dart';
+import '../common/errors.dart';
 import '../platform.dart';
 import '../secret.dart';
 import 'keychain.dart';

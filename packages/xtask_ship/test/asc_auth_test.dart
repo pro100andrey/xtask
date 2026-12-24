@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';

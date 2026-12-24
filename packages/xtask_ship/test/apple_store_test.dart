@@ -10,6 +10,7 @@ import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/apple_store.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
 import 'package:xtask_ship/src/asc_connection.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';

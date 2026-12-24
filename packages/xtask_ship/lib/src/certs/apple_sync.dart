@@ -9,6 +9,7 @@ import 'package:xtask/xtask.dart';
 
 import '../apple_provisioning.dart';
 import '../cert_vault.dart';
+import '../common/errors.dart';
 import '../common/redaction.dart';
 import '../crypto.dart';
 import '../http_transport.dart';

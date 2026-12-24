@@ -7,6 +7,7 @@ import '../apple/verify.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
+import '../common/errors.dart';
 import '../common/paths.dart';
 import '../common/process.dart';
 import '../common/redaction.dart';

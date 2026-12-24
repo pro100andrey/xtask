@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
+import '../common/errors.dart';
 import '../crypto.dart';
 import '../secret.dart';
 import 'audit.dart';

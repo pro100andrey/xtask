@@ -4,6 +4,7 @@ library;
 
 import 'package:xtask/xtask.dart';
 
+import 'common/errors.dart';
 import 'platform.dart';
 import 'release_notes.dart';
 import 'secret.dart';

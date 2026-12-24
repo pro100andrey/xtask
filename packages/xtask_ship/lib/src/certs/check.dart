@@ -7,6 +7,7 @@ import '../apple_provisioning.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
 import '../cert_vault.dart';
+import '../common/errors.dart';
 import '../platform.dart';
 import '../secret.dart';
 import '../ship_verb.dart';

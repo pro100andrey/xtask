@@ -8,6 +8,7 @@ import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/android_artifact.dart';
 import 'package:xtask_ship/src/android_build.dart';
 import 'package:xtask_ship/src/android_config.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/flutter_build.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';

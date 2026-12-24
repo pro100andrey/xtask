@@ -12,6 +12,7 @@ import '../apple_provisioning.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
 import '../cert_vault.dart';
+import '../common/errors.dart';
 import '../common/paths.dart';
 import '../common/process.dart';
 import '../platform.dart';

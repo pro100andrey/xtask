@@ -7,6 +7,7 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/apple_signing.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 

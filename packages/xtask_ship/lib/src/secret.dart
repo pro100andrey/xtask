@@ -18,8 +18,6 @@ import 'common/process.dart';
 import 'common/redaction.dart';
 import 'platform.dart';
 
-export 'common/errors.dart' show ShipException;
-
 /// Exception thrown when a required secret is missing, malformed, tracked in
 /// git, or cannot be materialized safely.
 final class SecretException extends ShipException {

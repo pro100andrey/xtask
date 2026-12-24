@@ -8,6 +8,7 @@ import 'package:xtask/xtask.dart';
 
 import '../apple_config.dart';
 import '../asc_auth.dart';
+import '../common/errors.dart';
 import '../common/process.dart';
 import '../common/redaction.dart';
 import '../platform.dart';

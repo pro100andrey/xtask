@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/android_config.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/crypto.dart';
 import 'package:xtask_ship/src/google_play.dart';
 import 'package:xtask_ship/src/http_transport.dart';

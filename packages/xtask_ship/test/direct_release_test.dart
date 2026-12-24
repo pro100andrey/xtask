@@ -5,10 +5,10 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/direct_release.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
-import 'package:xtask_ship/src/secret.dart';
 import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 

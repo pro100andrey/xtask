@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:xtask/xtask.dart';
 
 import 'android_config.dart';
+import 'common/errors.dart';
 import 'common/process.dart';
 import 'platform.dart';
 import 'secret.dart';
