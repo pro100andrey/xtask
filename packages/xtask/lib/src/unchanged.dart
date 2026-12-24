@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 
 import 'errors.dart';
 import 'exit_codes.dart';
+import 'graph.dart';
 import 'model.dart';
 import 'sets.dart';
 
@@ -49,7 +50,7 @@ String? unchangedRefusal(Task task, Map<String, NamedSet> sets) {
 /// `empty` is kept rather than thrown, because a set the run is about to
 /// fill is empty before it and that is a change, not a mistake. Only a set
 /// empty before AND after has nothing to compare.
-typedef Reach = ({List<String> members, EmptySetException? empty});
+typedef SetReach = ({List<String> members, EmptySetException? empty});
 
 /// What [task]'s `unchanged:` set reaches when the run begins, or why it
 /// cannot be compared.
@@ -68,7 +69,7 @@ typedef Reach = ({List<String> members, EmptySetException? empty});
 /// into it and 2 where it did not.
 ///
 /// Throws [RunFailure].
-Reach unchangedReach(
+SetReach unchangedReach(
   SetExpander expander,
   Task task,
   Map<String, NamedSet> sets,
@@ -90,7 +91,7 @@ Reach unchangedReach(
 /// The members of set [name], for [task]: an empty set kept, anything else
 /// the set refuses thrown as the task's [RunFailure], since a set that cannot
 /// be expanded stops a task wherever it is read.
-Reach _reach(SetExpander expander, Task task, String name, NamedSet set) {
+SetReach _reach(SetExpander expander, Task task, String name, NamedSet set) {
   try {
     return (members: expander.expand(name, set), empty: null);
   } on EmptySetException catch (problem) {
@@ -105,7 +106,7 @@ Reach _reach(SetExpander expander, Task task, String name, NamedSet set) {
 
 /// Every file a set reaches, by its path from the root, with its bytes.
 ///
-/// [empty] is the set's own refusal when it had no members — see [Reach].
+/// [empty] is the set's own refusal when it had no members — see [SetReach].
 final class Holding {
   const Holding(this.files, {this.empty});
 
@@ -131,7 +132,7 @@ Holding holding(
   Task task,
   String name,
   NamedSet set, {
-  Reach? reach,
+  SetReach? reach,
 }) {
   final (:members, :empty) = reach ?? _reach(expander, task, name, set);
   if (empty != null) {
@@ -226,4 +227,119 @@ RunFailure changedASet(Task task, String set, List<String> changed) {
       advice,
     ].join('\n'),
   );
+}
+
+/// The `unchanged:` check over one plan: what each task's set held before
+/// anything ran, and what became of it.
+final class UnchangedGuard {
+  UnchangedGuard({required String root, required this.sets, required this.os})
+    : _expander = SetExpander(root: root);
+
+  final Map<String, NamedSet> sets;
+
+  /// The machine the plan is for: a task it will not run holds nothing.
+  final OperatingSystem os;
+
+  /// What an `unchanged:` set is expanded with, under the resolver's rules.
+  ///
+  /// Its own rather than the resolver's, because `--only` narrows what the
+  /// resolver hands a body and must not narrow this: a generator run for one
+  /// member can still rewrite another's files, and that is a change too.
+  final SetExpander _expander;
+
+  /// What each `unchanged:` task's set held when [hold] read it, by task.
+  final _found = <String, Holding>{};
+
+  final _unreadable = <String, RunFailure>{};
+
+  /// Why a task's `unchanged:` could not be read by [hold], by task.
+  Map<String, RunFailure> get unreadable => _unreadable;
+
+  /// The tasks of [plan] that hold a set on [os], in the plan's order.
+  ///
+  /// A task this machine will not run holds nothing: its set is not the
+  /// question here, and one that cannot be read would be a refusal kept for a
+  /// task that never reaches the point of saying it.
+  Iterable<Task> _holders(Plan plan) => [
+    for (final step in plan.steps)
+      if (step.task.unchanged != null && step.task.isFor(os)) step.task,
+  ];
+
+  /// The first refusal in [plan] of a set that cannot be compared, or null:
+  /// what `--dry-run` answers. No file is read.
+  RunFailure? refusal(Plan plan) {
+    for (final task in _holders(plan)) {
+      try {
+        unchangedReach(_expander, task, sets);
+      } on RunFailure catch (failure) {
+        return failure;
+      }
+    }
+    return null;
+  }
+
+  /// Reads every `unchanged:` set in [plan], before anything has run.
+  ///
+  /// **When the run begins, not when the task is reached, and not when its
+  /// `needs:` begin.** A generation is often several steps — `gen-l10n`, then
+  /// `build_runner` — and the task that holds the set is the composite over
+  /// them, so the set has to be read before its `needs:`. And a `needs:` runs
+  /// once per invocation, for whichever branch of the graph reaches it first:
+  /// in a gate where `test` needs `build` and is listed ahead of `codegen`,
+  /// `build` has regenerated everything before `codegen`'s own steps would
+  /// begin, and a set read then compares the regenerated files with
+  /// themselves — stale committed code, passed. Before the walk is the one
+  /// moment that is before every step of every branch.
+  ///
+  /// The price is said in doc/reference.md: anything in the run that writes the
+  /// set before the task ends counts against it. That is the question asked —
+  /// whether the committed files are what this run leaves — and a task that is
+  /// to write them is not one to hold them unchanged.
+  void hold(Plan plan) {
+    // Per set, so two tasks holding one set read it once: both are read at
+    // the same moment, so they would read the same thing.
+    final read = <String, Holding>{};
+    for (final task in _holders(plan)) {
+      final name = task.unchanged!;
+      try {
+        final reach = unchangedReach(_expander, task, sets);
+        _found[task.name] = read[name] ??= holding(
+          _expander,
+          task,
+          name,
+          sets[name]!,
+          reach: reach,
+        );
+      } on RunFailure catch (failure) {
+        _unreadable[task.name] = failure;
+      }
+    }
+  }
+
+  /// Why [task] fails, measured against what its set held when [hold] read
+  /// it, or null: nothing changed, or nothing was held for it.
+  RunFailure? changed(Task task) {
+    final before = _found[task.name];
+    if (before == null) {
+      return null;
+    }
+    final name = task.unchanged!;
+    final Holding after;
+    try {
+      after = holding(_expander, task, name, sets[name]!);
+    } on RunFailure catch (failure) {
+      return failure;
+    }
+    if ((before.empty, after.empty) case (_?, final empty?)) {
+      // Empty then and empty now: nothing was compared, and a check that
+      // compared nothing is the green result nobody checked. A set the run
+      // filled, or emptied, is a change and is said as one below.
+      return RunFailure(
+        ExitCode.invalidFile,
+        'task `${task.name}` has nothing to compare:\n$empty',
+      );
+    }
+    final changed = changes(before, after);
+    return changed.isEmpty ? null : changedASet(task, name, changed);
+  }
 }

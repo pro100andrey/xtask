@@ -199,7 +199,7 @@ void main() {
     test('refuses an extension without a manifest', () async {
       expect(
         await vsCodeInstall(_extension)(context()),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
       expect(said.join('\n'), contains('package.json'));
     });
@@ -211,7 +211,7 @@ void main() {
       );
       expect(
         await vsCodeInstall(_extension)(context()),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
       expect(said.join('\n'), contains('"version"'));
     });
@@ -221,10 +221,20 @@ void main() {
       vsix();
       expect(
         await vsCodeInstall(_extension)(context(args: const ['--force'])),
-        ExitCode.taskFailed,
+        ExitCode.invalidFile,
       );
       expect(started, isEmpty);
       expect(said.join('\n'), contains('--force'));
+    });
+
+    test('refuses `--profile` with no name after it', () async {
+      manifest();
+      vsix();
+      expect(
+        await vsCodeInstall(_extension)(context(args: const ['--profile'])),
+        ExitCode.invalidFile,
+      );
+      expect(started, isEmpty);
     });
 
     test('maps a non-zero exit code from `code` to taskFailed', () async {
@@ -299,6 +309,16 @@ void main() {
   });
 
   group('profiles', () {
+    test('takes no `--` arguments', () async {
+      manifest();
+      expect(
+        await vsCodeProfiles(_extension)(context(args: const ['--all'])),
+        ExitCode.invalidFile,
+      );
+      expect(said.single, contains('`--all`'));
+      expect(asked, isEmpty);
+    });
+
     test('lists each profile with the build it holds', () async {
       manifest();
       profiles(['Dart Work', 'Play']);

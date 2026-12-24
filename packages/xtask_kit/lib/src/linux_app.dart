@@ -7,8 +7,11 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
+import 'args.dart';
 import 'home.dart';
 import 'on_path.dart';
+import 'ownership.dart';
+import 'paths.dart';
 import 'replace.dart';
 
 /// A built Linux app, and what [linuxAppInstall] needs to know to install it.
@@ -43,7 +46,7 @@ final class LinuxApp {
 
   /// What of [bundle] is installed, by name; null for all of it. A staged
   /// release that also carries its `README` and its licences names the three
-  /// the app runs from.
+  /// the app runs from. It has to take in [binary], or the install refuses.
   final List<String>? contents;
 
   /// Files, from [bundle], without which it is not the app to install — a
@@ -137,21 +140,22 @@ final class LinuxAppPlaces {
 /// `do:` a verb installing [app] for whoever runs it, on Linux:
 ///
 /// - the bundle into `~/.local/lib/<binary>`, replacing an earlier one whole
-///   ([replaceDirectory]) and marked as the app's ([markDirectory]);
+///   ([replaceDirectory]) and marked as the app's by a `.xtask_kit` file in it;
 /// - `~/.local/bin/<binary>`, a link to it;
 /// - the menu entry into `$XDG_DATA_HOME/applications` (`~/.local/share`
 ///   without it), starting that link;
 /// - the icons into `$XDG_DATA_HOME/icons/hicolor`.
 ///
 /// It refuses, naming why, off Linux, without `HOME`, when the bundle lacks
-/// what [LinuxApp.requires] says it has, when `~/.local/bin/<binary>` is
+/// what [LinuxApp.requires] says it has, when [LinuxApp.contents] leaves out
+/// [LinuxApp.binary], when `~/.local/bin/<binary>` is
 /// something other than a link into the app's directory, and when
 /// `~/.local/lib/<binary>` is there without the app's mark and
 /// [LinuxApp.adopt] does not show it the app's — either would be somebody
 /// else's. It ends by saying whether `PATH` reaches what it installed
 /// ([onPathLine]).
 Verb linuxAppInstall(LinuxApp app) =>
-    (context) => _install(context, app);
+    (context) async => refusedArgs(context) ?? await _install(context, app);
 
 /// `do:` a verb removing what [linuxAppInstall] laid down for [app].
 ///
@@ -164,7 +168,7 @@ Verb linuxAppInstall(LinuxApp app) =>
 /// Linux there is nothing it could have installed, and it says so and
 /// succeeds.
 Verb linuxAppUninstall(LinuxApp app) =>
-    (context) => _uninstall(context, app);
+    (context) async => refusedArgs(context) ?? await _uninstall(context, app);
 
 /// The desktop entry [text] with its `Exec=` and `TryExec=` starting
 /// [installed], an absolute path, where they started the bare [binary]; its
@@ -223,6 +227,22 @@ String? missingFromBundle(LinuxApp app, String bundle) {
   return null;
 }
 
+/// Whether what [LinuxApp.contents] names puts [LinuxApp.binary] where the
+/// link leads.
+bool _installsBinary(LinuxApp app, String bundle) =>
+    app.contents?.any((name) {
+      // `cp` names the copy after the last part of the source, and copies what
+      // is inside one that ends in `.`.
+      final source = p.join(bundle, name);
+      return switch (p.basename(source)) {
+        '.' =>
+          FileSystemEntity.typeSync(p.join(source, app.binary)) !=
+              FileSystemEntityType.notFound,
+        final last => last == app.binary,
+      };
+    }) ??
+    true;
+
 Future<int> _install(VerbContext context, LinuxApp app) async {
   if (!Platform.isLinux) {
     context.log('installing ${app.binary} this way is for Linux only');
@@ -237,6 +257,13 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
   if (missingFromBundle(app, bundle) case final missing?) {
     context.log(missing);
     return ExitCode.taskFailed;
+  }
+  if (!_installsBinary(app, bundle)) {
+    context.log(
+      '`contents:` leaves out ${app.binary}, so the link on PATH would lead '
+      'nowhere; name ${app.binary} in it',
+    );
+    return ExitCode.invalidFile;
   }
   final places = LinuxAppPlaces.of(app, home: home, environment: context.env);
   if (notOurLink(places.binary, within: places.app) case final refusal?) {
@@ -264,7 +291,7 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
     // in the person's home.
     if (p.isAbsolute(to) || p.split(to).contains('..')) {
       context.log('an icon cannot go to $to, which is outside the theme');
-      return ExitCode.taskFailed;
+      return ExitCode.invalidFile;
     }
     if (!File(source).existsSync()) {
       context.log('there is no icon at $source');
@@ -295,20 +322,28 @@ Future<int> _install(VerbContext context, LinuxApp app) async {
   }
 
   final target = p.join(places.app, app.binary);
-  pointLink(places.binary, target);
-  File(places.desktopEntry)
-    ..createSync(recursive: true)
-    ..writeAsStringSync(
-      installedDesktopEntry(
-        entry.readAsStringSync(),
-        binary: app.binary,
-        installed: places.binary,
-      ),
+  try {
+    pointLink(places.binary, target);
+    File(places.desktopEntry)
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        installedDesktopEntry(
+          entry.readAsStringSync(),
+          binary: app.binary,
+          installed: places.binary,
+        ),
+      );
+    for (final MapEntry(key: to, value: from) in icons.entries) {
+      final file = File(p.join(places.icons, to));
+      file.parent.createSync(recursive: true);
+      File(from).copySync(file.path);
+    }
+  } on FileSystemException catch (error) {
+    context.log(
+      '${describeFailure(error)}, and ${app.binary} is installed only in '
+      'part; fix that and install again',
     );
-  for (final MapEntry(key: to, value: from) in icons.entries) {
-    final file = File(p.join(places.icons, to));
-    file.parent.createSync(recursive: true);
-    File(from).copySync(file.path);
+    return ExitCode.taskFailed;
   }
 
   context
@@ -348,47 +383,53 @@ Future<int> _uninstall(VerbContext context, LinuxApp app) async {
     context.log('$why — nothing removed');
     return ExitCode.success;
   }
-  // Marked before anything goes, where it was taken as the app's on
-  // [LinuxApp.adopt]'s evidence: the link that may be that evidence goes
-  // first, and a run stopped after it would find the directory nobody's.
-  if (Directory(places.app).existsSync()) {
-    markDirectory(places.app, owner: _owner(app));
-  }
-  if (FileSystemEntity.typeSync(places.binary, followLinks: false) ==
-      FileSystemEntityType.link) {
-    Link(places.binary).deleteSync();
-  }
-  // The install lays the directory down before anything else and the
-  // uninstall removes it last, so without it the menu entry and icons by
-  // the app's id were not laid down by this install: only the link into it,
-  // dangling, is.
-  if (!Directory(places.app).existsSync()) {
-    context.log('${app.binary}: nothing installed in ${places.app}');
-    return ExitCode.success;
-  }
-  if (File(places.desktopEntry).existsSync()) {
-    File(places.desktopEntry).deleteSync();
-  }
-  // By name rather than by list: the icons a tree held at install time are
-  // not known now, and every icon this install lays down is named for the
-  // app — `<size>/apps/<id>.<ext>` — which is also what makes it this app's.
-  final theme = Directory(places.icons);
-  if (theme.existsSync()) {
-    for (final size
-        in theme.listSync(followLinks: false).whereType<Directory>()) {
-      final apps = Directory(p.join(size.path, 'apps'));
-      if (!apps.existsSync()) {
-        continue;
-      }
-      for (final icon in apps.listSync(followLinks: false).whereType<File>()) {
-        if (p.basenameWithoutExtension(icon.path) == app.applicationId) {
-          icon.deleteSync();
+  try {
+    // Marked before anything goes, where it was taken as the app's on
+    // [LinuxApp.adopt]'s evidence: the link that may be that evidence goes
+    // first, and a run stopped after it would find the directory nobody's.
+    if (Directory(places.app).existsSync()) {
+      markDirectory(places.app, owner: _owner(app));
+    }
+    if (FileSystemEntity.typeSync(places.binary, followLinks: false) ==
+        FileSystemEntityType.link) {
+      Link(places.binary).deleteSync();
+    }
+    // The install lays the directory down before anything else and the
+    // uninstall removes it last, so without it the menu entry and icons by
+    // the app's id were not laid down by this install: only the link into it,
+    // dangling, is.
+    if (!Directory(places.app).existsSync()) {
+      context.log('${app.binary}: nothing installed in ${places.app}');
+      return ExitCode.success;
+    }
+    if (File(places.desktopEntry).existsSync()) {
+      File(places.desktopEntry).deleteSync();
+    }
+    // By name rather than by list: the icons a tree held at install time are
+    // not known now, and every icon this install lays down is named for the
+    // app — `<size>/apps/<id>.<ext>` — which is also what makes it this app's.
+    final theme = Directory(places.icons);
+    if (theme.existsSync()) {
+      for (final size
+          in theme.listSync(followLinks: false).whereType<Directory>()) {
+        final apps = Directory(p.join(size.path, 'apps'));
+        if (!apps.existsSync()) {
+          continue;
+        }
+        for (final icon
+            in apps.listSync(followLinks: false).whereType<File>()) {
+          if (p.basenameWithoutExtension(icon.path) == app.applicationId) {
+            icon.deleteSync();
+          }
         }
       }
     }
-  }
-  if (Directory(places.app).existsSync()) {
-    deleteMarkLast(Directory(places.app));
+    if (Directory(places.app).existsSync()) {
+      deleteMarkLast(Directory(places.app));
+    }
+  } on FileSystemException catch (error) {
+    context.log('${describeFailure(error)}; fix that and uninstall again');
+    return ExitCode.taskFailed;
   }
   context.log('✓ ${app.binary} removed from ${places.app}');
   return ExitCode.success;

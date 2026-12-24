@@ -308,7 +308,7 @@ xtask publish --keep-going --report out/run.json
 | `version` | the shape, `1`. Raised when a field changes meaning or goes away, not when one is added — pass over a field you do not know |
 | `task` | the task or gate set the run was asked for; absent where a refused command line named none |
 | `complete` | whether the run got to its end. `false` in a report written while it runs, and in one a run cut off left behind |
-| `code` | what the run answered, from the [exit code table](reference.md#exit-codes); only when `complete` |
+| `code` | what the run answered, from the [exit code table](command.md#exit-codes); only when `complete` |
 | `seconds` | how long the run took, to the millisecond; absent when it never began |
 | `why` | what refused the run, as it was printed — a file that would not parse, a task that is not there, a file found wrong part-way |
 | `tasks` | every task of the plan, in the plan's order; empty when the run was refused before it had one |
@@ -323,6 +323,7 @@ Each task, and under `members` each member of an `each:` in the set's order:
 | `code` | for a failure, the code the table gives it: a `run:` body is `1` whatever its program exited with, and that number is in `why` |
 | `why` | where it did not pass, what the run said: the failure as printed, or why it did not run |
 | `members` | for an `each:` task, its members — the ones never begun too, as `not-run` |
+| `narrowed` | under `--only`, on the row of a narrowed task only: `{"kept": 2, "of": 17}`, how many members of its set the patterns kept and how many the set has — `kept` counts what was asked for, not what ran |
 
 A task that changed its `unchanged:` set is `failed` with every member
 `passed`: its body did its job, and what it left behind is what failed.

@@ -20,5 +20,6 @@ dart run :xtask check           # run it
 `bin/xtask.dart`.
 
 The rest — the keys, the exit codes, what `-j` costs — is in the package's
-guides: [the reference](../doc/reference.md) and
+guides: [the reference](../doc/reference.md),
+[the command line](../doc/command.md) and
 [running, and reading a run](../doc/running.md).

@@ -4,115 +4,30 @@
 /// One module, because the pieces cannot be read apart: which unit holds a
 /// place, whose output is collected, and when the run has given up are one
 /// story told from the walk down to the process. What the walk shares with
-/// nothing else — a place, a token, the fact of having given up — is
-/// `budget.dart`; the one part that knows what a signal is, is
-/// `process.dart`.
+/// nothing else — a place, a token, the fact of having given up, a signal
+/// received — is `budget.dart`; what starts a process and stops one is
+/// `process.dart`. Whether a step may start is `admission.dart`, and what a
+/// verb is handed is `verb_host.dart`.
 library;
 
 import 'dart:async';
 import 'dart:io' show ProcessException;
 
-import 'package:path/path.dart' as p;
-
+import 'admission.dart';
 import 'bodies.dart';
-import 'boundary.dart';
 import 'budget.dart';
 import 'context.dart';
 import 'errors.dart';
-import 'executables.dart';
 import 'exit_codes.dart';
 import 'graph.dart';
 import 'markers.dart';
 import 'model.dart';
-import 'process.dart';
-import 'report.dart';
-import 'sets.dart';
+import 'outcome.dart';
+import 'report/describe.dart';
+import 'report/summary.dart';
 import 'style.dart';
 import 'unchanged.dart';
-
-// ── admission ───────────────────────────────────────────────────────────────
-
-/// What the walk should do with one step of the plan, right now.
-sealed class Admission {
-  const Admission();
-}
-
-/// It may start, if the run has a place and its tokens are free.
-final class Ready extends Admission {
-  const Ready();
-}
-
-/// Nothing it waits on has failed, but not all of it has finished either.
-final class NotYet extends Admission {
-  const NotYet();
-}
-
-/// It will never run, and [why] is what the summary says about it.
-final class SkipIt extends Admission {
-  const SkipIt(this.why);
-
-  final Skipped why;
-}
-
-/// It is not for this machine, and is passed over as though it had run.
-///
-/// Apart from [SkipIt] because the walk does the opposite with it: a task
-/// skipped stops what needs it, and one passed over lets it go on.
-final class PassOver extends Admission {
-  const PassOver(this.why);
-
-  final OffPlatform why;
-}
-
-/// Whether [step] may start, must be skipped, or is simply not ready.
-///
-/// The whole of the walk's ordering rule, and pure: it reads what has already
-/// happened and touches neither the budget nor the tokens, so it can be
-/// checked as a table rather than by running a plan.
-///
-/// A step may begin when everything it waits on has FINISHED, which is why the
-/// plan's order decides only which of the ready ones begins first: the file's
-/// cheap-before-slow is a preference here rather than a guarantee.
-///
-/// [givenUp] is the run having decided its answer: what has not started must
-/// not start. What is running is left alone.
-///
-/// A task whose `platforms:` leave out [host] is passed over **where it would
-/// have begun, and not before**: what it needs is waited for, and a failure
-/// there is still the reason given. Passed over sooner, a dependent would go
-/// on past a failure two steps back, because a task that is for another
-/// platform says nothing about the ones it needs.
-Admission admits(
-  PlanStep step, {
-  required Set<String> finished,
-  required Set<String> stopped,
-  required bool givenUp,
-  required OperatingSystem host,
-}) {
-  // Named rather than dropped: a task that silently did not happen is
-  // indistinguishable from one that passed.
-  for (final need in step.task.needs) {
-    if (stopped.contains(need)) {
-      return SkipIt(NeedsStopped(need));
-    }
-  }
-  final origin = step.continuationOf;
-  // A publish that failed must not be announced anyway.
-  if (origin != null && stopped.contains(origin)) {
-    return SkipIt(FollowsStopped(origin));
-  }
-  if (givenUp) {
-    return const SkipIt(RunStopped());
-  }
-  if (!step.task.needs.every(finished.contains) ||
-      (origin != null && !finished.contains(origin))) {
-    return const NotYet();
-  }
-  if (!step.task.isFor(host)) {
-    return PassOver(OffPlatform(step.task.platforms));
-  }
-  return const Ready();
-}
+import 'verb_host.dart';
 
 // ── output ──────────────────────────────────────────────────────────────────
 
@@ -307,8 +222,9 @@ final class Executor {
   /// When one is: nothing more starts, every process the run started — a
   /// `run:` body, a member of an `each:` under `-j`, a program a verb started
   /// — is asked to stop with SIGTERM and made to after a grace, a verb itself
-  /// is waited for, and the run answers [bySignal]. Without this the
-  /// process died where it stood and left them all running, orphaned.
+  /// is waited for, with what it starts through [VerbContext.cleanup], and
+  /// the run answers [bySignal]. Without this the process died where it stood
+  /// and left them all running, orphaned.
   final Interruption? interruption;
 
   /// How the summary and the headings are drawn: the one copy, handed to
@@ -318,25 +234,25 @@ final class Executor {
   /// Whether this run has decided the answer is known.
   final _givenUp = GivenUp();
 
+  /// What a `do:` body is run by.
+  late final _verbs = VerbHost(
+    bodies: bodies,
+    starter: starter,
+    interruption: interruption,
+  );
+
   /// The named mutexes this run's tasks share.
   final _exclusive = Exclusive();
 
   /// The run's budget, spent by units of work rather than by tasks.
   late final _slots = Slots(concurrency);
 
-  /// What each `unchanged:` task's set held when the run began, by task.
-  final _found = <String, Holding>{};
-
-  /// Why a task's `unchanged:` could not be read when the run began, by task.
-  /// Said before anything runs: see [_refuseUnreadable].
-  final _unreadable = <String, RunFailure>{};
-
-  /// What an `unchanged:` set is expanded with, under the resolver's rules.
-  ///
-  /// Its own rather than the resolver's, because `--only` narrows what the
-  /// resolver hands a body and must not narrow this: a generator run for one
-  /// member can still rewrite another's files, and that is a change too.
-  late final _expander = SetExpander(root: bodies.root);
+  /// The `unchanged:` check, both halves of it.
+  late final _unchanged = UnchangedGuard(
+    root: bodies.root,
+    sets: bodies.sets,
+    os: bodies.resolver.os,
+  );
 
   /// Runs every step, and answers with the code the exit code table gives the
   /// outcome.
@@ -353,7 +269,7 @@ final class Executor {
       starting(plan.steps.length, concurrency).forEach(log);
     }
 
-    _holdUnchanged(plan);
+    _unchanged.hold(plan);
 
     // A signal ends the run as a failure does, before anything else hears of
     // it: [Interruption] completes synchronously, so a member asking whether
@@ -387,7 +303,6 @@ final class Executor {
           took: now().difference(began),
         ),
         concurrent: concurrent,
-        narrowed: outcomes.narrowed,
         style: style,
       ).forEach(log);
     }
@@ -441,6 +356,7 @@ final class Executor {
   /// a report written now and left behind by a run cut off says so.
   Ended _ended(String name, _Outcomes outcomes) {
     final took = outcomes.took[name];
+    final narrowed = outcomes.narrowed[name];
     final members = outcomes.members[name] ?? const <Ended>[];
     if (outcomes.refused[name] case final why?) {
       return Ended(
@@ -450,6 +366,7 @@ final class Executor {
         code: ExitCode.invalidFile,
         why: why,
         members: members,
+        narrowed: narrowed,
       );
     }
     if (outcomes.failed[name] case final code?) {
@@ -460,6 +377,7 @@ final class Executor {
         code: code,
         why: outcomes.why[name],
         members: members,
+        narrowed: narrowed,
       );
     }
     final skipped =
@@ -467,7 +385,13 @@ final class Executor {
         outcomes.interrupted[name] ??
         (took == null ? CutOff(began: outcomes.started.contains(name)) : null);
     if (skipped == null) {
-      return Ended(name, Result.passed, took: took, members: members);
+      return Ended(
+        name,
+        Result.passed,
+        took: took,
+        members: members,
+        narrowed: narrowed,
+      );
     }
     return Ended(
       name,
@@ -475,52 +399,8 @@ final class Executor {
       took: took,
       why: skipped.sentence,
       members: members,
+      narrowed: narrowed,
     );
-  }
-
-  /// Reads every `unchanged:` set in [plan], before anything has run.
-  ///
-  /// **When the run begins, not when the task is reached, and not when its
-  /// `needs:` begin.** A generation is often several steps — `gen-l10n`, then
-  /// `build_runner` — and the task that holds the set is the composite over
-  /// them, so the set has to be read before its `needs:`. And a `needs:` runs
-  /// once per invocation, for whichever branch of the graph reaches it first:
-  /// in a gate where `test` needs `build` and is listed ahead of `codegen`,
-  /// `build` has regenerated everything before `codegen`'s own steps would
-  /// begin, and a set read then compares the regenerated files with
-  /// themselves — stale committed code, passed. Before the walk is the one
-  /// moment that is before every step of every branch.
-  ///
-  /// The price is said in doc/reference.md: anything in the run that writes the
-  /// set before the task ends counts against it. That is the question asked —
-  /// whether the committed files are what this run leaves — and a task that is
-  /// to write them is not one to hold them unchanged.
-  void _holdUnchanged(Plan plan) {
-    // Per set, so two tasks holding one set read it once: both are read at
-    // the same moment, so they would read the same thing.
-    final read = <String, Holding>{};
-    for (final step in plan.steps) {
-      final task = step.task;
-      final name = task.unchanged;
-      // A task this machine will not run holds nothing: its set is not the
-      // question here, and one that cannot be read would be a refusal kept
-      // for a task that never reaches the point of saying it.
-      if (name == null || !task.isFor(bodies.resolver.os)) {
-        continue;
-      }
-      try {
-        final reach = unchangedReach(_expander, task, bodies.sets);
-        _found[task.name] = read[name] ??= holding(
-          _expander,
-          task,
-          name,
-          bodies.sets[name]!,
-          reach: reach,
-        );
-      } on RunFailure catch (failure) {
-        _unreadable[task.name] = failure;
-      }
-    }
   }
 
   /// Refuses the run, before any task in it has started, where a task's
@@ -539,13 +419,14 @@ final class Executor {
   /// continuation's 4, even for a task in a `then:`: nothing has run, so
   /// nothing was published.
   int? _refuseUnreadable(Plan plan, _Outcomes outcomes) {
-    if (_unreadable.isEmpty) {
+    final unreadable = _unchanged.unreadable;
+    if (unreadable.isEmpty) {
       return null;
     }
     int? code;
     for (final step in plan.steps) {
       final name = step.task.name;
-      if (_unreadable[name] case final failure?) {
+      if (unreadable[name] case final failure?) {
         markers.open(name, style).forEach(log);
         markers.error(failure.message).forEach(log);
         outcomes.failed[name] = failure.code;
@@ -565,13 +446,10 @@ final class Executor {
   /// answered, and a run that has given up stopped generators part-way, whose
   /// half-written output is not the question.
   void _refuseChanged(Task task, _Outcomes outcomes) {
-    final before = _found[task.name];
-    if (before == null ||
-        _givenUp.already ||
-        outcomes.skipped.containsKey(task.name)) {
+    if (_givenUp.already || outcomes.skipped.containsKey(task.name)) {
       return;
     }
-    final failure = _changedSince(task, before);
+    final failure = _unchanged.changed(task);
     if (failure == null) {
       return;
     }
@@ -582,28 +460,6 @@ final class Executor {
       _givenUp.now();
     }
     throw failure;
-  }
-
-  /// Why [task] fails, measured against what its set held [before], or null.
-  RunFailure? _changedSince(Task task, Holding before) {
-    final name = task.unchanged!;
-    final Holding after;
-    try {
-      after = holding(_expander, task, name, bodies.sets[name]!);
-    } on RunFailure catch (failure) {
-      return failure;
-    }
-    if ((before.empty, after.empty) case (_?, final empty?)) {
-      // Empty then and empty now: nothing was compared, and a check that
-      // compared nothing is the green result nobody checked. A set the run
-      // filled, or emptied, is a change and is said as one below.
-      return RunFailure(
-        ExitCode.invalidFile,
-        'task `${task.name}` has nothing to compare:\n$empty',
-      );
-    }
-    final changed = changes(before, after);
-    return changed.isEmpty ? null : changedASet(task, name, changed);
   }
 
   /// Whether [task]'s members may run together at this width.
@@ -1174,7 +1030,7 @@ final class Executor {
     // on the run having asked it to stop and not on the number alone: 130 is
     // what plenty of programs exit with on their own.
     if (askedBy case final cut?
-        when code == SystemProcessStarter.interrupted && task.interruptible) {
+        when code == ProcessStarter.interrupted && task.interruptible) {
       lines(
         'task `${task.name}`$where was stopped: an earlier failure had already '
         'answered the run',
@@ -1186,7 +1042,7 @@ final class Executor {
     // number is what a shell wrapping this checks for, and a number nobody
     // reads as "it hung". Recognised rather than proved.
     final killed =
-        code == SystemProcessStarter.timedOut &&
+        code == ProcessStarter.timedOut &&
         body is ResolvedProcess &&
         body.timeout != null;
     final what = killed
@@ -1216,7 +1072,12 @@ final class Executor {
   Future<int> _start(Resolved body, _Lines lines, {Future<void>? until}) {
     switch (body) {
       case ResolvedVerb(:final implementation):
-        return _runVerb(body, implementation, lines);
+        return _verbs.run(
+          body,
+          implementation,
+          relay: lines.relay,
+          live: lines.live,
+        );
 
       case ResolvedProcess(
         :final executable,
@@ -1281,350 +1142,7 @@ final class Executor {
       interruption?.leaveInteractive();
     }
   }
-
-  /// A verb, handed the context the engine owes it, with its [VerbContext.out]
-  /// flushed however it ends — and before anything else reaches the log.
-  ///
-  /// **Before, as well as after.** A partial line held in `out` belongs ahead
-  /// of whatever is written next: a `log` line, or the output of a program
-  /// the verb starts. Flushed only at the end, `out.write('building… ')`
-  /// followed by `run(...)` printed the program's output first and the
-  /// sentence introducing it last.
-  Future<int> _runVerb(ResolvedVerb body, Verb implementation, _Lines lines) {
-    final out = LogSink(lines.relay);
-    void log(String line) {
-      out.flush();
-      lines.relay(line);
-    }
-
-    late final VerbContext context;
-
-    Future<int> runProcess(
-      List<String> argv, {
-      String? workingDirectory,
-      Map<String, String>? env,
-      Iterable<String>? unsetEnv,
-      bool includeParentEnvironment = true,
-      Duration? timeout,
-      String? stdin,
-    }) async {
-      final (
-        :executable,
-        :arguments,
-        :directory,
-        :environment,
-        :runInShell,
-      ) = _prepareForVerb(
-        body,
-        argv,
-        workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        scratchDirectories: activeScratchDirectories(context),
-      );
-      out.flush();
-      // Not started at all once the run has been told to stop: a verb that
-      // runs a program per file would otherwise start each one only to have it
-      // stopped at once.
-      if (_signal != null) {
-        return SystemProcessStarter.interrupted;
-      }
-      return starter.start(
-        executable,
-        arguments,
-        workingDirectory: directory,
-        environment: environment,
-        runInShell: runInShell,
-        timeout: timeout,
-        until: interruption?.reached,
-        output: (lines.live && stdin == null) ? null : lines.relay,
-        stdin: stdin,
-      );
-    }
-
-    Future<Captured> captureProcess(
-      List<String> argv, {
-      required bool echo,
-      String? workingDirectory,
-      Map<String, String>? env,
-      Iterable<String>? unsetEnv,
-      bool includeParentEnvironment = true,
-      Duration? timeout,
-      String? stdin,
-    }) async {
-      final (
-        :executable,
-        :arguments,
-        :directory,
-        :environment,
-        :runInShell,
-      ) = _prepareForVerb(
-        body,
-        argv,
-        workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        scratchDirectories: activeScratchDirectories(context),
-      );
-      if (echo) {
-        out.flush();
-      }
-      if (_signal != null) {
-        return _capturedNothing;
-      }
-      return starter.capture(
-        executable,
-        arguments,
-        workingDirectory: directory,
-        environment: environment,
-        runInShell: runInShell,
-        timeout: timeout,
-        until: interruption?.reached,
-        echo: echo ? lines.relay : null,
-        stdin: stdin,
-      );
-    }
-
-    String? locateExecutable(
-      String name, {
-      String? workingDirectory,
-      Map<String, String>? env,
-      Iterable<String>? unsetEnv,
-      bool includeParentEnvironment = true,
-    }) {
-      final resolver = _verbResolver(
-        body,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-      ).resolver;
-      final directory = _verbDirectory(
-        body,
-        workingDirectory,
-        scratchDirectories: activeScratchDirectories(context),
-      );
-      return resolver.resolve(name, from: directory);
-    }
-
-    context = VerbContext(
-      args: body.arguments,
-      env: body.environment,
-      root: bodies.root,
-      workingDirectory: body.workingDirectory,
-      log: log,
-      out: out,
-      member: body.member,
-      isInterrupted: () => _signal != null,
-      interrupted: interruption?.reached,
-      start: runProcess,
-      startWith: runProcess,
-      collect: (argv, {workingDirectory, timeout}) => captureProcess(
-        argv,
-        workingDirectory: workingDirectory,
-        timeout: timeout,
-        echo: false,
-      ),
-      collectWith:
-          (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) => captureProcess(
-            argv,
-            workingDirectory: workingDirectory,
-            env: env,
-            unsetEnv: unsetEnv,
-            includeParentEnvironment: includeParentEnvironment,
-            timeout: timeout,
-            stdin: stdin,
-            echo: false,
-          ),
-      relay: (argv, {workingDirectory, timeout}) => captureProcess(
-        argv,
-        workingDirectory: workingDirectory,
-        timeout: timeout,
-        echo: true,
-      ),
-      relayWith:
-          (
-            argv, {
-            workingDirectory,
-            env,
-            unsetEnv,
-            includeParentEnvironment = true,
-            timeout,
-            stdin,
-          }) => captureProcess(
-            argv,
-            workingDirectory: workingDirectory,
-            env: env,
-            unsetEnv: unsetEnv,
-            includeParentEnvironment: includeParentEnvironment,
-            timeout: timeout,
-            stdin: stdin,
-            echo: true,
-          ),
-      locate: locateExecutable,
-      locateWith: locateExecutable,
-    );
-
-    // `Future.sync`, so a verb that throws before it returns a future is
-    // flushed too.
-    return Future.sync(() => implementation(context)).whenComplete(out.flush);
-  }
-
-  ({ExecutableResolver resolver, Map<String, String> environment})
-  _verbResolver(
-    Resolved body, {
-    Map<String, String>? env,
-    Iterable<String>? unsetEnv,
-    bool includeParentEnvironment = true,
-  }) {
-    final customEnv = env != null && env.isNotEmpty;
-    final customUnset = unsetEnv != null && unsetEnv.isNotEmpty;
-    final customized = customEnv || customUnset || !includeParentEnvironment;
-    if (!customized) {
-      return (resolver: bodies.resolver, environment: body.environment);
-    }
-    final windows = bodies.resolver.windows;
-    final environment = mergeEnvironment(
-      includeParentEnvironment ? body.environment : const {},
-      unset: unsetEnv ?? const [],
-      set: env ?? const {},
-      windows: windows,
-    );
-    bool touchesSearchEnv(String name) {
-      final folded = windows ? name.toUpperCase() : name;
-      return folded == 'PATH' || (windows && folded == 'PATHEXT');
-    }
-
-    final changesSearchEnv =
-        !includeParentEnvironment ||
-        (customEnv && env.keys.any(touchesSearchEnv)) ||
-        (customUnset && unsetEnv.any(touchesSearchEnv));
-    if (!changesSearchEnv) {
-      return (resolver: bodies.resolver, environment: environment);
-    }
-    final lookupEnv = mergeEnvironment(
-      includeParentEnvironment ? bodies.resolver.environment : const {},
-      unset: unsetEnv ?? const [],
-      set: env ?? const {},
-      windows: windows,
-    );
-    return (
-      resolver: bodies.resolver.withEnvironment(lookupEnv),
-      environment: environment,
-    );
-  }
-
-  /// A program a verb asked for, resolved the way a `run:` body is.
-  ///
-  /// Refused in the same words a `run:` body is refused with — a name nothing
-  /// on `PATH` answers to is still code 3, because "the toolchain is not
-  /// installed" and "the code is broken" still reach different people. One
-  /// place for [VerbContext.run], [VerbContext.capture] and [VerbContext.tee],
-  /// so they cannot come to disagree about what may start.
-  ({
-    String executable,
-    List<String> arguments,
-    String directory,
-    Map<String, String> environment,
-    bool runInShell,
-  })
-  _prepareForVerb(
-    Resolved body,
-    List<String> argv,
-    String? written, {
-    Map<String, String>? env,
-    Iterable<String>? unsetEnv,
-    bool includeParentEnvironment = true,
-    Set<String> scratchDirectories = const {},
-  }) {
-    if (argv.isEmpty) {
-      throw RunFailure(
-        ExitCode.invalidFile,
-        'verb of task `${body.task.name}` asked to run nothing',
-      );
-    }
-    final directory = _verbDirectory(
-      body,
-      written,
-      scratchDirectories: scratchDirectories,
-    );
-    final (:resolver, :environment) = _verbResolver(
-      body,
-      env: env,
-      unsetEnv: unsetEnv,
-      includeParentEnvironment: includeParentEnvironment,
-    );
-    final executable = resolver.resolve(argv.first, from: directory);
-    if (executable == null) {
-      throw RunFailure(
-        ExitCode.missingTool,
-        'task `${body.task.name}`: '
-        '${resolver.missingToolMessage(argv.first, from: directory)}',
-      );
-    }
-    final arguments = argv.skip(1).toList();
-    final runInShell = resolver.needsShell(executable);
-    if (runInShell) {
-      refuseShellMetacharacters(body.task.name, executable, arguments);
-    }
-    return (
-      executable: executable,
-      arguments: arguments,
-      directory: directory,
-      environment: environment,
-      runInShell: runInShell,
-    );
-  }
-
-  /// Where a verb's own process starts, refusing what the root does not own.
-  ///
-  /// Relative to the repository root, as every other path in the file is, and
-  /// asked the boundary: `p.join` walks straight up a `..`. Paths inside an
-  /// active [VerbContext.withScratchDir] are permitted for its duration. Code 2
-  /// rather than 1, for the reason `remove` answers 2 on the same question — a
-  /// path outside the repository is the project being wrong about what it owns.
-  String _verbDirectory(
-    Resolved body,
-    String? written, {
-    Set<String> scratchDirectories = const {},
-  }) {
-    if (written == null) {
-      return body.workingDirectory;
-    }
-    final where = verbDirectoryUnderRoot(bodies.root, written);
-    if (where != null) {
-      return where;
-    }
-    if (p.isAbsolute(written)) {
-      for (final scratch in scratchDirectories) {
-        if (verbDirectoryUnderRoot(scratch, written) case final allowed?) {
-          return allowed;
-        }
-      }
-    }
-    throw RunFailure(
-      ExitCode.invalidFile,
-      verbDirectoryLeavesRoot(task: body.task.name, written: written),
-    );
-  }
 }
-
-/// What a verb's capture answers once the run has been told to stop: what a
-/// capture stopped part-way answers, with nothing captured.
-const Captured _capturedNothing = (
-  exitCode: SystemProcessStarter.interrupted,
-  stdout: '',
-  stderr: '',
-);
 
 /// ` at `member``, where [body] is a member of an `each:`; nothing otherwise.
 String _at(Resolved body) => switch (body.member) {

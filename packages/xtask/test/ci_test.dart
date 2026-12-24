@@ -1012,6 +1012,154 @@ void _judgeTable() {
       }
     });
 
+    test('a redirected gate step runs the gate', () {
+      for (final command in [
+        r'xtask check >> "$GITHUB_STEP_SUMMARY"',
+        'xtask check > log.txt',
+        'xtask check >log.txt',
+        'xtask check>log.txt',
+        'xtask check 2>&1',
+        'xtask check >&2',
+        'xtask check 1>out.txt 2>err.txt',
+        'xtask check >| log.txt',
+        'xtask check < in.txt',
+        'xtask check > "my log.txt"',
+        "xtask check > 'a;b|c&d.txt'",
+        r'xtask check > my\ log.txt',
+        '> log.txt xtask check',
+        'dart run :xtask check >> log.txt 2>&1',
+      ]) {
+        final it = judge(step(command), declared, const {});
+        expect(it.problems, isEmpty, reason: command);
+        expect(it.gate, 'check', reason: command);
+      }
+    });
+
+    test('and what follows the target still reaches xtask', () {
+      for (final command in [
+        'xtask check > log.txt --only p=a',
+        'xtask check >log.txt --only p=a',
+      ]) {
+        expect(judge(step(command), declared, const {}).problems, [
+          isA<RunsPartOfAGate>(),
+        ], reason: command);
+      }
+      expect(
+        judge(step('xtask > check'), declared, const {}).gate,
+        isNull,
+        reason: '`check` is the file written to, not the gate run',
+      );
+      expect(
+        judge(
+          step('xtask check -j 2>log.txt'),
+          declared,
+          const {},
+        ).problems.single,
+        isA<RunsSomethingRefused>(),
+        reason: '`2>` is a redirection, so `-j` is given nothing',
+      );
+    });
+
+    test(
+      'a `>` that is quoted or escaped is an argument, not a redirection',
+      () {
+        for (final command in [
+          'xtask check --only "p=a>b"',
+          "xtask check --only 'p=a>b'",
+        ]) {
+          expect(judge(step(command), declared, const {}).problems, [
+            isA<RunsPartOfAGate>(),
+          ], reason: command);
+        }
+        for (final command in [
+          r'xtask check \> log.txt',
+          'xtask check ">" log.txt',
+          "xtask check '>' log.txt",
+        ]) {
+          expect(
+            judge(step(command), declared, const {}).problems.single,
+            isA<RunsSomethingRefused>(),
+            reason: command,
+          );
+        }
+      },
+    );
+
+    test('a redirection that cannot be read whole leaves a command', () {
+      for (final command in [
+        'xtask check >',
+        'xtask check > # log.txt',
+        'xtask check << EOF',
+        'xtask check <<< text',
+        // `sh` reads `&>` as `&` and then `>`: the gate in the background.
+        'xtask check &> log.txt',
+        'xtask check &>> log.txt',
+        'xtask check <> io.txt',
+        'xtask check > >(tee log.txt)',
+        r'xtask check > $(date).log',
+        'xtask check > `date`.log',
+        'xtask check > "log.txt',
+        'xtask check > log.txt | cat',
+        'xtask check > log.txt&& echo hi',
+        'xtask check 2>&1 | tee log.txt',
+        'xtask check > log.txt &',
+      ]) {
+        expect(
+          judge(step(command), declared, const {}).problems.single,
+          isA<RunsACommand>(),
+          reason: command,
+        );
+      }
+    });
+
+    test('the marker is weighed against a redirected step as against any', () {
+      expect(
+        judge(
+          step('xtask check > log.txt', exemption: 'logs'),
+          declared,
+          const {},
+        ).problems.map((p) => p.runtimeType),
+        [ExemptsNothing],
+      );
+      expect(
+        judge(
+          step('xtask check << EOF', exemption: 'fed by hand'),
+          declared,
+          const {},
+        ).exempted,
+        isTrue,
+      );
+    });
+
+    test('a spaced operator, or one ending a word, is a second command', () {
+      for (final command in [
+        'xtask check && dart analyze',
+        'xtask check || true',
+        'xtask check ; true',
+        'xtask check | cat',
+        'xtask check; true',
+        'xtask check --only p=a; true',
+        'xtask check " && true',
+      ]) {
+        expect(
+          judge(step(command), declared, const {}).problems.single,
+          isA<RunsACommand>(),
+          reason: command,
+        );
+      }
+    });
+
+    test('and one inside quotes is text the gate step carries', () {
+      expect(
+        judge(
+          step('xtask format -- "a | b ; c && d"'),
+          declared,
+          const {'format'},
+        ).problems.single,
+        isA<RunsATaskNotAGate>(),
+      );
+    });
+
     test(
       'unspaced shell operators are flagged, while quoted ones stay literal',
       () {

@@ -203,8 +203,9 @@ Each is one page, and each opens by saying who it is for:
 - [Running, and reading a run](doc/running.md) — what a run will do before it
   does it (`--dry-run`, `--why`, `--graph`), the summary it ends with,
   `--keep-going`, `-j`, colour, and `--report` as JSON.
-- [Reference](doc/reference.md) — every flag, every key, sets, the exit codes,
-  and the schema for an editor.
+- [Reference](doc/reference.md) — every key, sets, and the schema for an
+  editor.
+- [The command line](doc/command.md) — every flag and the exit codes.
 - [Dart verbs](doc/dart-verbs.md) — your own entry point, a verb, how the
   installed `xtask` hands a run to it, and testing one.
 - [Internals and platforms](doc/internals-and-platforms.md) — Ctrl-C and

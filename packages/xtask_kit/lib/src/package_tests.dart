@@ -128,7 +128,7 @@ const _noTestsRan = 79;
 ///   in `args:` — or its `dart_test.yaml` before any test began: `2`
 ///   ([ExitCode.invalidFile]), the request being wrong rather than the code.
 /// - `130`, what the engine answers for a process it stopped
-///   (`SystemProcessStarter.interrupted`): as it is, so that the engine reads
+///   (`ProcessStarter.interrupted`): as it is, so that the engine reads
 ///   a stopped `interruptible:` suite as stopped rather than failed. A
 ///   runner does not answer it on its own: `dart test` exits `1` on a
 ///   `SIGINT` or a `SIGTERM`.

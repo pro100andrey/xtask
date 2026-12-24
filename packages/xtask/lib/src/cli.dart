@@ -9,8 +9,6 @@ library;
 
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
-
 import 'bodies.dart';
 import 'budget.dart';
 import 'ci.dart';
@@ -25,6 +23,7 @@ import 'gates.dart';
 import 'graph.dart';
 import 'markers.dart';
 import 'model.dart';
+import 'names.dart';
 import 'primitives.dart';
 import 'reading.dart';
 import 'report.dart' as report;
@@ -81,22 +80,24 @@ Future<int> runCli(
     secrets.addMasks.forEach(out);
   }
 
+  final host = (
+    workingDirectory: workingDirectory,
+    environment: environment,
+    resolver: resolver,
+    starter: starter,
+    verbs: verbs,
+    interruption: interruption,
+    style: style,
+  );
+
   Future<int> answer(
     void Function(String line) err, {
     void Function(report.RunSoFar run)? reportTo,
   }) => _answer(
     request,
-    workingDirectory: workingDirectory,
-    environment: environment,
-    out: shown,
-    relay: out,
-    err: err,
-    resolver: resolver,
-    starter: starter,
-    verbs: verbs,
+    host,
+    (out: shown, relay: out, err: err),
     reportTo: reportTo,
-    interruption: interruption,
-    style: style,
   );
 
   if (request case RunTask(:final task, report: final path?)) {
@@ -193,96 +194,96 @@ Future<int> _reporting(
   return code;
 }
 
-/// [request] answered, with the code the table gives it.
-///
-/// [out] and [err] are masked; [relay] is [out] as it is, for the output of
-/// a body the engine passes on.
-Future<int> _answer(
-  Request request, {
-  required String workingDirectory,
-  required Map<String, String> environment,
-  required void Function(String line) out,
-  required void Function(String line) relay,
-  required void Function(String line) err,
-  required ExecutableResolver resolver,
-  required ProcessStarter starter,
-  required Map<String, Verb> verbs,
-  void Function(report.RunSoFar run)? reportTo,
+/// Where one invocation runs, and what it starts things with: [runCli]'s
+/// parameters but the sinks, under its names.
+typedef _Host = ({
+  String workingDirectory,
+  Map<String, String> environment,
+  ExecutableResolver resolver,
+  ProcessStarter starter,
+  Map<String, Verb> verbs,
   Interruption? interruption,
-  Style style = Style.plain,
-}) async {
-  if (request is ShowUsage) {
-    final problem = request.problem;
-    if (problem == null) {
-      usage.forEach(out);
+  Style style,
+});
+
+/// `out` and `err` are masked; `relay` is `out` as it is, for the output of
+/// a body the engine passes on.
+typedef _Sinks = ({
+  void Function(String line) out,
+  void Function(String line) relay,
+  void Function(String line) err,
+});
+
+/// [request] answered, with the code the table gives it.
+Future<int> _answer(
+  Request request,
+  _Host host,
+  _Sinks sinks, {
+  void Function(report.RunSoFar run)? reportTo,
+}) async => switch (request) {
+  FilelessRequest() => _answerWithoutFile(request, host, sinks),
+  FileRequest() => await _answerWithFile(
+    request,
+    host,
+    sinks,
+    reportTo: reportTo,
+  ),
+};
+
+int _answerWithoutFile(FilelessRequest request, _Host host, _Sinks sinks) {
+  final (:out, relay: _, :err) = sinks;
+  switch (request) {
+    case ShowUsage(:final problem):
+      if (problem == null) {
+        usage.forEach(out);
+        return ExitCode.success;
+      }
+      err('xtask: $problem');
+      usage.forEach(err);
+      return ExitCode.invalidFile;
+
+    // Answered before the file is looked for, because it is not about a file:
+    // it says what an `xtask.yaml` may contain, which is how a repository that
+    // has not got one yet gets its first.
+    case EmitSchema():
+      out(xtaskJsonSchema().trimRight());
       return ExitCode.success;
-    }
-    err('xtask: $problem');
-    usage.forEach(err);
-    return ExitCode.invalidFile;
-  }
 
-  // Answered before the file is looked for, because it is not about a file:
-  // it says what an `xtask.yaml` may contain, which is how a repository that
-  // has not got one yet gets its first.
-  if (request is EmitSchema) {
-    out(xtaskJsonSchema().trimRight());
-    return ExitCode.success;
-  }
-
-  if (request is CheckSchema) {
     // Also before the file: it is a question about the engine and one file.
-    final path = request.path;
-    final committed = File(p.join(workingDirectory, path));
-    if (!committed.existsSync()) {
-      err(
-        'xtask: there is no `$path` to compare. Write one with:\n'
-        '  xtask --emit-schema > $path',
+    case CheckSchema(:final path):
+      return checkSchema(
+        path,
+        workingDirectory: host.workingDirectory,
+        out: out,
+        err: err,
       );
-      return ExitCode.invalidFile;
-    }
-    final String text;
-    try {
-      text = committed.readAsStringSync();
-    } on FileSystemException catch (e) {
-      // **A sentence and 2, not a trace and 255.** A failure the operating
-      // system reports — permissions, a directory — is said as it is. One it
-      // does not is the decoding, and its likeliest cause is the regenerating
-      // command itself: PowerShell 5.1's `>` writes UTF-16, which no editor's
-      // schema loader reads either.
-      final os = e.osError;
-      err(
-        os != null
-            ? 'xtask: `$path` cannot be read (${os.message})'
-            : 'xtask: `$path` cannot be read as UTF-8 text (${e.message}). '
-                  'Regenerate it from a shell whose `>` writes UTF-8 — '
-                  "PowerShell 5.1's writes UTF-16:\n"
-                  '  xtask --emit-schema > $path',
-      );
-      return ExitCode.invalidFile;
-    }
-    if (!isCurrentSchema(text)) {
-      err(
-        'xtask: `$path` is not the schema this engine ($packageVersion) '
-        'emits, so an editor reading it completes keys and refusals that '
-        'are not these. Regenerate it:\n'
-        '  xtask --emit-schema > $path',
-      );
-      return ExitCode.invalidFile;
-    }
-    out('`$path` is the schema this engine emits');
-    return ExitCode.success;
-  }
 
-  if (request is ShowCompletion) {
-    out(completionScript(request.shell).trimRight());
-    return ExitCode.success;
-  }
+    case ShowCompletion(:final shell):
+      out(completionScript(shell).trimRight());
+      return ExitCode.success;
 
-  if (request is ShowVersion) {
-    out('xtask $packageVersion');
-    return ExitCode.success;
+    case ShowVersion():
+      out('xtask $packageVersion');
+      return ExitCode.success;
   }
+}
+
+Future<int> _answerWithFile(
+  FileRequest request,
+  _Host host,
+  _Sinks sinks, {
+  void Function(report.RunSoFar run)? reportTo,
+}) async {
+  final (
+    :workingDirectory,
+    :environment,
+    :resolver,
+    :starter,
+    :verbs,
+    :interruption,
+    :style,
+  ) = host;
+  final (:out, :relay, :err) = sinks;
 
   // A project verb shadowing a primitive would change what `do: remove` means
   // without anything saying so, and the built-in verbs are a closed list
@@ -298,21 +299,6 @@ Future<int> _answer(
       'them running when the file says the other',
     );
     return ExitCode.invalidFile;
-  }
-
-  // **Answered by the function a project's own entry point calls**, so that
-  // the two cannot drift: the members a project reads in-process and the
-  // lines a shell loop reads here are one implementation, refusals included.
-  // After the shadowing check, where it always was, because a project whose
-  // verbs are refused is refused whatever it asked.
-  if (request case GateMembers(:final gate)) {
-    try {
-      gateMembers(gate, workingDirectory: workingDirectory).forEach(out);
-      return ExitCode.success;
-    } on XtaskFormatException catch (problem) {
-      err('$problem');
-      return ExitCode.invalidFile;
-    }
   }
 
   final ({String root, String path, XtaskFile file}) read;
@@ -356,13 +342,14 @@ Future<int> _answer(
 
   try {
     switch (request) {
-      case ShowUsage() ||
-          EmitSchema() ||
-          CheckSchema() ||
-          ShowVersion() ||
-          ShowCompletion() ||
-          GateMembers():
-        throw StateError('answered above');
+      // **Answered by the function a project's own entry point calls**, so
+      // that the two cannot drift: the members a project reads in-process and
+      // the lines a shell loop reads here are one implementation, refusals
+      // included. After the shadowing check, where it always was, because a
+      // project whose verbs are refused is refused whatever it asked.
+      case GateMembers(:final gate):
+        gateMembersOf(file, gate).forEach(out);
+        return ExitCode.success;
 
       case Validate():
         final problems = validateFile(
@@ -375,7 +362,7 @@ Future<int> _answer(
           return ExitCode.invalidFile;
         }
         out(
-          report.read(
+          report.validated(
             path,
             file.tasks.length,
             file.gates.length,

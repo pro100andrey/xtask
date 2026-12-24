@@ -13,30 +13,10 @@ import 'exit_codes.dart';
 
 /// A job the project implements in Dart, named by a task's `do:` key.
 ///
-/// The file cannot branch, which pushes logic here deliberately: the file
-/// cannot branch, so a task that needs a condition becomes one of these
-/// instead. It is ordinary Dart — testable, typed, debuggable — and free to do
-/// whatever it needs.
+/// The file cannot branch, which pushes logic here deliberately: a task that
+/// needs a condition becomes one of these instead. It is ordinary Dart —
+/// testable, typed, debuggable — and free to do whatever it needs.
 typedef Verb = Future<int> Function(VerbContext context);
-
-/// Why `do: [verb]` on task [task] is refused.
-///
-/// **Here rather than at either caller, for `boundary.dart`'s reason.** The
-/// resolver refuses this when a run reaches the task and `--validate` refuses
-/// it when the file is read, and the two had a sentence each — one of which
-/// had learnt to list the known verbs while the other had learnt to say what a
-/// verb IS. Each knew something the other did not, which is drift already
-/// under way.
-String unknownVerb({
-  required String task,
-  required String verb,
-  required Set<String> known,
-}) =>
-    'task `$task` names the verb `$verb`, which this project has not '
-    'registered. The engine ships no project verbs: a verb is a Dart function '
-    'the project hands to `runXtask`'
-    '${known.isEmpty ? '' : ' — known: '
-              '${(known.toList()..sort()).join(', ')}'}';
 
 /// What a program answered and what it wrote, each stream whole — for a verb
 /// that has to read a program's output rather than pass it through.
@@ -54,8 +34,8 @@ typedef StartProcess =
       String? stdin,
     });
 
-/// Extended process-capture callback used by [VerbContext.capture] and
-/// [VerbContext.tee].
+/// Extended process-capture callback used by [VerbContext.capture],
+/// [VerbContext.tee] and [VerbContext.cleanup].
 typedef CaptureProcess =
     Future<Captured> Function(
       List<String> argv, {
@@ -87,8 +67,11 @@ final class VerbContext {
   /// [locate], [collect] and [relay] are the engine's; a context built by
   /// hand — a verb's own test — gives them only if the verb under test asks,
   /// and [which], [capture] or [tee] without one says so rather than
-  /// answering "absent".
+  /// answering "absent". Without [cleanupWith], [cleanup] goes where
+  /// [capture] goes.
   /// [out] is a sink over [log] unless one is given.
+  ///
+  /// A verb's test usually takes one from `package:xtask/testing.dart`.
   VerbContext({
     required this.args,
     required this.env,
@@ -104,6 +87,7 @@ final class VerbContext {
     this.locateWith,
     this.collectWith,
     this.relayWith,
+    this.cleanupWith,
     bool Function()? isInterrupted,
     Future<void>? interrupted,
     LogSink? out,
@@ -115,9 +99,138 @@ final class VerbContext {
            )),
        _isInterrupted = isInterrupted ?? _notInterrupted,
        _interruptedOverride = interrupted,
+       _run = startWith ?? _startNarrowly(start),
+       _find = locateWith ?? _locateNarrowly(locate),
+       _capture = collectWith ?? _keepNarrowly(collect, 'capture', 'collect'),
+       _tee = relayWith ?? _keepNarrowly(relay, 'tee', 'relay'),
+       _cleanup =
+           cleanupWith ??
+           collectWith ??
+           _keepNarrowly(collect, 'cleanup', 'collect'),
        out = out ?? LogSink(log);
 
   static bool _notInterrupted() => false;
+
+  // Each pair of callbacks, resolved once into the one [run], [which],
+  // [capture], [tee] and [cleanup] call. The public fields stay as they were
+  // given: a verb reads which of them are null.
+  final StartProcess _run;
+  final LocateExecutable _find;
+  final CaptureProcess _capture;
+  final CaptureProcess _tee;
+  final CaptureProcess _cleanup;
+
+  /// [start] behind the wide signature, refusing what it cannot pass on.
+  /// Null only beside a `startWith`, which is then what is used.
+  static StartProcess _startNarrowly(
+    Future<int> Function(List<String> argv, {String? workingDirectory})? start,
+  ) =>
+      (
+        argv, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+        timeout,
+        stdin,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment) ||
+            timeout != null ||
+            stdin != null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `startWith`, so per-call '
+              '`env`/`unsetEnv`/`includeParentEnvironment`/`timeout`/`stdin` '
+              'cannot be applied; the engine always gives one, and a test '
+              'using them has to as well',
+            ),
+          );
+        }
+        return start!(argv, workingDirectory: workingDirectory);
+      };
+
+  static LocateExecutable _locateNarrowly(
+    String? Function(String name, {String? workingDirectory})? locate,
+  ) =>
+      (
+        name, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment)) {
+          throw StateError(
+            'this VerbContext was built without `locateWith`, so per-call '
+            'environment overrides on `which` cannot be applied',
+          );
+        }
+        if (locate == null) {
+          throw StateError(
+            'this VerbContext was built without `locate`, so `which` cannot '
+            'answer; the engine always gives one, and a test calling `which` '
+            'has to as well',
+          );
+        }
+        return locate(name, workingDirectory: workingDirectory);
+      };
+
+  /// [keep] — `collect` or `relay`, named by [given] and reached through
+  /// [method] — behind the wide signature.
+  static CaptureProcess _keepNarrowly(
+    Future<Captured> Function(
+      List<String> argv, {
+      String? workingDirectory,
+      Duration? timeout,
+    })?
+    keep,
+    String method,
+    String given,
+  ) =>
+      (
+        argv, {
+        workingDirectory,
+        env,
+        unsetEnv,
+        includeParentEnvironment = true,
+        timeout,
+        stdin,
+      }) {
+        if (_overrides(env, unsetEnv, includeParentEnvironment) ||
+            stdin != null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `${given}With`, so per-call '
+              '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
+              'applied',
+            ),
+          );
+        }
+        if (keep == null) {
+          return Future.error(
+            StateError(
+              'this VerbContext was built without `$given`, so `$method` '
+              'cannot run anything; the engine always gives one, and a test '
+              'calling `$method` has to as well',
+            ),
+          );
+        }
+        return keep(
+          argv,
+          workingDirectory: workingDirectory,
+          timeout: timeout,
+        );
+      };
+
+  static bool _overrides(
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment,
+  ) =>
+      (env != null && env.isNotEmpty) ||
+      (unsetEnv != null && unsetEnv.isNotEmpty) ||
+      !includeParentEnvironment;
+
   final bool Function() _isInterrupted;
   final Future<void>? _interruptedOverride;
   Future<void>? _defaultInterrupted;
@@ -264,6 +377,14 @@ final class VerbContext {
   /// Extended tee callback supporting per-call env and stdin overrides.
   final CaptureProcess? relayWith;
 
+  /// How a program is run for [cleanup]. The engine's starts it whether or not
+  /// the run has been told to stop; a context built by hand without one sends
+  /// [cleanup] where [capture] goes, with the same time limit.
+  final CaptureProcess? cleanupWith;
+
+  /// How long [cleanup] gives a program unless the verb says otherwise.
+  static const defaultCleanupTimeout = Duration(seconds: 10);
+
   /// Runs [body] with a temporary scratch directory cleaned up on completion.
   ///
   /// For the duration of [body], paths inside that scratch directory are
@@ -337,34 +458,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (startWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        timeout != null ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `startWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`timeout`/`stdin` '
-          'cannot be applied; the engine always gives one, and a test using '
-          'them has to as well',
-        ),
-      );
-    }
-    return start(argv, workingDirectory: workingDirectory);
-  }
+  }) => _run(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 
   /// The file [name] would start as, absolute, or `null` when nothing would.
   ///
@@ -378,33 +480,58 @@ final class VerbContext {
     Map<String, String>? env,
     Iterable<String>? unsetEnv,
     bool includeParentEnvironment = true,
+  }) => _find(
+    name,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+  );
+
+  /// Gives back what the verb took — a keychain, an imported certificate, a
+  /// tool's temporary directory — by running [argv] to the end, **after
+  /// Ctrl-C too**, and answers with its exit code and output.
+  ///
+  /// [run], [capture] and [tee] start nothing once [isInterrupted] is true.
+  /// This does, so it is for undoing and for nothing else: a program that
+  /// does new work here is one Ctrl-C does not stop.
+  ///
+  /// Started as [capture] starts it: the same lookup, batch-file rule,
+  /// environment options and directory rules. Nothing is shown; the verb
+  /// reads the answer. **A program that cannot be started is an answer too**,
+  /// not an exception, so that the cleanup steps after it still run: the code
+  /// the table gives the refusal (`ExitCode.missingTool` for a name nothing
+  /// answers to), with the reason in `stderr`.
+  ///
+  /// [timeout] always applies. A program still running at its end is stopped
+  /// as any other is — asked, then made to — and the code is 124.
+  ///
+  /// The run waits for the verb, and so for this, before it answers. A second
+  /// Ctrl-C does not make the engine stop the program or hurry it. At a
+  /// terminal, though, Ctrl-C is sent to every program in the foreground,
+  /// this one included: one that ends on it answers with a code that is not
+  /// success, which the verb should report.
+  Future<Captured> cleanup(
+    List<String> argv, {
+    String? workingDirectory,
+    Map<String, String>? env,
+    Iterable<String>? unsetEnv,
+    bool includeParentEnvironment = true,
+    Duration timeout = defaultCleanupTimeout,
+    String? stdin,
   }) {
-    if (locateWith case final extended?) {
-      return extended(
-        name,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-      );
+    if (timeout <= Duration.zero) {
+      throw ArgumentError.value(timeout, 'timeout', 'must be positive');
     }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment) {
-      throw StateError(
-        'this VerbContext was built without `locateWith`, so per-call '
-        'environment overrides on `which` cannot be applied',
-      );
-    }
-    final locate = this.locate;
-    if (locate == null) {
-      throw StateError(
-        'this VerbContext was built without `locate`, so `which` cannot '
-        'answer; the engine always gives one, and a test calling `which` has '
-        'to as well',
-      );
-    }
-    return locate(name, workingDirectory: workingDirectory);
+    return _cleanup(
+      argv,
+      workingDirectory: workingDirectory,
+      env: env,
+      unsetEnv: unsetEnv,
+      includeParentEnvironment: includeParentEnvironment,
+      timeout: timeout,
+      stdin: stdin,
+    );
   }
 
   /// Runs [argv] to the end and answers with its exit code and its output,
@@ -421,46 +548,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (collectWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `collectWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
-          'applied',
-        ),
-      );
-    }
-    final collect = this.collect;
-    if (collect == null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `collect`, so `capture` cannot '
-          'run anything; the engine always gives one, and a test calling '
-          '`capture` has to as well',
-        ),
-      );
-    }
-    return collect(
-      argv,
-      workingDirectory: workingDirectory,
-      timeout: timeout,
-    );
-  }
+  }) => _capture(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 
   /// [capture], with stdout and stderr streamed line-by-line to [log] as they
   /// arrive — as [run] shows them, with [out] flushed first — while keeping
@@ -473,46 +569,15 @@ final class VerbContext {
     bool includeParentEnvironment = true,
     Duration? timeout,
     String? stdin,
-  }) {
-    if (relayWith case final extended?) {
-      return extended(
-        argv,
-        workingDirectory: workingDirectory,
-        env: env,
-        unsetEnv: unsetEnv,
-        includeParentEnvironment: includeParentEnvironment,
-        timeout: timeout,
-        stdin: stdin,
-      );
-    }
-    if ((env != null && env.isNotEmpty) ||
-        (unsetEnv != null && unsetEnv.isNotEmpty) ||
-        !includeParentEnvironment ||
-        stdin != null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `relayWith`, so per-call '
-          '`env`/`unsetEnv`/`includeParentEnvironment`/`stdin` cannot be '
-          'applied',
-        ),
-      );
-    }
-    final relay = this.relay;
-    if (relay == null) {
-      return Future.error(
-        StateError(
-          'this VerbContext was built without `relay`, so `tee` cannot run '
-          'anything; the engine always gives one, and a test calling `tee` has '
-          'to as well',
-        ),
-      );
-    }
-    return relay(
-      argv,
-      workingDirectory: workingDirectory,
-      timeout: timeout,
-    );
-  }
+  }) => _tee(
+    argv,
+    workingDirectory: workingDirectory,
+    env: env,
+    unsetEnv: unsetEnv,
+    includeParentEnvironment: includeParentEnvironment,
+    timeout: timeout,
+    stdin: stdin,
+  );
 }
 
 /// A `StringSink` that hands each complete line to [log].
@@ -583,6 +648,17 @@ final class LogSink implements StringSink {
 /// needs a real one. The one thing the fake cannot answer is whether a real
 /// process streams, and that has its own test against a real one.
 abstract interface class ProcessStarter {
+  /// What a killed process answers with — `timeout(1)`'s number, so a shell
+  /// wrapping xtask need not learn a new one. The engine still answers 1: a
+  /// task that hung is a task that failed.
+  static const timedOut = 124;
+
+  /// What a process stopped because the run gave up, or because this process
+  /// received a signal, answers with — a shell's number for SIGINT. Distinct
+  /// from [timedOut] so a report can say which happened, and never a task
+  /// failure: it was not allowed to finish.
+  static const interrupted = 130;
+
   /// Runs [executable] with [arguments] and answers with its exit code.
   ///
   /// [environment] is **everything the child sees**, not an addition to this
@@ -597,9 +673,8 @@ abstract interface class ProcessStarter {
   ///
   /// [until], where given, stops the process when it completes — the run
   /// having given up on an `interruptible:` task, or this process having
-  /// received a signal — and the answer is then
-  /// `SystemProcessStarter.interrupted`'s number. The starter's for
-  /// [timeout]'s reason.
+  /// received a signal — and the answer is then [interrupted]. The starter's
+  /// for [timeout]'s reason.
   ///
   /// [output], when given, is where the body's own stdout and stderr go
   /// instead of straight through — **the one place that promise is
@@ -611,6 +686,9 @@ abstract interface class ProcessStarter {
   ///
   /// When [interactive] is true and [stdin] / [output] are omitted, the child
   /// always inherits stdio directly for unbuffered terminal interaction.
+  ///
+  /// A child given [stdin] reads it from a pipe and cannot inherit, so what it
+  /// writes is kept only where [output] is given, and is otherwise drained.
   Future<int> start(
     String executable,
     List<String> arguments, {

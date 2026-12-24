@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/xtask_kit.dart';
+import 'package:xtask_kit/src/drift.dart';
 
 void main() {
   group('sha256Hex FIPS 180-4 vectors', () {

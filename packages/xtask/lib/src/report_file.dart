@@ -13,7 +13,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import 'report.dart';
+import 'report/run_json.dart';
 import 'secrets.dart';
 
 /// Where a run's report goes, and the one way it is written.

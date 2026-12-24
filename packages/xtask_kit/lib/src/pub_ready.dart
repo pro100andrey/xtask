@@ -7,9 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'changelog.dart';
 import 'package_tests.dart';
-import 'paths.dart';
-import 'publish.dart';
 import 'pubspec.dart';
 
 /// Options controlling [inspectPubPackage], [checkPubReady], and [pubReady].
@@ -63,7 +62,6 @@ final class PubReadyIssue {
 }
 
 const _licenseNames = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'];
-final _dartPackageName = RegExp(r'^[a-z_][a-z0-9_]*$');
 
 /// Inspects [directory] synchronously against [options] and returns every
 /// readiness issue found.
@@ -79,9 +77,9 @@ List<PubReadyIssue> inspectPubPackage(
     return [PubReadyIssue(pkg, 'missing pubspec.yaml')];
   }
 
-  final Map<Object?, Object?> manifest;
+  final PackageManifest manifest;
   try {
-    manifest = readPubspec(pubspecFile.readAsStringSync());
+    manifest = PackageManifest.read(pubspecFile.readAsStringSync());
   } on FormatException catch (error) {
     return [PubReadyIssue(pkg, 'invalid pubspec.yaml: ${error.message}')];
   } on FileSystemException catch (error) {
@@ -93,14 +91,14 @@ List<PubReadyIssue> inspectPubPackage(
     ];
   }
 
-  final name = manifest['name'];
+  final name = manifest.name;
   if (name == null) {
     issues.add(PubReadyIssue(pkg, 'missing `name:` in pubspec.yaml'));
   } else if (name is! String || name.trim().isEmpty) {
     issues.add(
       PubReadyIssue(pkg, '`name:` in pubspec.yaml must be a non-empty string'),
     );
-  } else if (!_dartPackageName.hasMatch(name)) {
+  } else if (!packageNamePattern.hasMatch(name)) {
     issues.add(
       PubReadyIssue(
         pkg,
@@ -109,7 +107,7 @@ List<PubReadyIssue> inspectPubPackage(
     );
   }
 
-  final rawVersion = manifest['version'];
+  final rawVersion = manifest.version;
   String? versionText;
   if (rawVersion == null) {
     issues.add(PubReadyIssue(pkg, 'missing `version:` in pubspec.yaml'));
@@ -119,13 +117,8 @@ List<PubReadyIssue> inspectPubPackage(
     );
   } else if (rawVersion.trim().isEmpty) {
     issues.add(PubReadyIssue(pkg, 'empty `version:` in pubspec.yaml'));
-  } else if (rawVersion != rawVersion.trim()) {
-    issues.add(
-      PubReadyIssue(
-        pkg,
-        '`version:` `$rawVersion` must not have surrounding whitespace',
-      ),
-    );
+  } else if (paddedVersionRefusal(rawVersion) case final why?) {
+    issues.add(PubReadyIssue(pkg, why));
   } else {
     try {
       Version.parse(rawVersion);
@@ -137,7 +130,7 @@ List<PubReadyIssue> inspectPubPackage(
     }
   }
 
-  final description = manifest['description'];
+  final description = manifest.fields['description'];
   if (description == null) {
     issues.add(PubReadyIssue(pkg, 'missing `description:` in pubspec.yaml'));
   } else if (description is! String || description.trim().isEmpty) {
@@ -149,8 +142,8 @@ List<PubReadyIssue> inspectPubPackage(
     );
   }
 
-  final publishTo = manifest['publish_to'];
-  if (publishTo == 'none') {
+  final publishTo = manifest.publishTo;
+  if (manifest.isPrivate) {
     issues.add(PubReadyIssue(pkg, 'specifies `publish_to: none`'));
   } else if (publishTo != null) {
     if (publishTo is! String || publishTo.trim().isEmpty) {
@@ -176,7 +169,7 @@ List<PubReadyIssue> inspectPubPackage(
     }
   }
 
-  final environment = manifest['environment'];
+  final environment = manifest.fields['environment'];
   final sdk = environment is Map ? environment['sdk'] : null;
   if (sdk == null) {
     issues.add(
@@ -206,7 +199,7 @@ List<PubReadyIssue> inspectPubPackage(
   }
 
   if (options.checkHostedDependencies) {
-    if (manifest['dependencies'] case final Map<Object?, Object?> deps) {
+    if (manifest.fields['dependencies'] case final Map<Object?, Object?> deps) {
       for (final MapEntry(:key, :value) in deps.entries) {
         if (value is Map<Object?, Object?>) {
           if (value.containsKey('path')) {
@@ -227,7 +220,7 @@ List<PubReadyIssue> inspectPubPackage(
         }
       }
     }
-    if (manifest['dependency_overrides']
+    if (manifest.fields['dependency_overrides']
         case final Map<Object?, Object?> overrides when overrides.isNotEmpty) {
       issues.add(
         PubReadyIssue(pkg, 'contains non-empty `dependency_overrides:`'),
@@ -250,17 +243,10 @@ List<PubReadyIssue> inspectPubPackage(
   }
 
   if (options.requireChangelog) {
-    final normalizedLog = normalizeRelativePosixPath(
-      options.changelog,
-      allowDot: false,
-    );
+    final normalizedLog = changelogPath(options.changelog);
     if (normalizedLog == null) {
       issues.add(
-        PubReadyIssue(
-          pkg,
-          'invalid changelog path `${options.changelog}`: must stay inside '
-          'the package',
-        ),
+        PubReadyIssue(pkg, changelogPathRefusal(options.changelog)),
       );
     } else {
       final changelogFile = File(

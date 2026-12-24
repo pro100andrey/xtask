@@ -1,5 +1,8 @@
-/// Internal UTF-8 BOM and repository-relative POSIX path helpers.
+/// Internal helpers: UTF-8 BOM, repository-relative POSIX paths, and a file
+/// failure put into words.
 library;
+
+import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
@@ -33,4 +36,10 @@ String? normalizeRelativePosixPath(String raw, {bool allowDot = true}) {
     return null;
   }
   return normalized;
+}
+
+/// [error] as the first half of a sentence: what failed, and on which file.
+String describeFailure(FileSystemException error) {
+  final reason = error.osError?.message ?? error.message;
+  return '${error.path ?? 'a file'}: $reason';
 }

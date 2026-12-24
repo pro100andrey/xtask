@@ -10,11 +10,14 @@ does not leave the install looking for the last build:
 ```dart
 const extension = VsCodeExtension(directory: 'vscode');
 
-exitCode = await runXtask(args, verbs: {
-  'ext-install': vsCodeInstall(extension),
-  'ext-uninstall': vsCodeUninstall(extension),
-  'profiles': vsCodeProfiles(extension),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {
+    'ext-install': vsCodeInstall(extension),
+    'ext-uninstall': vsCodeUninstall(extension),
+    'profiles': vsCodeProfiles(extension),
+  },
+);
 ```
 
 ```yaml
@@ -61,9 +64,11 @@ the version of the extension it holds, or `—`.
 ## Refusals and exit codes
 
 Without `code` on `PATH` every verb answers `3` before anything else. An
-unknown profile, an argument other than `--profile <name>`, a `package.json`
-without `publisher`, `name` or `version`, a VSIX not built yet, and any
-non-zero exit code from `code` during install or uninstall are refused with `1`.
+argument other than `--profile <name>` (any at all for `profiles`), and a
+`package.json` that is missing, is not JSON, or has no `publisher`, `name` or
+`version`, are refused with `2`. An unknown profile, a VSIX not built yet, and
+any non-zero exit code from `code` during install or uninstall are refused with
+`1`.
 
 ## On Windows
 

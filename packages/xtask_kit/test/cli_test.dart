@@ -6,7 +6,8 @@ import 'package:xtask/xtask.dart';
 // For the Windows rules on any machine: `installCliOn` takes the platform as
 // an argument, which the exported verbs read from the process.
 import 'package:xtask_kit/src/cli.dart' show installCliOn, uninstallCliOn;
-import 'package:xtask_kit/xtask_kit.dart';
+import 'package:xtask_kit/src/ownership.dart' show ownerMark;
+import 'package:xtask_kit/xtask_kit.dart' hide ownerMark;
 
 const _cli = DartCli(
   name: 'demo',
@@ -24,8 +25,8 @@ void main() {
 
   String exe(String name) => windows ? '$name.exe' : name;
 
-  VerbContext context() => VerbContext(
-    args: const [],
+  VerbContext context({List<String> args = const []}) => VerbContext(
+    args: args,
     env: {'HOME': home.path, 'USERPROFILE': home.path, 'PATH': ''},
     root: root.path,
     workingDirectory: root.path,
@@ -63,6 +64,18 @@ void main() {
   tearDown(() {
     root.deleteSync(recursive: true);
     home.deleteSync(recursive: true);
+  });
+
+  test('takes no `--` arguments, and neither does the uninstall', () async {
+    bundles();
+    for (final verb in [cliInstall(_cli), cliUninstall(_cli)]) {
+      expect(
+        await verb(context(args: const ['--force'])),
+        ExitCode.invalidFile,
+      );
+      expect(said.last, contains('`--force`'));
+    }
+    expect(home.listSync(), isEmpty);
   });
 
   test('every bundle goes into one bin/ and one lib/', () async {
@@ -477,7 +490,7 @@ void main() {
       final cli = forbidding({
         'build/clii/bundle': ['libmodel.so'],
       });
-      expect(await cliInstall(cli)(context()), ExitCode.taskFailed);
+      expect(await cliInstall(cli)(context()), ExitCode.invalidFile);
       expect(said.single, contains('not one of the bundles'));
     });
   });

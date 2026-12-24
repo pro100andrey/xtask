@@ -4,46 +4,30 @@
 whoever runs the task, under `~/.local`, and remove it again. The app is
 described by a `LinuxApp`; its icons are an `IconTree` or `IconFiles`.
 
+The [quick start](../README.md#quick-start) has a whole `bin/xtask.dart` that
+registers both, and the `xtask.yaml` that runs them.
+
+`bundle:`, `desktopEntry:` and the icons are paths from the root. `requires:`
+names files, from the bundle, without which it is not the app to install.
+
+## Installing part of the bundle
+
+Everything in the bundle is installed. `contents:` installs only the entries it
+names, for a directory that also holds what the app does not run from:
+
 ```dart
-import 'dart:io';
-
-import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/xtask_kit.dart';
-
 const app = LinuxApp(
   binary: 'myapp',
   applicationId: 'dev.example.myapp',
-  bundle: 'build/linux/x64/release/bundle',
+  bundle: 'dist/myapp',
   desktopEntry: 'linux/packaging/dev.example.myapp.desktop',
-  requires: ['lib/libapp.so'],
-  icons: IconTree('linux/packaging/icons/hicolor'),
+  contents: ['myapp', 'lib', 'data'],
 );
-
-Future<void> main(List<String> args) async {
-  exitCode = await runXtask(args, verbs: {
-    'install': linuxAppInstall(app),
-    'uninstall': linuxAppUninstall(app),
-  });
-}
 ```
 
-```yaml
-version: 1
-
-tasks:
-  build-linux:
-    desc: build the release bundle
-    run: [flutter, build, linux, --release]
-
-  install:
-    desc: install the app for you under ~/.local (Linux only)
-    needs: [build-linux]
-    do: install
-
-  uninstall:
-    desc: remove what install laid down
-    do: uninstall
-```
+Each is a file or directory at the top of the bundle; one that is not there
+refuses the install. So does a list that leaves out the executable. A file
+`requires:` names need not be in it.
 
 ## What `install` puts
 
@@ -51,7 +35,12 @@ tasks:
   first and swapped in, so a copy that fails halfway leaves the earlier one
   working, with a `.xtask_kit` file in it naming the app's id — the mark
   that tells this install's directory from one of the same name somebody
-  else put there;
+  else put there. The copy is made in `<binary>.xtask_kit-new-<time>`, and
+  the earlier install goes through `<binary>.xtask_kit-old-<time>`; what a
+  stopped install left there is cleared by the next one. Nothing else beside
+  the app's directory is removed. `<binary>.old` or `<binary>.new` with the
+  mark in it — a copy you made with `cp -a`, or what an earlier version left
+  — is named in the output, for you to remove if you do not need it;
 - a link to it at `~/.local/bin/<binary>`;
 - the menu entry in `$XDG_DATA_HOME/applications` (`~/.local/share` without
   it), its `Exec=` and `TryExec=` naming that link rather than the bare
@@ -85,14 +74,20 @@ remove but a link left dangling into it.
 ## Refusals and exit codes
 
 The install refuses, saying why, off Linux, without `HOME`, when the bundle
-lacks a file `requires:` names, and when `~/.local/bin/<binary>` is something
-other than a link into `~/.local/lib/<binary>` — a file, or a link pipx,
-`uv tool` or another installer made, is somebody else's, and replacing it
-would destroy it. A link into the app's own directory is the earlier
-install's, dangling or not. It refuses as well a `~/.local/lib/<binary>` that
-has no `.xtask_kit` naming the app — an app unpacked there by hand, say —
-rather than replace it whole. Every refusal answers `1`, as does a copy that
-fails; `0` is an app installed.
+lacks the executable, a file `requires:` names or an entry `contents:` names,
+when `contents:` leaves out the executable, when the menu entry or an icon is
+not there, and when `~/.local/bin/<binary>` is something other than a link
+into `~/.local/lib/<binary>` — a file, or a link pipx, `uv tool` or another
+installer made, is somebody else's, and replacing it would destroy it. A link
+into the app's own directory is the earlier install's, dangling or not. It
+refuses as well a `~/.local/lib/<binary>` that has no `.xtask_kit` naming the
+app — an app unpacked there by hand, say — rather than replace it whole.
+
+`2` is a mistake in what was asked: an argument after `--`, which neither verb
+takes, a `contents:` that leaves out the executable, or an icon that would go
+outside the theme. Every other refusal answers `1`, as does a copy that fails,
+and an uninstall that cannot remove a file, which names it; `0` is an app
+installed, or removed.
 
 ## An install from before the kit
 

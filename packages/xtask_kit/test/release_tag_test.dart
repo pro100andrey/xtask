@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart';
 
+import 'publish_fakes.dart';
+
 /// What `dart pub publish --dry-run` prints for the demo package.
 const _listing = '''
 Publishing demo 1.2.0 to https://pub.dev:
@@ -124,6 +126,7 @@ See #issue-12 for details.
     late List<String?> ghNotes;
     late bool ghInstalled;
     late bool releaseThere;
+    late List<List<String>> ran;
 
     String git(List<String> args, {String? directory}) {
       final result = Process.runSync(
@@ -174,7 +177,10 @@ See #issue-12 for details.
       log: said.add,
       locate: (name, {workingDirectory}) =>
           name == 'gh' && ghInstalled ? '/usr/bin/gh' : null,
-      start: (argv, {workingDirectory}) async => published,
+      start: (argv, {workingDirectory}) async {
+        ran.add(argv);
+        return published;
+      },
       collectWith:
           (
             argv, {
@@ -244,6 +250,7 @@ See #issue-12 for details.
       ghNotes = [];
       ghInstalled = true;
       releaseThere = false;
+      ran = [];
       git(['init', '-q', '--bare'], directory: remote.path);
       git(['init', '-q']);
       git(['config', 'user.name', 't']);
@@ -255,6 +262,20 @@ See #issue-12 for details.
       root.deleteSync(recursive: true);
       remote.deleteSync(recursive: true);
     });
+
+    test(
+      'refuses a `version:` with whitespace around it, as pub does',
+      () async {
+        commit('"1.2.0 "');
+
+        expect(
+          await tagRelease(context(), 'packages/demo'),
+          ExitCode.invalidFile,
+        );
+        expect(said.join('\n'), contains('surrounding whitespace'));
+        expect(git(['tag', '--list']), isEmpty);
+      },
+    );
 
     test('tags the version at the commit, pushes it, and releases it with '
         'its changelog entry', () async {
@@ -368,7 +389,9 @@ See #issue-12 for details.
           await tagRelease(
             context(),
             'packages/demo',
-            remote: '--upload-pack=x',
+            tag: const ReleaseTag(
+              remote: '--upload-pack=x',
+            ),
           ),
           ExitCode.invalidFile,
         );
@@ -377,7 +400,13 @@ See #issue-12 for details.
           ExitCode.invalidFile,
         );
         expect(
-          await tagRelease(context(), 'packages/demo', pattern: '-{{version}}'),
+          await tagRelease(
+            context(),
+            'packages/demo',
+            tag: const ReleaseTag(
+              pattern: '-{{version}}',
+            ),
+          ),
           ExitCode.invalidFile,
         );
         expect(
@@ -394,7 +423,13 @@ See #issue-12 for details.
       () async {
         commit('1.2.0-dev.1');
         expect(
-          await tagRelease(context(), 'packages/demo', latest: false),
+          await tagRelease(
+            context(),
+            'packages/demo',
+            tag: const ReleaseTag(
+              latest: false,
+            ),
+          ),
           ExitCode.success,
         );
         expect(gh.last, containsAllInOrder(['--prerelease', '--latest=false']));
@@ -459,12 +494,38 @@ See #issue-12 for details.
       },
     );
 
+    test('pubTagRelease pushes to the remote it is given', () async {
+      commit('1.2.0');
+      final upstream = Directory.systemTemp.createTempSync('xtask_kit_up_');
+      addTearDown(() => upstream.deleteSync(recursive: true));
+      git(['init', '-q', '--bare'], directory: upstream.path);
+      git(['remote', 'add', 'upstream', upstream.path]);
+
+      final code =
+          await pubTagRelease(
+            tag: const ReleaseTag(
+              remote: 'upstream',
+            ),
+          )(
+            context(args: ['packages/demo']),
+          );
+
+      expect(code, ExitCode.success, reason: said.join('\n'));
+      expect(
+        git(['tag', '--list'], directory: upstream.path),
+        'demo-v1.2.0',
+      );
+      expect(there('demo-v1.2.0'), isNull);
+    });
+
     group('a publish naming a tag', () {
       const package = PubPackage(
         'packages/demo',
-        waits: [Duration.zero],
-        alreadyServed: AlreadyServed.skip,
-        tag: releaseTagPattern,
+        policy: PublishPolicy(
+          waits: [Duration.zero],
+          alreadyServed: AlreadyServed.skip,
+        ),
+        tag: ReleaseTag(),
       );
 
       test('tags the version it uploaded, at HEAD', () async {
@@ -476,10 +537,12 @@ See #issue-12 for details.
         ];
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async =>
-              answers.length > 1 ? answers.removeAt(0) : answers.first,
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async =>
+                answers.length > 1 ? answers.removeAt(0) : answers.first,
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.success, reason: said.join('\n'));
         expect(there('demo-v1.2.0'), sha);
@@ -491,13 +554,185 @@ See #issue-12 for details.
         ]);
       });
 
+      test('tags the commit it published, though HEAD has moved', () async {
+        final sha = commit('1.2.0');
+        var looks = 0;
+        final code = await publishToPub(
+          context(),
+          faked(
+            package,
+            probe: (_, _, _) async {
+              if (++looks < 3) {
+                return const {};
+              }
+              commit('1.3.0');
+              return const {'1.2.0'};
+            },
+            pause: (_) async {},
+          ),
+        );
+        expect(code, ExitCode.success, reason: said.join('\n'));
+        expect(there('demo-v1.2.0'), sha);
+        expect(here('demo-v1.3.0'), isNull);
+      });
+
+      for (final (what, version, refused, code, named) in [
+        (
+          'a tag pattern without the version',
+          '1.2.0',
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v1',
+            ),
+          ),
+          ExitCode.invalidFile,
+          '{{version}}',
+        ),
+        (
+          'a tag git would not take',
+          '1.2.0',
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v {{version}}',
+            ),
+          ),
+          ExitCode.invalidFile,
+          'v 1.2.0',
+        ),
+        (
+          'a remote that reads as an option',
+          '1.2.0',
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+              remote: '-x',
+            ),
+          ),
+          ExitCode.invalidFile,
+          '-x',
+        ),
+        (
+          'a prerelease to be marked latest',
+          '1.2.0-rc.1',
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+              latest: true,
+            ),
+          ),
+          ExitCode.invalidFile,
+          'latest',
+        ),
+        (
+          'a changelog outside the package, though none is required',
+          '1.2.0',
+          const PubPackage(
+            'packages/demo',
+            policy: PublishPolicy(
+              requireChangelog: false,
+              changelog: '../CHANGELOG.md',
+            ),
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+            ),
+          ),
+          ExitCode.invalidFile,
+          '../CHANGELOG.md',
+        ),
+      ]) {
+        test('uploads nothing for $what', () async {
+          commit(version);
+          expect(
+            await publishToPub(
+              context(),
+              faked(
+                refused,
+                probe: (_, _, _) async => const {},
+                pause: (_) async {},
+              ),
+            ),
+            code,
+            reason: said.join('\n'),
+          );
+          expect(said.join('\n'), contains(named));
+          expect(ran, isEmpty);
+        });
+      }
+
+      test('uploads nothing where the tag is at another commit', () async {
+        final first = commit('1.2.0');
+        git(['tag', '-a', 'demo-v1.2.0', '-m', 'early', first]);
+        again();
+        expect(
+          await publishToPub(
+            context(),
+            faked(
+              package,
+              probe: (_, _, _) async => const {},
+              pause: (_) async {},
+            ),
+          ),
+          ExitCode.taskFailed,
+          reason: said.join('\n'),
+        );
+        expect(said.last, contains('demo-v1.2.0 is at $first'));
+        expect(ran, isEmpty);
+      });
+
+      test('says what to tag with when stopped during the wait', () async {
+        final sha = commit('1.2.0');
+        var stopped = false;
+        final stop = Completer<void>();
+        final base = context();
+        final code = await publishToPub(
+          VerbContext(
+            args: const [],
+            env: const {},
+            root: root.path,
+            workingDirectory: root.path,
+            log: said.add,
+            start: base.start,
+            collectWith: base.collectWith,
+            isInterrupted: () => stopped,
+            interrupted: stop.future,
+          ),
+          faked(
+            const PubPackage(
+              'packages/demo',
+              policy: PublishPolicy(
+                waits: [Duration.zero],
+              ),
+              tag: ReleaseTag(
+                remote: 'upstream',
+              ),
+            ),
+            probe: (_, _, _) async => const {},
+            pause: (_) async {
+              stopped = true;
+              stop.complete();
+            },
+          ),
+        );
+        expect(code, ExitCode.taskFailed, reason: said.join('\n'));
+        expect(said.last, contains('demo 1.2.0 is uploaded'));
+        expect(said.last, contains('pubTagRelease'));
+        expect(said.last, contains('packages/demo $sha'));
+        expect(said.last, contains('upstream'));
+      });
+
       test('tags no version the registry served already', () async {
         commit('1.2.0');
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async => {'1.2.0'},
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async => {'1.2.0'},
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(here('demo-v1.2.0'), isNull);
@@ -505,9 +740,8 @@ See #issue-12 for details.
       });
 
       test('a tag it cannot make is a 4: the upload stands', () async {
-        final first = commit('1.2.0');
-        git(['tag', '-a', 'demo-v1.2.0', '-m', 'early', first]);
-        again();
+        commit('1.2.0');
+        git(['remote', 'set-url', 'origin', p.join(root.path, 'nowhere')]);
         final answers = [
           <String>{},
           <String>{},
@@ -515,10 +749,12 @@ See #issue-12 for details.
         ];
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async =>
-              answers.length > 1 ? answers.removeAt(0) : answers.first,
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async =>
+                answers.length > 1 ? answers.removeAt(0) : answers.first,
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.continuationFailed, reason: said.join('\n'));
         expect(said.last, contains('make it with pubTagRelease'));
@@ -586,20 +822,22 @@ See #issue-12 for details.
             var callCount = 0;
             final code = await publishToPub(
               ctx,
-              package,
-              probe: (_, _) async {
-                callCount++;
-                if (callCount < 3) {
-                  return const {};
-                }
-                isStopped = true;
-                stop.complete();
-                if (throwsOnProbe) {
-                  throw const RegistryUnavailable('timed out');
-                }
-                return const {'1.2.0'};
-              },
-              pause: (_) async {},
+              faked(
+                package,
+                probe: (_, _, _) async {
+                  callCount++;
+                  if (callCount < 3) {
+                    return const {};
+                  }
+                  isStopped = true;
+                  stop.complete();
+                  if (throwsOnProbe) {
+                    throw const RegistryUnavailable('timed out');
+                  }
+                  return const {'1.2.0'};
+                },
+                pause: (_) async {},
+              ),
             );
             expect(callCount, 3, reason: 'post-upload probe triggered stop');
             expect(code, ExitCode.taskFailed, reason: 'throws=$throwsOnProbe');
@@ -653,8 +891,10 @@ See #issue-12 for details.
             await tagRelease(
               context(),
               'packages/demo',
-              prerelease: true,
-              latest: true,
+              tag: const ReleaseTag(
+                prerelease: true,
+                latest: true,
+              ),
             ),
             ExitCode.invalidFile,
           );

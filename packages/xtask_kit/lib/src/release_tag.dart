@@ -3,15 +3,16 @@
 /// its upload, and for [tagRelease] to make for a version published before.
 ///
 /// @docImport 'publish.dart';
+/// @docImport 'publish_workspace.dart';
 library;
 
 import 'dart:convert';
 
 import 'package:xtask/xtask.dart';
 
-import 'markdown.dart';
+import 'changelog.dart';
 import 'paths.dart';
-import 'publish.dart' show manifestField;
+import 'pubspec.dart';
 
 /// The tag of a package's version where a repository publishes several
 /// packages, each on its own: `xtask_kit-v0.2.0`. The form pub.dev's
@@ -32,43 +33,64 @@ String releaseTag(String pattern, String name, String version) {
       .replaceAll('{{version}}', version);
 }
 
-/// What [text], a changelog, says under its heading of [version] — the lines
-/// after it, up to the next heading of its level or above, trimmed — or null
-/// where no heading names [version] as [changelogNames] reads one.
-String? changelogEntry(String text, String version) {
-  final lines = markdownLines(text);
-  int? startLine;
-  int? startLevel;
-  int? endLine;
-  for (final (:lineIndex, :level, :line) in markdownHeadingsInLines(lines)) {
-    if (startLine == null) {
-      if (headingNamesVersion(line, version)) {
-        startLine = lineIndex;
-        startLevel = level;
-      }
-    } else if (level <= startLevel!) {
-      endLine = lineIndex;
-      break;
+/// The tag a version gets: how it is named, where it is pushed, and what its
+/// GitHub release is marked as. For [PubPackage.tag],
+/// [WorkspacePublishOptions.tag], [tagRelease] and [pubTagRelease].
+final class ReleaseTag {
+  const ReleaseTag({
+    this.pattern = releaseTagPattern,
+    this.remote = 'origin',
+    this.prerelease,
+    this.latest,
+  });
+
+  /// The tag's name ([releaseTag]: `{{name}}` and `{{version}}` in it):
+  /// [releaseTagPattern] where a repository publishes several packages,
+  /// `v{{version}}` where it has one.
+  final String pattern;
+
+  /// The git remote the tag is pushed to.
+  final String remote;
+
+  /// The GitHub release's `--prerelease`; null for what the version says,
+  /// true for `1.2.0-dev.1`.
+  final bool? prerelease;
+
+  /// The GitHub release's `--latest` / `--latest=false`; null leaves it to
+  /// GitHub.
+  final bool? latest;
+
+  /// Why [name]'s [version] cannot be tagged and released as asked, or null
+  /// where it can: what a publish asks before an upload that cannot be taken
+  /// back.
+  String? refusal(String name, String version) {
+    if (_remoteRefusal(remote) case final why?) {
+      return why;
     }
-  }
-  if (startLine == null) {
+    if ((prerelease ?? _isPrerelease(version)) && (latest ?? false)) {
+      return 'cannot mark prerelease $name $version as both `prerelease` and '
+          '`latest`';
+    }
+    if (!pattern.contains('{{version}}')) {
+      return 'the tag pattern $pattern has no {{version}}, so every version '
+          'would get the same tag';
+    }
+    final tag = releaseTag(pattern, name, version);
+    if (tag.startsWith('-')) {
+      return 'invalid tag `$tag`: tag cannot start with `-`';
+    }
     return null;
   }
-  return lines
-      .sublist(startLine + 1, endLine ?? lines.length)
-      .join('\n')
-      .trim();
 }
 
 /// `do:` a verb tagging a version published before: its arguments are the
 /// package, from the root, and the commit it was published from, `HEAD`
-/// where there is none ([tagRelease]).
+/// where there is none ([tagRelease]). [tag] is the publish's own
+/// ([PubPackage.tag]), where that is not the default.
 Verb pubTagRelease({
-  String pattern = releaseTagPattern,
+  ReleaseTag tag = const ReleaseTag(),
   String changelog = 'CHANGELOG.md',
   bool requireChangelog = true,
-  bool? prerelease,
-  bool? latest,
 }) => (context) async {
   if (context.args.isEmpty || context.args.length > 2) {
     context.log(
@@ -81,72 +103,54 @@ Verb pubTagRelease({
     context,
     context.args.first,
     commit: context.args.length == 2 ? context.args[1] : 'HEAD',
-    pattern: pattern,
+    tag: tag,
     changelog: changelog,
     requireChangelog: requireChangelog,
-    prerelease: prerelease,
-    latest: latest,
   );
 };
 
 /// Tags the version of the package at [directory] (from the root) that the
 /// `pubspec.yaml` of [commit] names, at that commit, and answers with an
-/// [ExitCode]: `0` where the tag is there and pushed to [remote] and, with
+/// [ExitCode]: `0` where the tag is there and pushed to [ReleaseTag.remote]
+/// and, with
 /// `gh` on the PATH, the GitHub release of the tag is there too.
 ///
 /// - The version, and the release's notes, are [commit]'s: its manifest's,
 ///   and its [changelog]'s entry for the version ([changelogEntry]), which
 ///   has to have one, as a publish does. A version published from an older
 ///   commit is tagged by naming that commit.
-/// - The tag is annotated, `<name> <version>`, as [pattern] names it
-///   ([releaseTag]).
+/// - The tag is annotated, `<name> <version>`, as [ReleaseTag.pattern] names
+///   it ([releaseTag]).
 /// - Run again, it makes what is missing: a tag already at [commit], here
-///   or on [remote], is kept, and a release already there is left as it is.
-///   A tag at another commit is a refusal, `1`, here or on [remote] — a
+///   or on the remote, is kept, and a release already there is left as it is.
+///   A tag at another commit is a refusal, `1`, here or on the remote — a
 ///   tag moved under somebody who fetched it is the one thing this must not
 ///   do.
 /// - Without `gh` on the PATH, the release is not made, and that is said: the
 ///   tag is the part that cannot wait. If `gh release create` fails after the
 ///   tag was pushed, [tagRelease] answers `4` ([ExitCode.continuationFailed])
-///   so the caller knows the tag stands on [remote].
+///   so the caller knows the tag stands on the remote.
 Future<int> tagRelease(
   VerbContext context,
   String directory, {
   String commit = 'HEAD',
-  String pattern = releaseTagPattern,
+  ReleaseTag tag = const ReleaseTag(),
   String changelog = 'CHANGELOG.md',
   bool requireChangelog = true,
-  String remote = 'origin',
-  bool? prerelease,
-  bool? latest,
 }) async {
+  final ReleaseTag(:remote, :prerelease, :latest) = tag;
   if (commit.startsWith('-')) {
     context.log('invalid commit `$commit`: commit cannot start with `-`');
     return ExitCode.invalidFile;
   }
-  if (remote.startsWith('-')) {
-    context.log('invalid remote `$remote`: remote cannot start with `-`');
+  // What the settings alone say, before git is asked anything.
+  if (_remoteRefusal(remote) ?? _pathRefusal(directory, changelog)
+      case final why?) {
+    context.log(why);
     return ExitCode.invalidFile;
   }
-  final normalized = normalizeRelativePosixPath(
-    (directory.trim().isEmpty ? '.' : directory).replaceAll(r'\', '/'),
-  );
-  if (normalized == null) {
-    context.log(
-      'invalid directory `$directory`: must stay inside the repository',
-    );
-    return ExitCode.invalidFile;
-  }
-  final normalizedChangelog = normalizeRelativePosixPath(
-    changelog,
-    allowDot: false,
-  );
-  if (normalizedChangelog == null) {
-    context.log(
-      'invalid changelog path `$changelog`: must stay inside the package',
-    );
-    return ExitCode.invalidFile;
-  }
+  final normalized = _normalizedDirectory(directory)!;
+  final normalizedChangelog = changelogPath(changelog)!;
   Future<Captured> git(List<String> args) =>
       context.capture(['git', ...args], workingDirectory: context.root);
 
@@ -185,26 +189,17 @@ Future<int> tagRelease(
     );
     return ExitCode.invalidFile;
   }
+  if (paddedVersionRefusal(version) case final why?) {
+    context.log('${at}pubspec.yaml of $commit: $why');
+    return ExitCode.invalidFile;
+  }
   final release = '$name $version';
-  final isPrerelease = prerelease ?? version.split('+').first.contains('-');
-  if (isPrerelease && (latest ?? false)) {
-    context.log(
-      'cannot mark prerelease $release as both `prerelease` and `latest`',
-    );
+  if (tag.refusal(name, version) case final why?) {
+    context.log(why);
     return ExitCode.invalidFile;
   }
-  if (!pattern.contains('{{version}}')) {
-    context.log(
-      'the tag pattern $pattern has no {{version}}, so every version would '
-      'get the same tag',
-    );
-    return ExitCode.invalidFile;
-  }
-  final tag = releaseTag(pattern, name, version);
-  if (tag.startsWith('-')) {
-    context.log('invalid tag `$tag`: tag cannot start with `-`');
-    return ExitCode.invalidFile;
-  }
+  final isPrerelease = prerelease ?? _isPrerelease(version);
+  final label = releaseTag(tag.pattern, name, version);
 
   final log = await git(['show', '$sha:$at$normalizedChangelog']);
   if (context.isInterrupted) {
@@ -227,66 +222,62 @@ Future<int> tagRelease(
     'rev-parse',
     '-q',
     '--verify',
-    'refs/tags/$tag^{commit}',
+    'refs/tags/$label^{commit}',
   ]);
   if (context.isInterrupted) {
     return ExitCode.taskFailed;
   }
   if (local.exitCode == 0) {
     if (local.stdout.trim() != sha) {
-      context.log(
-        'the tag $tag is at ${local.stdout.trim()}, not at $sha: a tag is '
-        'not moved; delete it first if it is wrong',
-      );
+      context.log(tagMovedRefusal(label, local.stdout.trim(), sha));
       return ExitCode.taskFailed;
     }
   } else {
-    final made = await git(['tag', '-a', '-m', release, '--', tag, sha]);
+    final made = await git(['tag', '-a', '-m', release, '--', label, sha]);
     if (context.isInterrupted) {
       return ExitCode.taskFailed;
     }
     if (made.exitCode != 0) {
-      context.log('`git tag $tag` failed: ${made.stderr.trim()}');
+      context.log('`git tag $label` failed: ${made.stderr.trim()}');
       return ExitCode.taskFailed;
     }
-    context.log('tagged $release at $sha as $tag');
+    context.log('tagged $release at $sha as $label');
   }
 
-  // on the remote: the same, the commit read from the peeled line
-  // the peeled line, the commit an annotated tag is at, is listed only
-  // where it is asked for by name too
+  // on the remote: the same. The peeled line, the commit an annotated tag is
+  // at, is listed only where it is asked for by name too.
   final listed = await git([
     'ls-remote',
     '--tags',
     '--',
     remote,
-    'refs/tags/$tag',
-    'refs/tags/$tag^{}',
+    'refs/tags/$label',
+    'refs/tags/$label^{}',
   ]);
   if (context.isInterrupted) {
     return ExitCode.taskFailed;
   }
   if (listed.exitCode != 0) {
     context.log(
-      'whether $remote has $tag is not known: `git ls-remote` failed: '
+      'whether $remote has $label is not known: `git ls-remote` failed: '
       '${listed.stderr.trim()}',
     );
     return ExitCode.taskFailed;
   }
-  final there = _peeled(listed.stdout, tag);
+  final there = _peeled(listed.stdout, label);
   if (there == null) {
-    final pushed = await git(['push', '--', remote, 'refs/tags/$tag']);
+    final pushed = await git(['push', '--', remote, 'refs/tags/$label']);
     if (context.isInterrupted) {
       return ExitCode.taskFailed;
     }
     if (pushed.exitCode != 0) {
-      context.log('`git push $remote $tag` failed: ${pushed.stderr.trim()}');
+      context.log('`git push $remote $label` failed: ${pushed.stderr.trim()}');
       return ExitCode.taskFailed;
     }
-    context.log('pushed $tag to $remote');
+    context.log('pushed $label to $remote');
   } else if (there != sha) {
     context.log(
-      '$remote has $tag at $there, not at $sha: a tag is not moved; '
+      '$remote has $label at $there, not at $sha: a tag is not moved; '
       'delete it there first if it is wrong',
     );
     return ExitCode.taskFailed;
@@ -294,8 +285,8 @@ Future<int> tagRelease(
 
   if (context.which('gh') == null) {
     context.log(
-      'no gh on the PATH, so $tag has no GitHub release; make it with '
-      '`gh release create $tag`',
+      'no gh on the PATH, so $label has no GitHub release; make it with '
+      '`gh release create $label`',
     );
     return ExitCode.success;
   }
@@ -303,13 +294,13 @@ Future<int> tagRelease(
     'gh',
     'release',
     'view',
-    tag,
+    label,
   ], workingDirectory: context.root);
   if (context.isInterrupted) {
     return ExitCode.taskFailed;
   }
   if (viewed.exitCode == 0) {
-    context.log('⊘ the GitHub release $tag is there already');
+    context.log('⊘ the GitHub release $label is there already');
     return ExitCode.success;
   }
   // gh takes no empty notes: a version with none is released under its name;
@@ -320,7 +311,7 @@ Future<int> tagRelease(
       'gh',
       'release',
       'create',
-      tag,
+      label,
       '--verify-tag',
       '--title',
       release,
@@ -338,14 +329,50 @@ Future<int> tagRelease(
   }
   if (created.exitCode != 0) {
     context.log(
-      '`gh release create $tag` failed: ${created.stderr.trim()}; the tag '
+      '`gh release create $label` failed: ${created.stderr.trim()}; the tag '
       'is pushed, and running this again makes the release',
     );
     return ExitCode.continuationFailed;
   }
-  context.log('✓ released $tag on GitHub');
+  context.log('✓ released $label on GitHub');
   return ExitCode.success;
 }
+
+String? _normalizedDirectory(String directory) => normalizeRelativePosixPath(
+  (directory.trim().isEmpty ? '.' : directory).replaceAll(r'\', '/'),
+);
+
+String? _remoteRefusal(String remote) => remote.startsWith('-')
+    ? 'invalid remote `$remote`: remote cannot start with `-`'
+    : null;
+
+String? _pathRefusal(String directory, String changelog) {
+  if (_normalizedDirectory(directory) == null) {
+    return 'invalid directory `$directory`: must stay inside the repository';
+  }
+  if (changelogPath(changelog) == null) {
+    return changelogPathRefusal(changelog);
+  }
+  return null;
+}
+
+bool _isPrerelease(String version) => version.split('+').first.contains('-');
+
+/// Why [tagRelease] would refuse [name]'s [version] for how it was asked, or
+/// null where it would not: the paths, and what [tag] refuses.
+String? releaseTagRefusal(
+  String directory, {
+  required ReleaseTag tag,
+  required String name,
+  required String version,
+  required String changelog,
+}) => _pathRefusal(directory, changelog) ?? tag.refusal(name, version);
+
+/// The refusal where [tag], here at [there], is not at [commit]: a tag is not
+/// moved.
+String tagMovedRefusal(String tag, String there, String commit) =>
+    'the tag $tag is at $there, not at $commit: a tag is not moved; delete it '
+    'first if it is wrong';
 
 /// The commit [tag] is at in [listing], what `git ls-remote --tags` answers
 /// for it: the peeled `^{}` line of an annotated tag, else its own line;

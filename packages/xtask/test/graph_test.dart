@@ -2,6 +2,7 @@ import 'package:test/test.dart';
 import 'package:xtask/src/errors.dart';
 import 'package:xtask/src/exit_codes.dart';
 import 'package:xtask/src/graph.dart';
+import 'package:xtask/src/names.dart';
 import 'package:xtask/src/parse.dart';
 
 import 'helpers.dart';

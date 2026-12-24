@@ -43,85 +43,76 @@ const Map<String, Verb> builtInVerbs = {removeVerbName: removeVerb};
 /// nothing is not, because "delete what is there" is satisfied by there being
 /// nothing.
 Future<int> removeVerb(VerbContext context) async {
-  final root = context.root;
   // **Where the task runs, fenced by where the repository ends.** Two
-  // different questions were both answered with [root]: a task written
+  // different questions were both answered with the root: a task written
   // `in: sub` had its `build` looked for and deleted at the repository root
   // instead, while `--dry-run` printed `in …/sub` directly above `del build`
   // and so promised the one thing the run would not do. Every other body
   // reads its paths from `in:`, and this is the only body that deletes.
-  //
-  // The fence stays [root] and does not move with the base: an argument
-  // cannot climb — [leavesRoot] refused that above — so joining onto a
-  // directory the root already owns only ever goes deeper, and a link out is
-  // still asked about against the root itself.
   final base = context.workingDirectory;
-
-  for (final argument in context.args) {
-    final refusal = _outsideRoot(argument);
-    if (refusal != null) {
-      context.log(refusal);
-      return ExitCode.invalidFile;
-    }
+  final plan = _removePlan(context.args, root: context.root, base: base);
+  if (plan.refused case final refusal?) {
+    context.log(refusal);
+    return ExitCode.invalidFile;
   }
-
-  {
-    final List<String> paths;
-    try {
-      paths = pathsMatchingAll(context.args, root: base);
-    } on FormatException catch (problem) {
-      // **The same refusal a set gets for the same typo.** Uncaught, a `[` or
-      // an `a{b` among these arguments left the verb as a raw
-      // `FormatException` whose "line 1, column 2" points inside the pattern
-      // string rather than at anything in the file — reported as "task threw
-      // FormatException", which sends the reader to look at this engine.
-      context.log('`remove`: ${problem.message}');
-      return ExitCode.invalidFile;
-    }
-    for (final path in paths) {
-      final refusal = removeRefuses(
-        root: root,
-        base: base,
-        written: path,
-        absolute: underRoot(base, path),
-      );
-      if (refusal != null) {
-        context.log(refusal);
-        return ExitCode.invalidFile;
-      }
-    }
-    for (final path in paths) {
-      await _delete(underRoot(base, path), context);
-    }
+  for (final path in plan.paths) {
+    await _delete(underRoot(base, path), context);
   }
   return ExitCode.success;
 }
 
-/// Whether [argument] names anything the repository does not own.
+/// What `remove` given [arguments] in [base] would delete, or why it refuses.
 ///
-/// The check that matters most in the file, because this is the verb that
-/// deletes: an absolute path or one climbing through `..` would take a
-/// recursive delete outside the repository, and `remove`'s "a missing path is
-/// not an error" means it would do so without a word.
-String? _outsideRoot(String argument) {
-  if (!leavesRoot(argument)) {
-    return null;
-  }
-  return removeLeavesRoot(written: argument);
-}
+/// **The one reading of the arguments.** The verb deletes by it and `--dry-run`
+/// prints it, so a refusal cannot be added to one and missed in the other.
+///
+/// The fence is [root] and does not move with [base]: an argument cannot climb
+/// — [leavesRoot] refuses that first — so joining onto a directory the root
+/// already owns only ever goes deeper, and a link out is still asked about
+/// against the root itself.
+({List<String> paths, String? refused}) _removePlan(
+  List<String> arguments, {
+  required String root,
+  required String base,
+}) {
+  ({List<String> paths, String? refused}) refuse(String sentence) =>
+      (paths: const [], refused: sentence);
 
-/// What [argument] names on disk: itself, or everything its pattern matches.
-///
-/// **Public, because `--dry-run` has to be able to ask.** This is the verb that
-/// deletes recursively, and a dry run that printed the PATTERN told a reader
-/// least about the one operation they most want to check against what they
-/// meant. Answering the question is not running the verb: nothing here removes
-/// anything.
-///
-/// Throws [FormatException] for a pattern that will not compile, which the
-/// caller turns into a sentence about the file.
-List<String> pathsMatching(String argument, {required String root}) =>
-    pathsMatchingAll([argument], root: root);
+  // The check that matters most in the file, because this is the verb that
+  // deletes: an absolute path or one climbing through `..` would take a
+  // recursive delete outside the repository, and `remove`'s "a missing path is
+  // not an error" means it would do so without a word.
+  for (final argument in arguments) {
+    if (leavesRoot(argument)) {
+      return refuse(removeLeavesRoot(written: argument));
+    }
+  }
+  final List<String> paths;
+  try {
+    paths = pathsMatchingAll(arguments, root: base);
+  } on FormatException catch (problem) {
+    // **The same refusal a set gets for the same typo.** Uncaught, a `[` or
+    // an `a{b` among these arguments left the verb as a raw `FormatException`
+    // whose "line 1, column 2" points inside the pattern string rather than at
+    // anything in the file — reported as "task threw FormatException", which
+    // sends the reader to look at this engine.
+    return refuse('`remove`: ${problem.message}');
+  }
+  // **Every matched path, whether or not it is there.** A missing leaf behind a
+  // link out of the repository is still refused.
+  for (final path in paths) {
+    if (removeRefuses(
+          root: root,
+          base: base,
+          written: path,
+          absolute: underRoot(base, path),
+        )
+        case final refusal?) {
+      return refuse(refusal);
+    }
+  }
+  return (paths: paths, refused: null);
+}
 
 /// What [arguments] name on disk, in **one** walk.
 ///
@@ -299,7 +290,8 @@ Future<void> _deleting(String path, Future<void> Function() delete) async {
 /// What `--dry-run` prints under a `do: remove` block, so that the one verb
 /// which deletes recursively can be checked against what its author meant.
 ///
-/// It does not call the verb: it asks what the verb asks, and removes nothing.
+/// It does not call the verb: it takes the plan the verb takes, and removes
+/// nothing.
 ///
 /// Two answers rather than one empty list. `--dry-run` renders an empty list
 /// as "nothing of these is on disk, which is not an error", so anything the
@@ -310,43 +302,20 @@ Future<void> _deleting(String path, Future<void> Function() delete) async {
   required String root,
   required String base,
 }) {
-  for (final argument in arguments) {
-    if (leavesRoot(argument)) {
-      return (paths: const [], refused: removeLeavesRoot(written: argument));
-    }
-  }
-  final List<String> matched;
-  try {
-    matched = pathsMatchingAll(arguments, root: base);
-  } on FormatException catch (problem) {
-    return (paths: const [], refused: '`remove`: ${problem.message}');
-  }
-  // **Every matched path, and BEFORE the existence filter.** The verb asks
-  // this of everything its patterns matched; filtering first dropped a path
-  // that is absent behind a link out of the repository, so the plan said
-  // "nothing of these is on disk" about an argument the run refuses.
-  for (final path in matched) {
-    if (removeRefuses(
-          root: root,
-          base: base,
-          written: path,
-          absolute: underRoot(base, path),
-        )
-        case final refusal?) {
-      return (paths: const [], refused: refusal);
-    }
-  }
-  final present = [
-    for (final path in matched)
-      // A missing path is not an error, so a literal that is not there is not
-      // something this would delete — and saying it would be a promise about
-      // a file that does not exist.
-      if (FileSystemEntity.typeSync(
-            underRoot(base, path),
-            followLinks: false,
-          ) !=
-          FileSystemEntityType.notFound)
-        path,
-  ]..sort();
-  return (refused: null, paths: present);
+  final plan = _removePlan(arguments, root: root, base: base);
+  return (
+    refused: plan.refused,
+    paths: [
+      for (final path in plan.paths)
+        // A missing path is not an error, so a literal that is not there is not
+        // something this would delete — and saying it would be a promise about
+        // a file that does not exist.
+        if (FileSystemEntity.typeSync(
+              underRoot(base, path),
+              followLinks: false,
+            ) !=
+            FileSystemEntityType.notFound)
+          path,
+    ],
+  );
 }

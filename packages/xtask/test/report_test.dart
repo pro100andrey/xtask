@@ -893,7 +893,6 @@ tasks:
     });
 
     test('and under `--only` it says how much of the set that was', () {
-      const narrowed = {'a': (kept: 5, of: 17), 'b': (kept: 2, of: 9)};
       final lines = summary(
         (
           tasks: [
@@ -907,13 +906,13 @@ tasks:
                 for (final at in [2, 3, 4, 5])
                   Ended('m$at', Result.notRun, why: 'the run stopped'),
               ],
+              narrowed: (kept: 5, of: 17),
             ),
-            Ended('b', Result.passed, took: s(1)),
+            Ended('b', Result.passed, took: s(1), narrowed: (kept: 2, of: 9)),
           ],
           took: s(2),
         ),
         concurrent: false,
-        narrowed: narrowed,
       );
       expect(
         lines[1],
@@ -931,16 +930,16 @@ tasks:
   test(
     '--validate says what it read, because silence is what a dead gate says',
     () {
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('4 tasks'));
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('2 gate sets'));
-      expect(read('/repo/xtask.yaml', 4, 2, 1), contains('1 set,'));
-      expect(read('/repo/xtask.yaml', 1, 1, 0), contains('1 task,'));
-      expect(read('/repo/xtask.yaml', 1, 1, 0), contains('1 gate set,'));
-      expect(read('/repo/xtask.yaml', 1, 0, 0), contains('0 sets'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('4 tasks'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('2 gate sets'));
+      expect(validated('/repo/xtask.yaml', 4, 2, 1), contains('1 set,'));
+      expect(validated('/repo/xtask.yaml', 1, 1, 0), contains('1 task,'));
+      expect(validated('/repo/xtask.yaml', 1, 1, 0), contains('1 gate set,'));
+      expect(validated('/repo/xtask.yaml', 1, 0, 0), contains('0 sets'));
       // A file with no gate sets is a legitimate file, and "0 gate sets"
       // reads as something missing rather than as something absent.
       expect(
-        read('/repo/xtask.yaml', 1, 0, 0),
+        validated('/repo/xtask.yaml', 1, 0, 0),
         isNot(contains('gate set')),
       );
     },

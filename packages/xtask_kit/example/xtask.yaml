@@ -1,0 +1,6 @@
+version: 1
+
+tasks:
+  check-versions:
+    desc: fail if lib/version.dart and pubspec.yaml state different versions
+    do: check-versions

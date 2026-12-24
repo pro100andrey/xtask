@@ -1,0 +1,580 @@
+/// `certsSync`: the readonly check and the export.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:xtask/xtask.dart';
+
+import '../apple/asc_auth.dart';
+import '../apple/asc_connection.dart';
+import '../apple/provisioning.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/platform.dart';
+import '../common/private_file.dart';
+import '../common/secret.dart';
+import '../common/ship_verb.dart';
+import '../vault/backend.dart';
+import '../vault/metadata.dart';
+import '../vault/vault.dart';
+import 'apple_sync.dart';
+import 'config.dart';
+import 'entries.dart';
+import 'shared.dart';
+
+/// `do:` verb wrapping [syncCertificates].
+Verb certsSync(
+  CertSyncConfig config, {
+  AscConnection connection = const AscConnection(),
+  DateTime Function()? now,
+  ShipHost? host,
+}) => shipVerb(
+  'certsSync',
+  (context) => syncCertificates(
+    context,
+    config,
+    connection: connection,
+    now: now,
+    host: host,
+  ),
+);
+
+/// Synchronizes signing certificates and provisioning profiles against a
+/// [CertVault].
+///
+/// - When [CertSyncConfig.readonly] is `true` (default), pulls the vault,
+///   verifies required entries exist and are not expired, optionally exports
+///   decrypted artifacts into [CertSyncConfig.exportDirectory], and never
+///   mutates App Store Connect or pushes to git.
+/// - When [CertSyncConfig.readonly] is `false`, inspects live App Store
+///   Connect certificates and profiles via [AppleProvisioningClient], repairs
+///   missing, expired, or invalid certificates/profiles (generating an RSA
+///   CSR, creating the ASC certificate, building a `.p12` bundle, and creating
+///   the provisioning profile), writes encrypted artifacts and [CertMetadata]
+///   to [CertVault], and calls [VaultBackend.commitAndPush].
+///
+/// Saved entries expire against [now]; [connection] is how App Store Connect
+/// is reached.
+///
+/// Throws a [ShipException]. After the run has changed something at Apple or
+/// pushed to the vault its code is [ExitCode.continuationFailed], a missing
+/// tool apart.
+Future<void> syncCertificates(
+  VerbContext context,
+  CertSyncConfig config, {
+  AscConnection connection = const AscConnection(),
+  DateTime Function()? now,
+  ShipHost? host,
+}) async {
+  if (context.isInterrupted) {
+    throw const ShipException('certificate sync interrupted before starting');
+  }
+  if (config.warnBeforeExpiry < Duration.zero) {
+    throw const ShipException(
+      'warnBeforeExpiry must not be negative',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final effectiveHost = host ?? ShipHost.current();
+  final clock = now ?? DateTime.now;
+  final currentTime = clock().toUtc();
+
+  // What was changed decides the exit code of a failure. A revoked certificate
+  // leaves nothing behind, so it must not turn it into 4.
+  AppleCertSync? apple;
+  bool changed() => apple?.hasChanged ?? false;
+
+  // [error] said as [message], with [otherwise] as its code had the run
+  // changed nothing; after a change the code is 4 and a note says what was
+  // changed.
+  ShipException failure(String message, int otherwise, Object error) {
+    if (!changed()) {
+      return ShipException(message, exitCode: otherwise, cause: error);
+    }
+    final note = (apple?.vaultPushed ?? false)
+        ? 'note: vault changes were already committed and pushed before this '
+              'failure'
+        : 'note: App Store Connect resources were already mutated before this '
+              'failure';
+    return ShipException(
+      '$message\n$note',
+      exitCode: ExitCode.continuationFailed,
+      cause: error,
+    );
+  }
+
+  // Why a readonly run failed, after the lines that led up to it.
+  final String? rejected;
+  try {
+    _validateCertSyncConfig(config);
+
+    if (!config.readonly &&
+        config.appleTargets.isNotEmpty &&
+        config.ascApiKey == null) {
+      throw const ShipException(
+        'certsSync with `readonly: false` and Apple targets requires '
+        '`ascApiKey`',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+
+    final exportDir = config.exportDirectory == null
+        ? null
+        : resolveExportDirectory(
+            context,
+            config.exportDirectory!,
+            host: effectiveHost,
+          );
+
+    final passphrase = await resolveSecretString(
+      context,
+      config.passphrase,
+      host: effectiveHost,
+    );
+    emitCiMask(context, passphrase, host: effectiveHost);
+
+    rejected = await withVaultBackend<String?>(
+      context,
+      config.vault,
+      readonly: config.readonly,
+      host: effectiveHost,
+      body: (backend) async {
+        final vault = CertVault(
+          backend: backend,
+          passphrase: passphrase,
+          format: config.format,
+        );
+
+        if (config.readonly) {
+          return _syncReadonly(
+            context,
+            vault,
+            config,
+            currentTime: currentTime,
+            now: clock,
+            exportDir: exportDir,
+            host: effectiveHost,
+          );
+        }
+
+        if (config.appleTargets.isEmpty) {
+          context.log('no Apple targets configured; nothing to sync');
+          return null;
+        }
+
+        // Before App Store Connect is changed: a certificate that the vault
+        // then refuses to store would have to be revoked.
+        await vault.verifyPassphrase();
+
+        await withAscClient<void>(
+          context,
+          config.ascApiKey!,
+          (ascClient) async {
+            final sync = apple = AppleCertSync(
+              context,
+              vault,
+              AppleProvisioningClient(ascClient),
+              config,
+              currentTime: currentTime,
+              host: effectiveHost,
+            );
+            final resolvedTargets = await sync.run();
+
+            if (!sync.vaultPushed) {
+              context.log(
+                'all configured certificates and profiles are up to date',
+              );
+            }
+
+            if (exportDir != null) {
+              await _exportResolvedTargets(
+                context,
+                vault,
+                resolvedTargets,
+                exportDir,
+                host: effectiveHost,
+              );
+            }
+          },
+          host: effectiveHost,
+          transport: connection.transport,
+          signer: connection.jwtSigner,
+          baseUri: connection.baseUri,
+          now: connection.now,
+          sleep: connection.sleep,
+        );
+        return null;
+      },
+    );
+  } on ShipException catch (error) {
+    final message = 'certsSync error: ${error.message}';
+    if (error.exitCode == ExitCode.missingTool) {
+      throw ShipException(
+        message,
+        exitCode: ExitCode.missingTool,
+        cause: error,
+      );
+    }
+    throw failure(message, error.exitCode, error);
+  } on FormatException catch (error) {
+    throw ShipException(
+      'certsSync invalid input: ${error.message}',
+      exitCode: changed() ? ExitCode.continuationFailed : ExitCode.invalidFile,
+      cause: error,
+    );
+  } on FileSystemException catch (error) {
+    throw failure(
+      'certsSync filesystem error: ${error.osError?.message ?? error.message}',
+      ExitCode.taskFailed,
+      error,
+    );
+  }
+
+  if (rejected != null) {
+    throw ShipException(rejected);
+  }
+}
+
+/// The readonly run: `null` when everything is there, else why not.
+Future<String?> _syncReadonly(
+  VerbContext context,
+  CertVault vault,
+  CertSyncConfig config, {
+  required DateTime currentTime,
+  required DateTime Function() now,
+  required Directory? exportDir,
+  required ShipHost host,
+}) async {
+  if (config.appleTargets.isEmpty) {
+    final report = await vault.auditExpirations(
+      warnBefore: config.warnBeforeExpiry,
+      now: now,
+    );
+    if (report.findings.isEmpty) {
+      return 'certificate vault is empty';
+    }
+    for (final finding in report.expiringSoon) {
+      context.log(
+        'warning: `${finding.path}` expires soon '
+        '(${finding.metadata.expiresAt?.toIso8601String()})',
+      );
+    }
+    if (report.expired.isNotEmpty) {
+      for (final finding in report.expired) {
+        context.log(
+          'expired: `${finding.path}` '
+          '(${finding.metadata.expiresAt?.toIso8601String()})',
+        );
+      }
+      return 'readonly sync failed: ${report.expired.length} expired vault '
+          'entry/entries found; run certsSync with `readonly: false` to repair';
+    }
+    context.log(
+      'readonly sync verified ${report.findings.length} vault entry/entries',
+    );
+    return null;
+  }
+
+  final appleMeta = await vault.listMetadata(platform: VaultPlatform.apple);
+  final issues = <String>[];
+  final resolvedTargets = <ResolvedAppleTarget>[];
+  final certEntries = await loadVaultCertificates(vault, appleMeta);
+  final reportedPaths = <String>{};
+
+  for (final target in config.appleTargets) {
+    if (context.isInterrupted) {
+      return 'readonly certificate sync interrupted';
+    }
+
+    final team = trimmedTeamId(target.teamId);
+    final (:certificate, :issue, :passedOver) = readonlyCertificate(
+      certEntries,
+      target,
+    );
+    final certMatch = certificate;
+    for (final entry in passedOver) {
+      if (reportedPaths.add(entry.path)) {
+        context.log(
+          leftEntry(
+            entry,
+            team,
+            unproven: 'nothing shows that it is of team `$team`',
+          ),
+        );
+      }
+    }
+    if (certMatch == null) {
+      issues.add(issue!);
+    } else {
+      final certificate = AppleVaultCertificate.fromEntry(certMatch);
+      for (final (:what, :path) in await certificate.missingBlobs(vault)) {
+        issues.add(
+          'missing $what bytes at `$path` for `${target.bundleId}`',
+        );
+      }
+      if (isExpired(certMatch.metadata.expiresAt, currentTime)) {
+        issues.add(
+          'expired ${target.certificateType.apiValue} certificate '
+          '`${certMatch.metadata.id}` '
+          '(${certMatch.metadata.expiresAt!.toIso8601String()})',
+        );
+      } else if (isExpiringSoon(
+        certMatch.metadata.expiresAt,
+        currentTime,
+        config.warnBeforeExpiry,
+      )) {
+        context.log(
+          'warning: certificate `${certMatch.metadata.id}` '
+          '(${target.certificateType.apiValue}) expires on '
+          '${certMatch.metadata.expiresAt!.toIso8601String()}',
+        );
+      }
+    }
+
+    if (target is! AppleCertSyncTarget) {
+      if (certMatch != null) {
+        resolvedTargets.add(
+          ResolvedAppleTarget(
+            target: target,
+            certificate: AppleVaultCertificate.fromEntry(certMatch),
+          ),
+        );
+      }
+      continue;
+    }
+
+    final profileTeam = team ?? certMatch?.teamId;
+    final profileMatch = findVaultProfile(
+      appleMeta,
+      target,
+      isForeign: (meta) =>
+          isOtherTeam(savedProfileTeam(meta, certEntries), profileTeam),
+    );
+    if (profileMatch == null) {
+      issues.add(
+        'missing ${target.profileType.apiValue} profile for '
+        '`${target.bundleId}` (`${target.profileName}`)',
+      );
+    } else {
+      final savedName = profileMatch.metadata.displayName;
+      if (savedName != target.profileName) {
+        issues.add(
+          'the profile saved for `${target.bundleId}` is named `$savedName`, '
+          'the target wants `${target.profileName}`',
+        );
+      }
+      final profileBytes = await vault.readBytes(profileMatch.path);
+      if (profileBytes == null || profileBytes.isEmpty) {
+        issues.add(
+          'missing profile bytes at `${profileMatch.path}` for '
+          '`${target.bundleId}`',
+        );
+      } else if (isExpired(profileMatch.metadata.expiresAt, currentTime)) {
+        issues.add(
+          'expired ${target.profileType.apiValue} profile '
+          '`${profileMatch.metadata.displayName}` '
+          '(${profileMatch.metadata.expiresAt!.toIso8601String()})',
+        );
+      } else if (isExpiringSoon(
+        profileMatch.metadata.expiresAt,
+        currentTime,
+        config.warnBeforeExpiry,
+      )) {
+        context.log(
+          'warning: profile `${profileMatch.metadata.displayName}` '
+          '(${target.bundleId}) expires on '
+          '${profileMatch.metadata.expiresAt!.toIso8601String()}',
+        );
+      }
+    }
+
+    if (certMatch != null && profileMatch != null) {
+      final boundCertId = profileMatch.metadata.extra['certificateId'];
+      if (boundCertId != certMatch.metadata.id) {
+        issues.add(
+          'profile `${profileMatch.metadata.displayName}` '
+          '(${target.bundleId}) is bound to certificate '
+          '`${boundCertId ?? '<none>'}`, expected `${certMatch.metadata.id}`',
+        );
+      }
+      resolvedTargets.add(
+        ResolvedAppleTarget(
+          target: target,
+          certificate: AppleVaultCertificate.fromEntry(certMatch),
+          profilePath: profileMatch.path,
+        ),
+      );
+    }
+  }
+
+  if (issues.isNotEmpty) {
+    for (final issue in issues) {
+      context.log('certsSync (readonly): $issue');
+    }
+    return 'readonly sync failed with ${issues.length} issue(s); run with '
+        '`readonly: false` to create or repair entries';
+  }
+
+  if (exportDir != null) {
+    await _exportResolvedTargets(
+      context,
+      vault,
+      resolvedTargets,
+      exportDir,
+      host: host,
+    );
+  }
+
+  context.log(
+    'readonly sync verified ${config.appleTargets.length} Apple signing '
+    'target(s)',
+  );
+  return null;
+}
+
+void _validateCertSyncConfig(CertSyncConfig config) {
+  Never refuse(String message) =>
+      throw ShipException(message, exitCode: ExitCode.invalidFile);
+
+  final targets = config.appleTargets;
+  if (targets.isEmpty && config.exportDirectory != null) {
+    refuse(
+      '`exportDirectory` is set and `appleTargets` is empty, so nothing would '
+      'be exported; name the targets to export or remove `exportDirectory`',
+    );
+  }
+  validateTargets(targets);
+
+  final teams = targets.map((target) => trimmedTeamId(target.teamId)).nonNulls;
+  if (!config.readonly && teams.toSet().length > 1) {
+    refuse(
+      'targets name the teams ${teams.toSet().map((t) => '`$t`').join(', ')}, '
+      'and one `ascApiKey` is of one team; sync each team with its own key',
+    );
+  }
+}
+
+Future<void> _exportResolvedTargets(
+  VerbContext context,
+  CertVault vault,
+  List<ResolvedAppleTarget> targets,
+  Directory exportDir, {
+  required ShipHost host,
+}) async {
+  exportDir.createSync(recursive: true);
+  // By name, not by vault path: one certificate has two names when one target
+  // names its team and another does not.
+  final exported = <String>{};
+
+  for (final item in targets) {
+    final files = item.target.exportedFiles(exportDir.path);
+    if (exported.add(files.certificate)) {
+      final certBytes = await vault.readBytes(item.certificate.path);
+      if (certBytes != null) {
+        await _writeExportFile(
+          context,
+          exportDir,
+          p.basename(files.certificate),
+          certBytes,
+          secret: false,
+          host: host,
+        );
+      }
+      final p12Bytes = switch (item.certificate.p12Path) {
+        final path? => await vault.readBytes(path),
+        null => null,
+      };
+      final p12PassBytes = switch (item.certificate.p12PassPath) {
+        final path? => await vault.readBytes(path),
+        null => null,
+      };
+      if (p12PassBytes != null && p12PassBytes.isNotEmpty) {
+        emitCiMask(
+          context,
+          utf8.decode(p12PassBytes, allowMalformed: true),
+          host: host,
+        );
+      }
+      for (final (path, bytes) in [
+        (files.certificateP12, p12Bytes),
+        (files.certificateP12Password, p12PassBytes),
+      ]) {
+        if (bytes == null || bytes.isEmpty) {
+          // A file an earlier run left under this name belongs to another
+          // certificate or password, and a build would pair it with this one.
+          _removeExportFile(exportDir, p.basename(path));
+        } else {
+          await _writeExportFile(
+            context,
+            exportDir,
+            p.basename(path),
+            bytes,
+            secret: true,
+            host: host,
+          );
+        }
+      }
+    }
+
+    if ((files, item.profilePath) case (
+      AppleExportedFiles(:final provisioningProfile),
+      final profilePath?,
+    )) {
+      final profileBytes = await vault.readBytes(profilePath);
+      if (profileBytes != null) {
+        await _writeExportFile(
+          context,
+          exportDir,
+          p.basename(provisioningProfile),
+          profileBytes,
+          secret: false,
+          host: host,
+        );
+      }
+    }
+  }
+}
+
+void _removeExportFile(Directory exportDir, String fileName) {
+  final target = File(p.join(exportDir.path, fileName));
+  if (FileSystemEntity.isLinkSync(target.path)) {
+    throw ShipException(
+      'refusing to remove symbolic link `$fileName` from the export directory',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (target.existsSync()) {
+    target.deleteSync();
+  }
+}
+
+Future<void> _writeExportFile(
+  VerbContext context,
+  Directory exportDir,
+  String fileName,
+  Uint8List bytes, {
+  required bool secret,
+  required ShipHost host,
+}) async {
+  final target = File(p.join(exportDir.path, fileName));
+  if (secret) {
+    await createPrivateFile(context, target, bytes, host: host);
+    return;
+  }
+  if (FileSystemEntity.isLinkSync(target.path)) {
+    throw ShipException(
+      'refusing to export over symbolic link `$fileName`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (target.existsSync()) {
+    target.deleteSync();
+  }
+  target
+    ..createSync(exclusive: true)
+    ..writeAsBytesSync(bytes, flush: true);
+}

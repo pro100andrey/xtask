@@ -1,0 +1,14 @@
+# Its own package, so `dart run :xtask` inside this directory resolves to the
+# entry point beside it.
+name: xtask_kit_example
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.12.0
+
+resolution: workspace
+
+dependencies:
+  xtask: ^0.7.0
+  xtask_kit: ^0.4.0

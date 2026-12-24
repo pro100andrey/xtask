@@ -8,6 +8,7 @@ import 'package:xtask/src/completion.dart';
 import 'package:xtask/src/context.dart';
 import 'package:xtask/src/executables.dart';
 import 'package:xtask/src/exit_codes.dart';
+import 'package:xtask/src/model.dart';
 import 'package:xtask/src/request.dart';
 import 'package:xtask/src/schema.dart';
 import 'package:xtask/src/version.dart';
@@ -350,6 +351,21 @@ void main() {
           },
           reason: 'a comma inside braces belongs to the glob',
         );
+      });
+
+      test('a comma a glob reads as part of the pattern does not split it', () {
+        for (final pattern in [
+          'packages/[,a]*',
+          r'packages/a\,b',
+          'packages/[{]x',
+          r'packages/\{x',
+        ]) {
+          final request =
+              parseArguments(['a', '--only', 'p=$pattern,tools/*']) as RunTask;
+          expect(request.only, {
+            'p': [pattern, 'tools/*'],
+          }, reason: pattern);
+        }
       });
 
       test('and a dry run is narrowed as the run would be', () {
@@ -1379,6 +1395,46 @@ tasks:
           ExitCode.invalidFile,
         );
         expect(complained(), contains('is not a valid pattern'));
+      });
+
+      test('and a class holding a comma is one pattern', () async {
+        expect(
+          await run(['pkg-test', '--only', 'pkgs=packages/twk[,_]rich']),
+          ExitCode.success,
+          reason: complained(),
+        );
+        expect(starter.started.map((s) => p.basename(s.workingDirectory)), [
+          'twk_rich',
+        ]);
+      });
+
+      test('`--report` says the run was narrowed, and of how many', () async {
+        // Without it, a run of one package reads to a program as the run of
+        // all of them.
+        Future<Map<String, Object?>> taskRow(List<String> args) async {
+          expect(
+            await run([...args, '--report', 'r.json']),
+            ExitCode.success,
+            reason: complained(),
+          );
+          final report = jsonDecode(
+            File(p.join(root.path, 'r.json')).readAsStringSync(),
+          );
+          return ((report as Map)['tasks'] as List).single
+              as Map<String, Object?>;
+        }
+
+        final full = await taskRow(['pkg-test']);
+        final part = await taskRow([
+          'pkg-test',
+          '--only',
+          'pkgs=packages/lake',
+        ]);
+        expect(full, isNot(contains('narrowed')));
+        expect(part['narrowed'], {
+          'kept': 1,
+          'of': (full['members']! as List).length,
+        });
       });
 
       test('`--dry-run` prints the narrowed plan', () async {

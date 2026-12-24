@@ -115,3 +115,9 @@ String workflowEscaped(String message) => message
     .replaceAll('%', '%25')
     .replaceAll('\r', '%0D')
     .replaceAll('\n', '%0A');
+
+/// What [word] becomes between the quotes `commandLine` puts around it.
+///
+/// Public for the reason `workflowEscaped` is: `secrets.dart` masks a value
+/// in every form the engine prints it in, and `it's` is printed `it\'s`.
+String quotedInside(String word) => word.replaceAll("'", r"\'");

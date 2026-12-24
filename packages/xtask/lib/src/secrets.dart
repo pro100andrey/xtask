@@ -16,17 +16,13 @@
 /// where that boundary is.
 library;
 
-import 'dart:io' show File, FileSystemException;
-
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
 
 import 'boundary.dart' show envPathUnderRoot, leavesRoot;
-import 'markers.dart' show workflowEscaped;
-import 'model.dart' show eachMarker;
-import 'readable.dart' show withoutByteOrderMark;
-import 'report.dart' show quotedInside;
-import 'request.dart' show xtaskFileName;
+import 'expansion.dart';
+import 'markers.dart';
+import 'model.dart';
+import 'read_yaml.dart';
 
 /// The shortest value that is masked.
 ///
@@ -118,7 +114,10 @@ final class Secrets {
   ];
 }
 
-/// [text] as a YAML document, read as loosely as it can be read, or null.
+/// The secrets of the `xtask.yaml` at [root], for a run in [environment].
+///
+/// None where there is no file to read: a file that is not there, or does not
+/// read as YAML, names no secret.
 ///
 /// **Not the parser.** A run is masked from its first line, and the first
 /// line can come before the file is parsed — a command line that is not one,
@@ -126,38 +125,16 @@ final class Secrets {
 /// a file written for a newer `xtask`. Whether `secret-env:` is well formed
 /// is the parser's to refuse; which values to hide is asked of whatever the
 /// file says.
-Object? loadDocument(String text) {
-  try {
-    return loadYaml(withoutByteOrderMark(text));
-  } on Exception {
-    return null;
-  }
-}
-
-/// The secrets of the `xtask.yaml` at [root], for a run in [environment].
-///
-/// None where there is no file to read: a file that is not there names no
-/// secret.
 Secrets readSecrets(
   String root,
   Map<String, String> environment, {
   required bool windows,
-}) {
-  final String text;
-  try {
-    text = File(p.join(root, xtaskFileName)).readAsStringSync();
-  } on FileSystemException {
-    return Secrets.none;
-  }
-  return secretsIn(
-    loadDocument(text),
-    environment,
-    windows: windows,
-    root: root,
-  );
-}
-
-final _marker = RegExp(r'\$(?:all|each)(?![A-Za-z0-9_])');
+}) => secretsIn(
+  readYaml(p.join(root, xtaskFileName)),
+  environment,
+  windows: windows,
+  root: root,
+);
 
 /// The values the names in [document]'s `secret-env:` have in this run.
 ///
@@ -205,7 +182,7 @@ Secrets secretsIn(
         if (key is String &&
             names.contains(folded(key)) &&
             value is String &&
-            !_marker.hasMatch(value))
+            !anyMarker.hasMatch(value))
           value,
     if (document['tasks'] case final Map<Object?, Object?> tasks)
       for (final task in tasks.values)

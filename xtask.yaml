@@ -1,11 +1,6 @@
 # This repository's own tasks. xtask is the subject of the work here, so it is
 # also the first thing to be run by it: what a person types before calling a
 # task done, and what the CI job runs, are one list and it is this one.
-#
-# Section numbers below (§4.3, §7.1) are the design document's, which is no
-# longer kept. They survive as the coordinates of the reasoning, not as
-# something to go and look up; the package's README and its `doc/` guides are
-# the record now.
 
 # Editor support, and the path is relative on purpose: it works in a fresh
 # clone with no network and no per-person settings. The file it points at is
@@ -15,7 +10,7 @@
 #
 # — and test/dogfood_test.dart fails if the committed one has fallen behind.
 # The redirect is a person's shell because a task cannot do it: `>` is shell,
-# and §5.2 says a task's description has none.
+# and a task's description has none.
 # yaml-language-server: $schema=./xtask.schema.json
 version: 1
 
@@ -43,7 +38,7 @@ sets:
 
 tasks:
   # Order inside the gate is the order written here, and it is the one place
-  # ordering is implicit (§4.3). Cheapest first: an unformatted file is one
+  # ordering is implicit. Cheapest first: an unformatted file is one
   # command to fix, and finding that out after the tests have run is two
   # minutes spent to learn something that took a tenth of a second to check.
   format:
@@ -79,7 +74,7 @@ tasks:
   # only for the person and passes only for the machine is the one people learn
   # to route around.
   #
-  # A second gate set is §7.1's answer to exactly that — one job per gate set,
+  # A second gate set is the answer to exactly that — one job per gate set,
   # and this one's job runs where the tree is clean by construction. Leaving it
   # ungated instead would have reopened the hole it was written to close: the
   # licence was missing not because nobody thought of it, but because nothing
@@ -103,24 +98,20 @@ tasks:
   # would need pub.dev's OIDC set up to run it, and `releasable` already asks
   # pub's own questions of every package on every push.
   #
-  # One task over `packages`, as `test` and `publishable` are, so a new
-  # package is published without this file being edited. The verb is
-  # xtask_kit's publish, registered in `bin/xtask.dart` in the mode that skips
-  # a version pub.dev already serves: it uploads what a release bumped, and
-  # run again it uploads nothing. It needs no `check`: it runs on a `main` CI
-  # has already passed, and it refuses a tree that differs from HEAD.
-  #
-  # The engine goes up before the kit because the set's order is the
-  # directories' — `packages/xtask` before `packages/xtask_kit` — and members
-  # run one at a time. A member another one depends on waits until pub.dev
-  # serves what it uploaded — where that one's constraint needs the new
-  # version, which `bin/xtask.dart` reads from the manifests. Not with `-j`,
-  # which would start the kit beside an engine it may depend on.
+  # One invocation over `packages`, so a new package is published without this
+  # file being edited. The verb is xtask_kit's workspace publish, registered in
+  # `bin/xtask.dart`: it uploads each package after those it depends on, read
+  # from the manifests, skips a version pub.dev already serves — so run again
+  # it uploads nothing — and tags what it uploads. A package is waited for
+  # until pub.dev serves it where another one's constraint needs the new
+  # version, and the first failure stops the run. It needs no `check`: it runs
+  # on a `main` CI has already passed, and it refuses a tree that differs from
+  # HEAD.
   publish:
     desc: publish each package whose version pub.dev does not serve yet, and tag what it uploads
-    each: packages
+    all: packages
     do: publish
-    args: [$each]
+    args: [$all]
 
   # A version published before, or one whose tag failed after its upload:
   # `dart run bin/xtask.dart tag-release -- packages/xtask_kit <commit>`,
@@ -136,11 +127,11 @@ tasks:
   # Not in `check`, because compiling costs two seconds and produces something
   # only one machine can run: the binary is platform-specific, so CI cannot use
   # the one you built and gains nothing by building its own. It is written here
-  # rather than left in somebody's shell history for the reason §1 gives — a
-  # command a person types is still a command that drifts.
+  # rather than left in somebody's shell history, because a command a person
+  # types is still a command that drifts.
   #
   # It freezes the CODE, not the data. `xtask.yaml` is read at run time, so
-  # tasks, gates and `each:` change without recompiling; verbs are Dart (§9),
+  # tasks, gates and `each:` change without recompiling; verbs are Dart,
   # so after editing one, run this again.
   #
   # The output goes where `.gitignore` already reaches. Ten milliseconds
@@ -151,14 +142,14 @@ tasks:
     desc: compile this repository's own entry point to a native binary
     run: [dart, compile, exe, bin/xtask.dart, -o, .dart_tool/xtask]
 
-# There is no `install` task running `dart pub get`, deliberately. §7.1 draws
-# the line at what must EXIST before xtask runs, and that side belongs to the
+# There is no `install` task running `dart pub get`, deliberately. The line is
+# drawn at what must EXIST before xtask runs, and that side belongs to the
 # CI file; `dart run` resolves the package on its own, so a task doing it would
 # be a second place that says so and a wait a person pays for locally.
 #
 # There are two gate sets, and they are not two copies. A `ci` set beside
 # `check` WOULD have been — the same three tasks written twice, which is the
-# defect §1 exists to remove and is not made acceptable by both copies living
+# defect this file exists to remove and is not made acceptable by both copies living
 # in one file. `releasable` holds something `check` cannot hold at all: a check
 # that only a clean tree can pass. Different members, different job, different
 # question.

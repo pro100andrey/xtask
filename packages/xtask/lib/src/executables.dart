@@ -18,10 +18,8 @@ import 'model.dart';
 /// this is Windows, and whether a path names something startable. Not for
 /// purity: the Windows branch is the one that matters and the machines this is
 /// written on are not Windows, so a version reading `Platform.isWindows`
-/// directly would ship its most important rule untested. That is how the
-/// reference this was ported from, `resolveOnPath()` in Lake's
-/// `step_runner.dart`, has to be read as well: right, and unprovable away from
-/// the platform it is about.
+/// directly would ship its most important rule untested: it might be right, and
+/// nothing away from the platform it is about could prove it.
 final class ExecutableResolver {
   ExecutableResolver({
     required this.environment,
@@ -435,4 +433,36 @@ void refuseShellMetacharacters(
     }
   }
   return null;
+}
+
+/// The file [program] starts as from [from], and whether a shell stands
+/// between it and [arguments] — refused where nothing answers to the name, or
+/// where that shell would reinterpret an argument.
+///
+/// One function for a `run:` body and for what a verb starts, so that the two
+/// cannot come to disagree about what may start. [arguments] is asked only
+/// once the program has been found: an absent tool is said before anything
+/// about what it would have been given.
+///
+/// Throws [RunFailure].
+({String executable, List<String> arguments, bool runInShell}) locate(
+  ExecutableResolver resolver, {
+  required String task,
+  required String program,
+  required String from,
+  required List<String> Function() arguments,
+}) {
+  final executable = resolver.resolve(program, from: from);
+  if (executable == null) {
+    throw RunFailure(
+      ExitCode.missingTool,
+      'task `$task`: ${resolver.missingToolMessage(program, from: from)}',
+    );
+  }
+  final given = arguments();
+  final runInShell = resolver.needsShell(executable);
+  if (runInShell) {
+    refuseShellMetacharacters(task, executable, given);
+  }
+  return (executable: executable, arguments: given, runInShell: runInShell);
 }

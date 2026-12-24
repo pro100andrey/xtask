@@ -1,5 +1,131 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- `PublishPolicy` and `ReleaseTag` (below), and `ReleaseTag.refusal`, which
+  says why a version cannot be tagged and released as asked.
+- `tag:` on `pubTagRelease` and `tagRelease` carries the remote too, so a tag
+  that failed for a remote other than `origin` can be made there.
+
+### Changed
+
+- **Breaking:** how a publish goes is one `PublishPolicy`, the same for one
+  package and a workspace. `changelog:`, `requireChangelog:`, `alreadyServed:`
+  and `waits:` move from `PubPackage` and `WorkspacePublishOptions` into it:
+
+  ```dart
+  // 0.3.0
+  PubPackage('p', alreadyServed: AlreadyServed.skip, waits: waits)
+  // now
+  PubPackage(
+    'p',
+    policy: PublishPolicy(alreadyServed: AlreadyServed.skip, waits: waits),
+  )
+  ```
+
+  `PubPackage` keeps `directory`, `waitUntilServed:` and `tag:`;
+  `WorkspacePublishOptions` keeps `waitForLeaves:`, `skipPrivate:` and `tag:`.
+  A policy without `alreadyServed` still means a refusal for one package and a
+  skip for a workspace.
+- **Breaking:** `probe:` and `pause:` of `pubPublish`, `publishToPub`,
+  `pubPublishWorkspace` and `publishWorkspace` move into the policy:
+  `pubPublish(package, probe: p, pause: w)` is
+  `pubPublish(PubPackage('p', policy: PublishPolicy(probe: p, pause: w)))`, and
+  for a workspace `options: WorkspacePublishOptions(policy: PublishPolicy(
+  probe: p, pause: w))`.
+- **Breaking:** a `RegistryProbe` is handed the `VerbContext` first:
+  `(registry, package) async {...}` is now
+  `(context, registry, package) async {...}`, and `askRegistry(registry, name)`
+  is `askRegistry(context, registry, name)`.
+- **Breaking:** `probeFor:` is gone, and `pubGetProbe` is itself a probe:
+  `probeFor: pubGetProbe` is `PublishPolicy(probe: pubGetProbe)`. With
+  settings, `pubGetProbe(context, timeout: t)` as a value is
+  `(context, registry, package) =>
+  pubGetProbe(context, registry, package, timeout: t)`.
+- **Breaking:** the four tag settings are one `ReleaseTag`. On `PubPackage` and
+  `WorkspacePublishOptions`, `tag: pattern, remote: r, prerelease: x, latest: y`
+  is `tag: ReleaseTag(pattern: pattern, remote: r, prerelease: x, latest: y)`,
+  and `tag: releaseTagPattern` alone is `tag: ReleaseTag()`. On `pubTagRelease`
+  and `tagRelease`, `pattern:`, `remote:`, `prerelease:` and `latest:` move into
+  `tag: ReleaseTag(...)`.
+- `pubPublishWorkspace` and `publishWorkspace` wait for a package only where
+  another of the list needs the version uploaded (`needsUnserved`). One whose
+  constraint a version served already satisfies is no longer waited for, up to
+  ten minutes for nothing; `waitForLeaves: true` waits for every package.
+
+- **Breaking:** a request that is wrong before anything runs answers `2`
+  everywhere, where some verbs answered `1`: `vsCodeInstall`,
+  `vsCodeUninstall` and `vsCodeProfiles` for a `package.json` that is missing,
+  unreadable, not JSON or without `publisher`, `name` or `version`, and
+  `vsCodeInstall` and `vsCodeUninstall` for an argument other than
+  `--profile <name>`; `linuxAppInstall` for an icon that would go outside the
+  theme; `cliInstall` for a `forbiddenLibraries:` naming a bundle that is not
+  in `bundles:`. A script that tested for `1` there is to test for `2`.
+- **Breaking:** `linuxAppInstall`, `linuxAppUninstall`, `cliInstall`,
+  `cliUninstall`, `vsCodeProfiles` and `pubPublish` refuse (`2`) any argument
+  after `--`, which they used to ignore. Take it out of `args:` or off the
+  command line. A verb of your own that calls one of them with a context that
+  has arguments of its own is refused too; `installCli`, `uninstallCli` and
+  `publishToPub` take any context.
+
+### Deprecated
+
+- `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Bytes`,
+  `sha256Hex`, `FileSnapshot` and `SnapshotDiff`; the next minor version
+  removes them. Name the files in a set and give the task `unchanged: <set>`,
+  which the engine compares byte for byte. It differs: it compares from the
+  start of the run to the end of the task rather than around one call, neither
+  follows nor compares a symbolic link, and takes no `hint:`
+  ([doc/versions.md](doc/versions.md#files-a-task-must-leave-as-they-are)).
+
+Names that are the package's own workings are deprecated, and the next minor
+version removes them: `servedVersions`, `publishedFiles`, `uncommittedRefusal`
+and `untrackedRefusal` (`pubPublish` and `publishToPub` do this);
+`profileArgs`, `installedVersion`, `readProfileNames`, `vsCodeUserDir`,
+`ProfileNames` and `VsCodeManifest` (`vsCodeInstall`, `vsCodeUninstall` and
+`vsCodeProfiles` do this); `markDirectory`, `ownerMark`, `notALink`,
+`pointLink`, `installedDesktopEntry` and `missingFromBundle` (`linuxAppInstall`
+and `cliInstall` do this). Nothing replaces one used on its own: copy what you
+need into your project.
+
+### Fixed
+
+- `linuxAppUninstall` that cannot remove a file answers `1`, naming it, instead
+  of throwing a `FileSystemException`.
+- `linuxAppInstall` refuses (`2`, before anything is written) a `contents:`
+  that leaves out the executable, instead of answering `0` with a link on
+  `PATH` that leads nowhere.
+- A publish naming a `tag` tags the commit it checked the package against,
+  not whatever HEAD is once the registry serves the version.
+- What `tagRelease` would refuse the tag for after the upload — a pattern
+  without `{{version}}` or giving a name git does not take, a `remote` or
+  changelog path it refuses, `latest` on a prerelease, a local tag of that
+  name at another commit — now refuses before the upload (`2`, or `1` for the
+  tag).
+- A publish stopped during or after its upload says whether the version is
+  out, and what to give `pubTagRelease`.
+- `replaceDirectory`, and so `linuxAppInstall`, no longer deletes a
+  `<dir>.old` or `<dir>.new` beside the installed directory, marked or not. It
+  now works through `<dir>.xtask_kit-new-<time>` and
+  `<dir>.xtask_kit-old-<time>` and clears only what an install of the same
+  owner left there; a `.old` or `.new` carrying the mark, which an earlier
+  version may have left, is named for you to remove. A leftover that cannot be
+  removed no longer refuses the install.
+- `linuxAppInstall` answers `1`, naming the file and saying the app is
+  installed only in part, instead of throwing a `FileSystemException` when the
+  link, the menu entry or an icon cannot be written after the app's directory
+  was replaced.
+- A `version:` with whitespace around it (`version: "1.2.0 "`), which pub
+  refuses, is now refused (`2`) by `verifyVersions`, `bumpVersions`,
+  `applyVersionBump`, `publishToPub` and `tagRelease` as it already was by
+  `pubReady` and `publishWorkspace`.
+- A relative bump (`bumpVersions`, `applyVersionBump`, `parseNextVersion`,
+  `nextVersion`) no longer drops the build number: an integer one is counted
+  up (`1.2.3+45` to `1.2.4+46`), and any other is refused (`2`, or a
+  `FormatException`) with a request to name the version explicitly.
+
 ## 0.3.0
 
 ### Added
@@ -15,8 +141,8 @@
   `dart pub get --no-offline` for authenticated private hosted registries.
 - `checkVersions` / `bumpVersions` (`verifyVersions`, `applyVersionBump`,
   `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`,
-  `VersionFile`): synchronized SemVer verification and atomic bumping with
-  rollback on write errors.
+  `VersionFile`): synchronized SemVer verification and bumping, with the files
+  already written put back where a later one cannot be.
 - `assertFilesUnchanged` / `snapshotFiles` / `diffSnapshots` /
   `sha256Bytes` / `sha256Hex` (`FileSnapshot`, `SnapshotDiff`): pure-Dart
   streaming FIPS 180-4 SHA-256 snapshot and file drift detection.

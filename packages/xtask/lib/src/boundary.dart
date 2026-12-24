@@ -336,22 +336,6 @@ String underRoot(String root, String posixPath) => posixPath.isEmpty
     ? root
     : p.join(root, p.joinAll(p.posix.split(posixPath)));
 
-/// [path] relative to [root], written with `/` on every platform.
-///
-/// The other direction, and normalised for the same reason: this string
-/// becomes a process argument and a set member, and an argument list that
-/// differs between platforms is a portability claim with a hole in it.
-String relativePosix(String path, {required String root}) {
-  final relative = p.relative(path, from: root);
-  // **Split and rejoined only where that changes something.** On a POSIX host
-  // `p.relative` has already produced the answer, and reproducing its input
-  // exactly costs a list, a substring per segment and a second string — once
-  // per entry of every walk, which is tens of thousands on a real repository.
-  return p.style == p.Style.posix
-      ? relative
-      : p.posix.joinAll(p.split(relative));
-}
-
 /// The directory of the package [file] is in — the nearest one at or above
 /// it holding a `pubspec.yaml` — or null where there is none up to [root].
 String? packageOf(String file, {required String root}) {

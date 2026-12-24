@@ -208,6 +208,45 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a verb gives back what it took after the signal, and a second one '
+      'does not cut that short', () async {
+    // The cleanup waits to be told to go on, so the second signal is sent
+    // while it runs.
+    file(
+      'version: 1\ntasks:\n  hold:\n    desc: x\n    do: borrow\n'
+      r"    args: ['echo $$ > cleanup.pid; "
+      "while [ ! -f proceed ]; do sleep 0.05; done; echo returned']"
+      '\n',
+    );
+    final started = await engine(['hold']);
+    await pidIn('body.pid');
+    final signalled = await pidIn('engine.pid');
+    Process.killPid(signalled, ProcessSignal.sigint);
+    final cleanup = await pidIn('cleanup.pid');
+    Process.killPid(signalled, ProcessSignal.sigint);
+    Process.killPid(signalled); // SIGTERM
+    expect(alive(cleanup), isTrue);
+    File(p.join(root.path, 'proceed')).createSync();
+
+    expect(
+      await started.run.exitCode.timeout(const Duration(seconds: 30)),
+      130,
+      reason: '${started.said}',
+    );
+    expect('${started.said}', contains('given back: 0 returned'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a cleanup that hangs is stopped at its limit, and the run still '
+      'answers the signal', () async {
+    file('version: 1\ntasks:\n  hold: {desc: x, do: give-up}\n');
+    final started = await engine(['hold']);
+    await pidIn('body.pid');
+
+    expect(await send(ProcessSignal.sigterm, started), 143);
+    expect('${started.said}', contains('given back: 124'));
+    expect(alive(await pidIn('cleanup.pid')), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('interactive: true ignores SIGINT while running and still exits on '
       'SIGTERM', () async {
     // Part 1: SIGINT to engine.pid does not abort an interactive child;

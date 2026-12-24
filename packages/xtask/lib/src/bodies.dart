@@ -19,7 +19,9 @@ import 'context.dart';
 import 'errors.dart';
 import 'executables.dart';
 import 'exit_codes.dart';
+import 'expansion.dart';
 import 'model.dart';
+import 'names.dart';
 import 'sets.dart';
 
 /// A body with everything about it decided — `--dry-run`'s *resolved* plan.
@@ -246,13 +248,6 @@ Map<String, String> mergeEnvironment(
   return Map.unmodifiable(merged);
 }
 
-Map<String, String> _bodyEnvironment(
-  Map<String, String> ambient, {
-  required List<String> unset,
-  required Map<String, String> declared,
-  required bool windows,
-}) => mergeEnvironment(ambient, unset: unset, set: declared, windows: windows);
-
 /// What a task comes to on this machine.
 final class BodyResolver {
   BodyResolver({
@@ -454,10 +449,10 @@ final class BodyResolver {
         if (passed != null && passed.task == task.name) ...passed.arguments,
       ]),
       declared: declared,
-      environment: _bodyEnvironment(
+      environment: mergeEnvironment(
         environment,
         unset: task.envUnset,
-        declared: declared,
+        set: declared,
         windows: resolver.windows,
       ),
     );
@@ -489,28 +484,24 @@ final class BodyResolver {
     List<String> argv,
     _Shared common,
   ) {
-    final executable = resolver.resolve(argv.first, from: common.where);
-    if (executable == null) {
-      throw RunFailure(
-        ExitCode.missingTool,
-        'task `${task.name}`: '
-        '${resolver.missingToolMessage(argv.first, from: common.where)}',
-      );
-    }
-    _refuseFoundMemberReadAsOption(
-      task,
-      argv.first,
-      [...argv.skip(1), ...task.args],
-      [...common.members, ?common.member],
+    final (:executable, :arguments, :runInShell) = locate(
+      resolver,
+      task: task.name,
+      program: argv.first,
+      from: common.where,
+      arguments: () {
+        _refuseFoundMemberReadAsOption(
+          task,
+          argv.first,
+          [...argv.skip(1), ...task.args],
+          [...common.members, ?common.member],
+        );
+        return List<String>.unmodifiable([
+          ...common.substituted(argv.skip(1)),
+          ...common.args,
+        ]);
+      },
     );
-    final arguments = List<String>.unmodifiable([
-      ...common.substituted(argv.skip(1)),
-      ...common.args,
-    ]);
-    final runInShell = resolver.needsShell(executable);
-    if (runInShell) {
-      refuseShellMetacharacters(task.name, executable, arguments);
-    }
     return ResolvedProcess(
       task: task,
       member: common.member,

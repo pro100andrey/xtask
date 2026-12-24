@@ -8,23 +8,46 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 
+import 'changelog.dart';
 import 'markdown.dart';
 import 'paths.dart';
-import 'publish.dart';
 import 'pubspec.dart';
 
 /// Semantic bump granularity for [nextVersion] and [parseNextVersion].
 enum VersionBump { major, minor, patch }
 
 /// Computes the next semver from [current] under [bump].
-Version nextVersion(Version current, VersionBump bump) => switch (bump) {
-  VersionBump.major => current.nextMajor,
-  VersionBump.minor => current.nextMinor,
-  VersionBump.patch => current.nextPatch,
-};
+///
+/// A build number is carried over and counted up, `1.2.3+45` to `1.2.4+46`:
+/// an app store takes a release only where the number has grown. Build
+/// metadata that is not one integer has no next value, and is a
+/// [FormatException].
+Version nextVersion(Version current, VersionBump bump) {
+  final next = switch (bump) {
+    VersionBump.major => current.nextMajor,
+    VersionBump.minor => current.nextMinor,
+    VersionBump.patch => current.nextPatch,
+  };
+  return switch (current.build) {
+    [] => next,
+    [final int number] => Version(
+      next.major,
+      next.minor,
+      next.patch,
+      build: '${number + 1}',
+    ),
+    final build => throw FormatException(
+      'build `+${build.join('.')}` of $current is not one integer to count '
+      'up; name the next version explicitly',
+    ),
+  };
+}
 
 /// Resolves [spec] (`major`, `minor`, `patch`, or an explicit semver string)
 /// against [current].
+///
+/// The three words bump as [nextVersion] does; an explicit version is taken
+/// as given, with the build it names or none.
 Version parseNextVersion(String current, String spec) {
   final parsed = Version.parse(current.trim());
   return switch (spec.trim()) {
@@ -318,10 +341,10 @@ Future<int> verifyVersions(
       continue;
     }
     try {
-      final manifest = readPubspec(pubspecFile.readAsStringSync());
-      manifests[dir] = manifest;
-      final name = manifest['name'];
-      final rawVersion = manifest['version'];
+      final manifest = PackageManifest.read(pubspecFile.readAsStringSync());
+      manifests[dir] = manifest.fields;
+      final name = manifest.name;
+      final rawVersion = manifest.version;
       if (name is! String || name.trim().isEmpty) {
         invalidManifests.add('$dir: missing `name:` in pubspec.yaml');
         continue;
@@ -332,8 +355,12 @@ Future<int> verifyVersions(
         );
         continue;
       }
+      if (paddedVersionRefusal(rawVersion) case final why?) {
+        invalidManifests.add('$dir ($name): $why');
+        continue;
+      }
       pkgNames[dir] = name;
-      versions[dir] = Version.parse(rawVersion.trim());
+      versions[dir] = Version.parse(rawVersion);
     } on FormatException catch (error) {
       invalidManifests.add('$dir: invalid pubspec.yaml: ${error.message}');
     } on FileSystemException catch (error) {
@@ -485,9 +512,14 @@ Verb checkVersions({
   );
 };
 
-/// Atomically bumps versions across every package in [packages] and every
-/// file in [extraFiles] according to [spec] (`major`, `minor`, `patch`, or an
-/// explicit semver string).
+/// Bumps versions across every package in [packages] and every file in
+/// [extraFiles] according to [spec] (`major`, `minor`, `patch`, or an explicit
+/// semver string).
+///
+/// Nothing is written until every change has been worked out. The files are
+/// then written one at a time, and where one cannot be, those already written
+/// are put back as far as they can be: a run killed between two writes leaves
+/// some bumped and some not.
 Future<int> applyVersionBump(
   VerbContext context, {
   required Iterable<String> packages,
@@ -505,10 +537,7 @@ Future<int> applyVersionBump(
 
   String? normalizedChangelog;
   if (updateChangelog) {
-    normalizedChangelog = normalizeRelativePosixPath(
-      changelog,
-      allowDot: false,
-    );
+    normalizedChangelog = changelogPath(changelog);
     if (normalizedChangelog == null) {
       context.log('invalid changelog path `$changelog`');
       return ExitCode.invalidFile;
@@ -537,15 +566,15 @@ Future<int> applyVersionBump(
       );
       return ExitCode.invalidFile;
     }
-    final Map<Object?, Object?> manifest;
+    final PackageManifest manifest;
     try {
-      manifest = readPubspec(text);
+      manifest = PackageManifest.read(text);
     } on FormatException catch (error) {
       context.log('$dir: invalid pubspec.yaml: ${error.message}');
       return ExitCode.invalidFile;
     }
-    final name = manifest['name'];
-    final rawVersion = manifest['version'];
+    final name = manifest.name;
+    final rawVersion = manifest.version;
     if (name is! String ||
         name.trim().isEmpty ||
         rawVersion is! String ||
@@ -556,9 +585,13 @@ Future<int> applyVersionBump(
       );
       return ExitCode.invalidFile;
     }
+    if (paddedVersionRefusal(rawVersion) case final why?) {
+      context.log('$dir: $why');
+      return ExitCode.invalidFile;
+    }
     final Version parsed;
     try {
-      parsed = Version.parse(rawVersion.trim());
+      parsed = Version.parse(rawVersion);
     } on FormatException catch (error) {
       context.log(
         '$dir: invalid `version:` `$rawVersion`: ${error.message}',

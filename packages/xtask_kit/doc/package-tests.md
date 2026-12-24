@@ -66,10 +66,13 @@ ran" line to show for it. A task that runs one kind of test across every
 package, where some have none, says that it means it:
 
 ```dart
-exitCode = await runXtask(args, verbs: {
-  'tests': packageTests(),
-  'integration': packageTests(allowNoTests: true),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {
+    'tests': packageTests(),
+    'integration': packageTests(allowNoTests: true),
+  },
+);
 ```
 
 ```yaml

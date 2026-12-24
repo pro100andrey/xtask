@@ -3,10 +3,10 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/src/boundary.dart';
-import 'package:xtask/src/context.dart';
 import 'package:xtask/src/errors.dart';
 import 'package:xtask/src/exit_codes.dart';
 import 'package:xtask/src/primitives.dart';
+import 'package:xtask/testing.dart';
 
 import 'helpers.dart';
 
@@ -34,17 +34,15 @@ void main() {
       ) !=
       FileSystemEntityType.notFound;
 
-  Future<int> remove(List<String> args) => removeVerb(
-    VerbContext(
-      args: args,
-      env: const {},
-      root: root.path,
-      workingDirectory: root.path,
-      log: logged.add,
-      start: (_, {workingDirectory}) async =>
-          throw StateError('`remove` starts nothing'),
-    ),
-  );
+  // Nothing is scripted, so a `remove` that started a program would fail.
+  Future<int> remove(List<String> args) async {
+    final verb = RecordingVerbContext(root: root.path, args: args);
+    try {
+      return await removeVerb(verb.context);
+    } finally {
+      logged.addAll(verb.logged);
+    }
+  }
 
   group('a link that leads outside the repository', () {
     late Directory outside;
@@ -281,7 +279,7 @@ void main() {
       ]);
       // The directories themselves, not their contents: a match is about to
       // be deleted whole, so the walk does not descend into one.
-      expect(pathsMatching('build/**', root: root.path), [
+      expect(pathsMatchingAll(['build/**'], root: root.path), [
         'build/keep',
         'build/out',
       ]);
@@ -289,7 +287,7 @@ void main() {
 
     test('and a pattern that can reach anywhere still does', () {
       given(['a/b/c/x.tmp', 'y.tmp', 'node_modules/pkg/z.tmp']);
-      expect(pathsMatching('**/*.tmp', root: root.path), [
+      expect(pathsMatchingAll(['**/*.tmp'], root: root.path), [
         'a/b/c/x.tmp',
         'node_modules/pkg/z.tmp',
         'y.tmp',
@@ -462,6 +460,153 @@ void main() {
       expect(would.paths, isEmpty);
     });
   });
+
+  // The preview promises what a recursive delete will do, so each row is put to
+  // both and they have to answer alike.
+  group('the preview and the verb answer the same arguments alike', () {
+    late Directory outside;
+
+    setUp(() {
+      outside = Directory.systemTemp.createTempSync('xtask_outside_');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      File(p.join(outside.path, 'x')).writeAsStringSync('x');
+      Link(p.join(root.path, 'out')).createSync(outside.path);
+      given(['a.tmp', 'build/o', 'sub/build/o', 'sub/b.tmp']);
+      Link(p.join(root.path, 'sub', 'away')).createSync(outside.path);
+    });
+
+    // Every path that leaves the root leads into [outside], so that a fence
+    // that stopped working would cost nothing but that directory.
+    final cases =
+        <
+          ({
+            String what,
+            List<String> Function(String outside) args,
+            String? base,
+            String? refused,
+            List<String> deleted,
+          })
+        >[
+          (
+            what: 'an absolute path',
+            args: (outside) => ['build', p.join(outside, 'x')],
+            base: null,
+            refused: 'outside the repository',
+            deleted: [],
+          ),
+          (
+            what: 'a path climbing through `..`',
+            args: (outside) => ['build', '../${p.basename(outside)}/x'],
+            base: null,
+            refused: 'outside the repository',
+            deleted: [],
+          ),
+          (
+            what: 'a path through a link out',
+            args: (_) => ['build', 'out/x'],
+            base: null,
+            refused: 'through a link',
+            deleted: [],
+          ),
+          (
+            what: 'a pattern under a link out, which no walk follows',
+            args: (_) => ['out/*'],
+            base: null,
+            refused: null,
+            deleted: [],
+          ),
+          (
+            what: 'the directory it runs in',
+            args: (_) => ['build', '.'],
+            base: null,
+            refused: 'the directory the task runs in',
+            deleted: [],
+          ),
+          (
+            what: 'a pattern that will not compile',
+            args: (_) => ['build', 'a{b'],
+            base: null,
+            refused: 'not a valid pattern',
+            deleted: [],
+          ),
+          (
+            what: 'a glob matching nothing',
+            args: (_) => ['nothing/**', '*.none'],
+            base: null,
+            refused: null,
+            deleted: [],
+          ),
+          (
+            what: 'a path that is not there',
+            args: (_) => ['missing'],
+            base: null,
+            refused: null,
+            deleted: [],
+          ),
+          (
+            what: 'a literal, a glob and a repeat',
+            args: (_) => ['build', '*.tmp', 'build'],
+            base: null,
+            refused: null,
+            deleted: ['a.tmp', 'build'],
+          ),
+          (
+            what: 'arguments read from below the root',
+            args: (_) => ['build', '*.tmp', 'a.tmp'],
+            base: 'sub',
+            refused: null,
+            deleted: ['b.tmp', 'build'],
+          ),
+          (
+            what: 'a climb from below the root',
+            args: (outside) => ['../../${p.basename(outside)}/x'],
+            base: 'sub',
+            refused: 'outside the repository',
+            deleted: [],
+          ),
+          (
+            what: 'a link out below the root',
+            args: (_) => ['away/x'],
+            base: 'sub',
+            refused: 'through a link',
+            deleted: [],
+          ),
+        ];
+
+    for (final row in cases) {
+      test(row.what, () async {
+        final args = row.args(outside.path);
+        final base = row.base == null ? root.path : p.join(root.path, row.base);
+        final would = removeWouldDelete(args, root: root.path, base: base);
+        final verb = RecordingVerbContext(
+          root: root.path,
+          workingDirectory: base,
+          args: args,
+        );
+
+        final code = await removeVerb(verb.context);
+
+        expect(would.paths, row.deleted);
+        expect(
+          [
+            for (final line in verb.logged)
+              if (line.startsWith('removed '))
+                p.basename(line.substring('removed '.length)),
+          ],
+          row.deleted,
+        );
+        if (row.refused case final reason?) {
+          expect(code, ExitCode.invalidFile);
+          expect(would.refused, contains(reason));
+          expect(verb.logged, [would.refused]);
+        } else {
+          expect(code, ExitCode.success);
+          expect(would.refused, isNull);
+        }
+        expect(File(p.join(outside.path, 'x')).existsSync(), isTrue);
+      });
+    }
+  }, testOn: '!windows');
 
   group('what `remove` may not be handed', () {
     // **The directory it runs in.** `args: ['']` is an ordinary entry for a

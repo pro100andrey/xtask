@@ -52,6 +52,56 @@ void main() {
     },
   );
 
+  test('a relative bump counts an integer build number up', () {
+    expect(parseNextVersion('1.2.3+45', 'patch').toString(), '1.2.4+46');
+    expect(parseNextVersion('1.2.3+45', 'minor').toString(), '1.3.0+46');
+    expect(parseNextVersion('1.2.3+45', 'major').toString(), '2.0.0+46');
+    expect(parseNextVersion('1.2.3-dev.1+4', 'patch').toString(), '1.2.3+5');
+    expect(
+      nextVersion(Version.parse('1.2.3+9'), VersionBump.patch).toString(),
+      '1.2.4+10',
+    );
+    expect(parseNextVersion('1.2.3+45', '2.0.0').toString(), '2.0.0');
+    expect(parseNextVersion('1.2.3+abc', '2.0.0+7').toString(), '2.0.0+7');
+  });
+
+  test('a relative bump refuses a build number it cannot count', () async {
+    for (final version in ['1.2.3+abc', '1.2.3+1.2']) {
+      final manifest = 'name: app\nversion: $version\n';
+      writeFile('app/pubspec.yaml', manifest);
+
+      expect(
+        await applyVersionBump(context(), packages: ['app'], spec: 'patch'),
+        ExitCode.invalidFile,
+        reason: version,
+      );
+      expect(logged.last, contains('name the next version'), reason: version);
+      expect(readFile('app/pubspec.yaml'), manifest);
+    }
+  });
+
+  test(
+    'a `version:` with whitespace around it is refused, as pub does',
+    () async {
+      const manifest = 'name: app\nversion: " 1.2.3"\n';
+      writeFile('app/pubspec.yaml', manifest);
+
+      expect(
+        await verifyVersions(context(), packages: ['app']),
+        ExitCode.invalidFile,
+      );
+      expect(logged.join('\n'), contains('surrounding whitespace'));
+
+      logged.clear();
+      expect(
+        await applyVersionBump(context(), packages: ['app'], spec: 'patch'),
+        ExitCode.invalidFile,
+      );
+      expect(logged.join('\n'), contains('surrounding whitespace'));
+      expect(readFile('app/pubspec.yaml'), manifest);
+    },
+  );
+
   test('updatePubspecVersion preserves comments, BOM, CRLF, and updates '
       'internal constraints', () {
     const crlfSource =

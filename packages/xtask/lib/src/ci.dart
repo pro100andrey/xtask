@@ -6,11 +6,13 @@
 /// comparing it with the gate sets, in both directions.
 ///
 /// The rule is that a `run:` step is one invocation of one declared gate set,
-/// and it is applied to the step **as written**. This module reads no shell:
-/// no quotes, no `&&`, no builtins. Every reading of shell a checker attempts
-/// is a way for a step that runs nothing to be counted as running something,
-/// so a step this cannot read whole is reported rather than guessed at, and
-/// [exemptionMarker] is what a person writes where the rule is wrong.
+/// and it is applied to the step **as written**. This module runs no shell and
+/// knows little of one: quotes, redirections, and the operators that make a
+/// line more than one command. No builtins and no expansion. Every further
+/// reading of shell a checker attempts is a way for a step that runs nothing
+/// to be counted as running something, so a step this cannot read whole is
+/// reported rather than guessed at, and [exemptionMarker] is what a person
+/// writes where the rule is wrong.
 library;
 
 import 'dart:io';
@@ -711,9 +713,10 @@ final class _Expression extends _Reading {
 
 /// What [command] turns out to be, read as written.
 ///
-/// One command line, split on whitespace. The words after xtask are handed to
-/// the command line's own parser, so `--check-ci` and `xtask` cannot disagree
-/// about what a step would do — and nothing else about the line is read.
+/// One command line, its redirections set aside and the rest split on
+/// whitespace. The words after xtask are handed to the command line's own
+/// parser, so `--check-ci` and `xtask` cannot disagree about what a step would
+/// do.
 _Reading _readStep(String command, {String? entry, String? from}) {
   if (command.contains('\n')) {
     return _Script(command.split('\n').length);
@@ -721,70 +724,98 @@ _Reading _readStep(String command, {String? entry, String? from}) {
   if (isExpression(command)) {
     return const _Expression();
   }
-  final words = command.split(RegExp(r'\s+'));
+  final line = _withoutRedirections(command);
+  if (line == null) {
+    return const _Command();
+  }
+  final words = line.trim().split(RegExp(r'\s+'));
   final arguments = _argumentsToXtask(words, entry: entry, from: from);
-  if (arguments == null ||
-      words.any(_endsACommand) ||
-      _hasShellOperator(command)) {
+  if (arguments == null) {
     return const _Command();
   }
   return _readWords([for (final word in arguments) _unquoted(word)]);
 }
 
-/// Whether [command] contains unquoted shell chaining, pipeline, backgrounding,
-/// process substitution, or unescaped command substitution operators even when
-/// written without separating whitespace (e.g. `run.json||true`).
-bool _hasShellOperator(String command) {
-  var inSingle = false;
-  var inDouble = false;
+/// A redirection's operator, without the descriptor number before it.
+final _redirection = RegExp(r'>>|>&|>\||>|<&|<');
+
+/// [command] without its redirections, or null when it is more than one
+/// command, or cannot be told apart from that.
+///
+/// A redirection changes neither which program runs nor the status it exits
+/// with, so `xtask check >> "$GITHUB_STEP_SUMMARY"` is the gate's step. A
+/// pipe, `&&`, `||`, `;`, `&` and command substitution run something else or
+/// hide that status, written with or without spaces around them. A heredoc,
+/// process substitution, a redirection with no target and a quote left open
+/// are not read. Nor is `&>`: `bash` sends both streams to the file, and `sh`
+/// runs what precedes it in the background.
+String? _withoutRedirections(String command) {
+  final kept = StringBuffer();
+  String? quote;
+  // Null outside a redirection; inside one, whether its target has begun.
+  bool? target;
   for (var i = 0; i < command.length; i++) {
     final c = command[i];
-    if (inSingle) {
-      if (c == "'") {
-        inSingle = false;
+    final next = i + 1 < command.length ? command[i + 1] : '';
+    if (quote != "'" && (c == '`' || (c == r'$' && next == '('))) {
+      return null;
+    }
+    if (quote == null) {
+      final redirects = c == '<' || c == '>';
+      final blank = c == ' ' || c == '\t';
+      if (target != null && (redirects || blank)) {
+        if (target) {
+          target = null;
+        } else if (blank) {
+          continue;
+        } else {
+          return null;
+        }
       }
-      continue;
-    }
-    if (c == r'\' && i + 1 < command.length) {
-      i++;
-      continue;
-    }
-    if (c == '"') {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (!inDouble && c == "'") {
-      inSingle = true;
-      continue;
-    }
-    if (c == '`') {
-      return true;
-    }
-    if (c == r'$' && i + 1 < command.length && command[i + 1] == '(') {
-      return true;
-    }
-    if (!inDouble) {
+      if (redirects) {
+        final operator = _redirection.matchAsPrefix(command, i)!;
+        if (operator.end < command.length &&
+            '<>&|('.contains(command[operator.end])) {
+          return null;
+        }
+        // The number in `2>` belongs to the operator, not to the words.
+        final before = kept.toString();
+        kept
+          ..clear()
+          ..write(before.replaceFirst(_descriptor, ''))
+          ..write(' ');
+        target = false;
+        i = operator.end - 1;
+        continue;
+      }
       if (c == ';' || c == '|' || c == '&') {
-        return true;
+        return null;
       }
-      if ((c == '<' || c == '>') &&
-          i + 1 < command.length &&
-          command[i + 1] == '(') {
-        return true;
+      if (target == false && c == '#') {
+        return null;
       }
+    }
+    var read = c;
+    if (quote != "'" && c == r'\' && next.isNotEmpty) {
+      read = '$c$next';
+      i++;
+    } else if (quote == null && (c == '"' || c == "'")) {
+      quote = c;
+    } else if (c == quote) {
+      quote = null;
+    }
+    if (target == null) {
+      kept.write(read);
+    } else {
+      target = true;
     }
   }
-  return false;
+  return quote != null || target == false ? null : kept.toString();
 }
 
-/// Whether [word] is one a shell reads as "and then another command".
-///
-/// The one thing known about shell here, and it is known so that the finding
-/// is the right one: `xtask check && dart analyze` is a step running more
-/// than one thing, which is "what runs belongs in the task file" — not the
-/// parser's sentence about being handed `&&` as an operand.
-bool _endsACommand(String word) =>
-    const {'&&', '||', ';', '|'}.contains(word) || word.endsWith(';');
+/// The descriptor number at the end of what precedes a redirection's operator,
+/// where it is a word of its own.
+final _descriptor = RegExp(r'(?<![^ \t])[0-9]+$');
 
 /// The words after xtask, where xtask is being **run**, or null.
 ///
@@ -887,10 +918,9 @@ bool _endsWith(String name, String entry) {
 
 /// [word] without a pair of quotes around the whole of it.
 ///
-/// `-j "2"` is an ordinary thing to write, and `2` is what the child sees.
-/// This is the whole of what is known about quotes here: a word that is only
-/// partly quoted is left as written, and is then whatever the parser makes of
-/// it.
+/// `-j "2"` is an ordinary thing to write, and `2` is what the child sees. A
+/// word that is only partly quoted is left as written, and is then whatever
+/// the parser makes of it.
 String _unquoted(String word) {
   if (word.length >= 2 &&
       (word.startsWith('"') || word.startsWith("'")) &&

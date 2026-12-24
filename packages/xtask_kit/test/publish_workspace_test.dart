@@ -6,6 +6,8 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart';
 
+import 'publish_fakes.dart';
+
 void main() {
   late Directory root;
   late List<String> logged;
@@ -197,19 +199,23 @@ $depLines''');
         final code = await publishWorkspace(
           ctx,
           const ['packages/top', 'packages/base'],
-          options: const WorkspacePublishOptions(
-            requireChangelog: false,
-            waits: [Duration.zero],
+          options: fakedOptions(
+            const WorkspacePublishOptions(
+              policy: PublishPolicy(
+                requireChangelog: false,
+                waits: [Duration.zero],
+              ),
+            ),
+            probe: (_, _, pkg) async {
+              probeCounts[pkg] = (probeCounts[pkg] ?? 0) + 1;
+              // Probes: 1st pre-publish, 2nd pre-upload, 3rd post-upload wait.
+              if (probeCounts[pkg]! >= 3) {
+                served[pkg] = const {'1.0.0'};
+              }
+              return served[pkg] ?? const {};
+            },
+            pause: (_) async {},
           ),
-          probe: (_, pkg) async {
-            probeCounts[pkg] = (probeCounts[pkg] ?? 0) + 1;
-            // Probes: 1st pre-publish, 2nd pre-upload, 3rd post-upload wait.
-            if (probeCounts[pkg]! >= 3) {
-              served[pkg] = const {'1.0.0'};
-            }
-            return served[pkg] ?? const {};
-          },
-          pause: (_) async {},
         );
 
         expect(code, ExitCode.success, reason: logged.join('\n'));
@@ -220,6 +226,140 @@ $depLines''');
           reason: 'base waits because top depends on it',
         );
         expect(probeCounts['top'], 2, reason: 'leaf skips post-upload wait');
+      },
+    );
+
+    test(
+      'refuses a publish that names no package, wherever it runs, before git '
+      'or the registry is asked',
+      () async {
+        writePkg('packages/base', name: 'base');
+        final asked = <Object>[];
+        VerbContext at(String directory, {String? member}) => VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: p.join(root.path, directory),
+          member: member,
+          log: logged.add,
+          start: (argv, {workingDirectory}) async {
+            asked.add(argv);
+            return ExitCode.success;
+          },
+          collect: (argv, {workingDirectory, timeout}) async {
+            asked.add(argv);
+            return (exitCode: 0, stdout: '', stderr: '');
+          },
+        );
+        final publish = pubPublishWorkspace(
+          options: WorkspacePublishOptions(
+            policy: PublishPolicy(
+              probe: (_, _, name) async {
+                asked.add(name);
+                return const {'1.0.0'};
+              },
+            ),
+          ),
+        );
+
+        for (final context in [
+          at('packages/base'),
+          at('.', member: 'packages/base'),
+          at('.'),
+        ]) {
+          expect(await publish(context), ExitCode.invalidFile);
+          expect(logged.last, contains(r'`args: [$all]`'));
+        }
+        expect(asked, isEmpty);
+      },
+    );
+
+    test(
+      'does not wait for a package whose dependents allow a version the '
+      'registry serves already',
+      () async {
+        writePkg('packages/base', name: 'base', version: '1.1.0');
+        writePkg('packages/top', name: 'top', deps: ['base']);
+
+        final asked = <String, int>{};
+        final ctx = VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: root.path,
+          log: logged.add,
+          start: (_, {workingDirectory}) async => ExitCode.success,
+          collect: (argv, {workingDirectory, timeout}) async => (
+            exitCode: 0,
+            stdout: switch (argv) {
+              ['git', 'ls-files', ...] =>
+                'CHANGELOG.md\u0000lib/base.dart\u0000lib/top.dart\u0000'
+                    'pubspec.yaml\u0000',
+              ['dart', 'pub', 'publish', ...] => dryRunListing(
+                workingDirectory!,
+              ),
+              _ => '',
+            },
+            stderr: '',
+          ),
+        );
+
+        final code = await publishWorkspace(
+          ctx,
+          const ['packages/base', 'packages/top'],
+          options: fakedOptions(
+            const WorkspacePublishOptions(
+              policy: PublishPolicy(
+                requireChangelog: false,
+                waits: [Duration.zero],
+              ),
+            ),
+            probe: (_, _, name) async {
+              asked[name] = (asked[name] ?? 0) + 1;
+              return name == 'base' ? const {'1.0.0'} : const {};
+            },
+            pause: (_) async {},
+          ),
+        );
+
+        expect(code, ExitCode.success, reason: logged.join('\n'));
+        expect(asked['base'], 2, reason: 'top resolves with 1.0.0 already');
+      },
+    );
+
+    test(
+      'skips a version served already under a policy that does not say what '
+      'that comes to, and refuses it under one that says refuse',
+      () async {
+        writePkg('packages/base', name: 'base');
+        var started = 0;
+        final ctx = VerbContext(
+          args: const [],
+          env: const {},
+          root: root.path,
+          workingDirectory: root.path,
+          log: logged.add,
+          start: (_, {workingDirectory}) async {
+            started++;
+            return ExitCode.success;
+          },
+          collect: (_, {workingDirectory, timeout}) async =>
+              (exitCode: 0, stdout: '', stderr: ''),
+        );
+        Future<int> publish(AlreadyServed? alreadyServed) => publishWorkspace(
+          ctx,
+          const ['packages/base'],
+          options: WorkspacePublishOptions(
+            policy: PublishPolicy(
+              alreadyServed: alreadyServed,
+              probe: (_, _, _) async => const {'1.0.0'},
+            ),
+          ),
+        );
+
+        expect(await publish(null), ExitCode.success, reason: logged.last);
+        expect(await publish(AlreadyServed.refuse), ExitCode.taskFailed);
+        expect(started, 0);
       },
     );
   });
@@ -292,7 +432,8 @@ $depLines''');
             },
       );
 
-      final probe = pubGetProbe(ctx);
+      Future<Set<String>> probe(String registry, String package) =>
+          pubGetProbe(ctx, registry, package);
       expect(
         await probe('https://pub.internal', 'served_pkg'),
         {'1.0.0', '1.1.0'},
@@ -315,9 +456,11 @@ $depLines''');
         throwsA(isA<RegistryUnavailable>()),
       );
       await expectLater(
-        pubGetProbe(ctx, sdkConstraint: "bad'quote")(
+        pubGetProbe(
+          ctx,
           'https://pub.internal',
           'good_pkg',
+          sdkConstraint: "bad'quote",
         ),
         throwsA(isA<RegistryUnavailable>()),
       );
@@ -386,7 +529,8 @@ $depLines''');
             },
       );
 
-      final probe = pubGetProbe(ctx);
+      Future<Set<String>> probe(String registry, String package) =>
+          pubGetProbe(ctx, registry, package);
       expect(await probe('https://pub.internal:8080', 'pre_only'), {
         '2.0.0-dev.1',
       });
@@ -479,17 +623,21 @@ $depLines''');
       var soloProbes = 0;
       final taggedCode = await pubPublishWorkspace(
         packages: const ['packages/solo'],
-        options: const WorkspacePublishOptions(
-          requireChangelog: false,
-          waitForLeaves: true,
-          tag: releaseTagPattern,
-          waits: [Duration.zero],
+        options: fakedOptions(
+          const WorkspacePublishOptions(
+            waitForLeaves: true,
+            policy: PublishPolicy(
+              requireChangelog: false,
+              waits: [Duration.zero],
+            ),
+            tag: ReleaseTag(),
+          ),
+          probe: (_, _, _) async {
+            soloProbes++;
+            return soloProbes >= 3 ? const {'1.0.0'} : const {};
+          },
+          pause: (_) async {},
         ),
-        probeFor: (_) => (_, _) async {
-          soloProbes++;
-          return soloProbes >= 3 ? const {'1.0.0'} : const {};
-        },
-        pause: (_) async {},
       )(ctx);
       expect(taggedCode, ExitCode.success, reason: logged.join('\n'));
       expect(soloProbes, 3);
@@ -525,11 +673,17 @@ $depLines''');
         await publishWorkspace(
           ctx,
           const ['packages/solo', 'packages/bad_leaf'],
-          options: const WorkspacePublishOptions(requireChangelog: false),
-          probe: (_, _) async {
-            badProbes++;
-            return const {};
-          },
+          options: fakedOptions(
+            const WorkspacePublishOptions(
+              policy: PublishPolicy(
+                requireChangelog: false,
+              ),
+            ),
+            probe: (_, _, _) async {
+              badProbes++;
+              return const {};
+            },
+          ),
         ),
         ExitCode.invalidFile,
       );
@@ -657,20 +811,27 @@ $depLines''');
         final code = await publishWorkspace(
           ctx,
           const ['packages/base', 'packages/top'],
-          options: const WorkspacePublishOptions(waits: [Duration.zero]),
-          probe: (_, pkg) async {
-            probes++;
-            if (pkg == 'base' && probes >= 3) {
-              return const {'1.0.0'};
-            }
-            return const {};
-          },
-          pause: (_) async {},
+          options: fakedOptions(
+            const WorkspacePublishOptions(
+              policy: PublishPolicy(
+                waits: [Duration.zero],
+              ),
+            ),
+            probe: (_, _, pkg) async {
+              probes++;
+              if (pkg == 'base' && probes >= 3) {
+                return const {'1.0.0'};
+              }
+              return const {};
+            },
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.continuationFailed);
         expect(logged.join('\n'), contains('after uploading base'));
 
-        final probe = pubGetProbe(ctx);
+        Future<Set<String>> probe(String registry, String package) =>
+            pubGetProbe(ctx, registry, package);
         await expectLater(
           probe('https://pub.internal', 'auth_pkg'),
           throwsA(isA<RegistryUnavailable>()),

@@ -251,7 +251,10 @@ void main() {
           'version: 1\ntasks:\n  a: {desc: x, run: [missing-tool]}\n',
           'a',
         ),
-        refused(ExitCode.missingTool, contains('missing-tool')),
+        refused(
+          ExitCode.missingTool,
+          allOf(startsWith('task `a`: '), contains('missing-tool')),
+        ),
       );
     });
 
@@ -589,6 +592,26 @@ void main() {
       expect(
         (body as ResolvedProcess).arguments,
         ['--', '-n.dart', 'ok.dart'],
+      );
+    });
+
+    test('but not before the program is found, nor after the shell rule', () {
+      // What a run says first: an absent tool is code 3 whatever its
+      // arguments are, and a member that is an option is said to be one
+      // before the batch rule reads it.
+      File(p.join(root.path, '-a&b.dart')).writeAsStringSync('');
+      String yaml(String program) =>
+          'version: 1\n'
+          'sets:\n  src:\n    include: ["*.dart"]\n'
+          'tasks:\n'
+          '  a: {desc: x, all: src, run: [$program, \$all]}\n';
+      expect(
+        () => resolve(yaml('missing-tool'), 'a'),
+        refused(ExitCode.missingTool, contains('missing-tool')),
+      );
+      expect(
+        () => resolve(yaml('fmt'), 'a', resolver: windowsShims()),
+        refused(ExitCode.invalidFile, contains('says its operands begin')),
       );
     });
 

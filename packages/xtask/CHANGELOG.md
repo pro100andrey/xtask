@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- `--report` says where `--only` narrowed a run: the task's row carries
+  `narrowed`, with `kept` and `of`. A narrowed run's report used to read as a
+  full one's. `version` stays `1`.
+
+- `package:xtask/testing.dart`: `RecordingVerbContext` hands a verb under test
+  a `VerbContext` that starts nothing, records each call (argv, working
+  directory, environment, stdin) and answers from a script. A call the script
+  does not answer throws.
+
+- `VerbContext.cleanup` runs a program after Ctrl-C or `SIGTERM` too, under a
+  time limit (10 seconds unless `timeout:` says otherwise), and answers its
+  exit code and output; a program that cannot be started is an answer, not an
+  exception. `cleanupWith:` stands behind it in a context built by hand, and
+  `RecordingVerbContext` records such calls in `cleanups`.
+
+- [`doc/command.md`](doc/command.md): the command line and the exit codes, moved
+  out of `doc/reference.md`.
+
+### Fixed
+
+- The schema refuses a `produced-by:` of blanks only, as the parser does.
+
+- `--check-ci` counts a step with a redirection (`xtask check >>
+  "$GITHUB_STEP_SUMMARY"`, `> log.txt`, `2>&1`, `< in.txt`) as running its gate
+  set, instead of refusing `>>` and the file name as extra task names.
+- `--check-ci` no longer reports a step as a command for `|`, `;` or `&&`
+  inside a quoted argument.
+- `--only` no longer splits a pattern at a comma inside `[...]` or after a
+  `\`, which left two halves refused as not a valid pattern.
+
 ## 0.6.0
 
 ### Added

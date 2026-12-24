@@ -45,8 +45,9 @@ Future<int> regen(VerbContext context) async {
   //                   `workingDirectory:` is a path from the repository
   //                   root (or an active `withScratchDir`), and stays inside
   //                   it; left out, it is the task's.
-  //                   Optional `env:`, `unsetEnv:`, `includeParentEnvironment:`,
-  //                   `timeout:` (124 on overrun), and `stdin:`.
+  //                   Optional `env:`, `unsetEnv:`,
+  //                   `includeParentEnvironment:`, `timeout:` (124 on
+  //                   overrun), and `stdin:`.
   // context.capture(...)
   //                   the same start, run to the end with its output kept:
   //                   `(exitCode:, stdout:, stderr:)`, each stream whole.
@@ -58,6 +59,9 @@ Future<int> regen(VerbContext context) async {
   //                   `capture`, with the output shown as it arrives,
   //                   the way `run` shows it — for a program the verb
   //                   waits minutes on and then reads
+  // context.cleanup(...)
+  //                   `capture` that still runs after Ctrl-C, under a time
+  //                   limit — for giving back what the verb took
   // context.withScratchDir((dir) async { ... })
   //                   a temporary directory outside the root, cleaned up on
   //                   exit and accepted as `workingDirectory:` while active
@@ -171,10 +175,6 @@ What is not handed over, and what is refused:
   `dart pub get` that fails is shown and answered `1`. Otherwise the code is
   the project's, and an entry point that does not compile answers `dart run`'s
   `254` or `255`.
-- Ctrl-C or `SIGTERM` during that `dart pub get` stops it (`SIGTERM`, then
-  `SIGKILL` after a grace), and the run is refused with `130` or `143`, as it
-  is for one between the `pub get`'s end and the run's start. The `pub get` gets a stdin that ends at once,
-  so one that asks a question is answered with nothing rather than waited on.
 - An `entry:` (or default `bin/xtask.dart`) whose resolved symlink target leaves
   the repository root is refused with `2`.
 - Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), either a
@@ -191,7 +191,8 @@ with that code, rather than still being the last run's. The report is begun,
 this package itself
 there is nothing to hand over to: its `bin/xtask.dart` is the installed one.
 
-What an interrupt does to a handed-over run, on each platform, is in
+What Ctrl-C and `SIGTERM` do to a handed-over run, during that `dart pub get`
+as well, on each platform, is in
 [Ctrl-C, and SIGTERM](internals-and-platforms.md#when-the-installed-xtask-handed-the-run-over).
 
 ### Compiling it
@@ -214,11 +215,14 @@ pay that half second again. Four helpers read it in-process, with the code
 the command line answers from:
 
 ```dart
-final root = findRoot(Directory.current.path);   // the directory holding
-                                                 // xtask.yaml, or null
-final members = gateMembers('check');            // what --gate-members prints
-final order = planMembers('check');              // resolved execution order
-final info = readTaskFile();                     // full read-only model view
+// The directory holding xtask.yaml, or null.
+final root = findRoot(Directory.current.path);
+// What --gate-members prints.
+final members = gateMembers('check');
+// The resolved execution order.
+final order = planMembers('check');
+// A read-only view of the whole model.
+final info = readTaskFile();
 ```
 
 `gateMembers` looks for the file from `workingDirectory:` upwards (left out,
@@ -234,38 +238,118 @@ one that cannot be read or does not parse, an unknown gate/task name, or (for
 declared gate set with no members answers `[]`. None of these functions run a
 task or read anything outside `xtask.yaml`.
 
+## Giving back what a verb took
+
+Once Ctrl-C or `SIGTERM` has arrived, `run`, `capture` and `tee` start nothing,
+and answer 130. A verb that took something — a keychain, an imported
+certificate, a tool's temporary directory — gives it back with
+`context.cleanup`, which runs all the same:
+
+```dart
+Future<int> sign(VerbContext context) async {
+  await context.capture([
+    'security',
+    'create-keychain',
+    '-p',
+    '',
+    'ci.keychain',
+  ]);
+  try {
+    return await context.run([
+      'codesign',
+      '--keychain',
+      'ci.keychain',
+      'App.app',
+    ]);
+  } finally {
+    final given = await context.cleanup(
+      ['security', 'delete-keychain', 'ci.keychain'],
+    );
+    if (given.exitCode != ExitCode.success) {
+      context.log('warning: ci.keychain was not deleted: ${given.stderr}');
+    }
+  }
+}
+```
+
+- It starts a program as `capture` does — the same lookup, batch-file rule,
+  `workingDirectory:` and environment options — and answers
+  `(exitCode:, stdout:, stderr:)`.
+- It does not throw for a program that cannot be started: a name nothing
+  answers to is `ExitCode.missingTool`, with the reason in `stderr`, so the
+  cleanup steps after it still run.
+- A time limit always applies: `timeout:`, 10 seconds left out
+  (`VerbContext.defaultCleanupTimeout`). A program still running then is
+  stopped as any other is, `SIGTERM` and after the grace `SIGKILL`, and the
+  code is 124.
+- The run waits for the verb, and so for its cleanup, before it answers
+  `128 + N`. A CI runner that cancels a job may kill the whole run sooner.
+- A second Ctrl-C does not make the engine stop the cleanup or hurry it. At a
+  terminal Ctrl-C reaches every program in the foreground, the cleanup
+  included, which may end on it: the code is then not success, so check it.
+
+Do nothing but undoing through it: what it starts, Ctrl-C does not stop.
+
 ## Testing a verb
 
 A verb is a function of a `VerbContext`, so a test builds one and calls it,
-with no engine, no file and no process:
+with no engine, no file and no process. `package:xtask/testing.dart` builds it:
 
 ```dart
-final logged = <String>[];
-final code = await regen(
-  VerbContext(
-    args: ['schema/a.proto'],
-    env: const {},
-    root: repo.path,
-    workingDirectory: repo.path,
-    log: logged.add,
-    start: (argv, {workingDirectory}) async => 0,
-  ),
-);
-expect(code, ExitCode.success);
+import 'package:test/test.dart';
+import 'package:xtask/testing.dart';
+import 'package:xtask/xtask.dart';
+
+void main() {
+  test('release refuses a dirty tree', () async {
+    final verb = RecordingVerbContext(
+      root: '.',
+      args: ['1.2.0'],
+      script: (call) => switch (call.argv) {
+        ['git', 'status', ...] => answer(stdout: ' M pubspec.yaml\n'),
+        _ => null,
+      },
+    );
+
+    expect(await release(verb.context), ExitCode.taskFailed);
+    expect(verb.calls, hasLength(1)); // nothing was tagged
+  });
+}
 ```
 
-When a verb calls `run`, `which`, `capture`, or `tee` with `env`, `unsetEnv`,
-`includeParentEnvironment`, `timeout`, or `stdin`, or awaits `isInterrupted` /
-`interrupted`, pass `startWith`, `locateWith`, `collectWith`, `relayWith`,
-`isInterrupted`, and `interrupted` to `VerbContext` (`start` is optional when
-`startWith` is provided; an interrupted verb should return a non-zero exit code).
+`script` answers each program the verb asks for, through `run`, `capture` or
+`tee`; `answer` fills in what is left out, so `answer()` is a success that
+printed nothing. A call the script answers with `null` gets `otherwise`, and
+without an `otherwise` it throws a `StateError`: a command the test did not
+expect must not look like one that succeeded. The script may be asynchronous,
+to write the file the real program would have written.
+
+`verb.calls` holds every `run`, `capture` and `tee` in order, and
+`verb.cleanups` every `cleanup`, each with its `kind`, `argv`,
+`workingDirectory` (as the verb gave it, null for the task's own), per-call
+`env`, `unsetEnv`, `includeParentEnvironment`, `timeout` and `stdin`.
+`verb.logged` holds the lines logged; call `verb.context.out.flush()` first if
+the verb's last line may lack a newline. `which:` answers `context.which`, and
+a lookup without it throws too, since "not found" is an answer a verb acts on.
+`verb.interrupt()` does what Ctrl-C does to `isInterrupted` and `interrupted`;
+an interrupted verb should return a non-zero exit code. The script goes on
+answering, `cleanup` calls among them.
+
+The library imports no test framework, and `xtask.dart` does not export it.
+
+### Building a `VerbContext` by hand
+
+The constructor takes the callbacks themselves, for a test that needs
+something the recorder does not do. `start` is how `context.run` starts a
+program, `locate` and `collect` stand behind `which` and `capture`, and `relay`
+behind `tee`. A verb needs them only if it calls them; one that does without
+being given them is told so, rather than answered "not found". Passing `env`,
+`unsetEnv`, `includeParentEnvironment`, `timeout` or `stdin` from a verb takes
+`startWith`, `locateWith`, `collectWith` or `relayWith` (`start` is optional
+when `startWith` is provided). `cleanupWith` stands behind `cleanup`; without
+it `cleanup` goes where `capture` goes (`collectWith`, else `collect`), with
+its time limit, and whether that still starts anything after an interrupt is
+that callback's answer. `out` is a sink over `log` unless one is given.
+
 Per-call `env` values passed from inside a verb are not added to startup-only
 `secret-env:` masking.
-
-`start` is how `context.run` starts a program, so a fake one records what the
-verb asked for. `locate` and `collect` stand behind `which` and `capture` the
-same way, and `relay` behind `tee`. A verb needs them only if it calls them;
-one that does without being given them is told so, rather than answered "not
-found". `out` is a sink over `log` unless one is given. Call
-`context.out.flush()` before reading `logged` if the verb's last line may lack
-a newline.

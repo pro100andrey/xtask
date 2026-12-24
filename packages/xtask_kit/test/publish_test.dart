@@ -7,11 +7,17 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 // From `src/` until the library exports it — what this test needs is the
 // verb, not where the package chooses to show it.
+import 'package:xtask_kit/src/changelog.dart';
 import 'package:xtask_kit/src/publish.dart';
+import 'package:xtask_kit/src/pubspec.dart';
+
+import 'publish_fakes.dart';
 
 const _package = PubPackage(
   'packages/demo',
-  waits: [Duration.zero, Duration(seconds: 5), Duration(seconds: 10)],
+  policy: PublishPolicy(
+    waits: [Duration.zero, Duration(seconds: 5), Duration(seconds: 10)],
+  ),
 );
 
 /// What `dart pub publish --dry-run` prints for the demo package.
@@ -78,7 +84,11 @@ void main() {
 
   /// Answers with each of [registry] in turn — a set of versions, or a
   /// [RegistryUnavailable] to throw — and with the last one from then on.
-  Future<Set<String>> probe(String url, String name) async {
+  Future<Set<String>> probe(
+    VerbContext _,
+    String url,
+    String name,
+  ) async {
     asked.add('$url $name');
     final answer = registry.length > 1 ? registry.removeAt(0) : registry.first;
     if (answer is RegistryUnavailable) {
@@ -88,9 +98,7 @@ void main() {
   }
 
   Future<int> run([PubPackage package = _package]) => pubPublish(
-    package,
-    probe: probe,
-    pause: (delay) async => paused.add(delay),
+    faked(package, probe: probe, pause: (delay) async => paused.add(delay)),
   )(context());
 
   void write(String path, String content) => File(p.join(root.path, path))
@@ -131,6 +139,23 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
+  test('the verb takes no `--` arguments', () async {
+    final verb = pubPublish(faked(_package, probe: probe));
+    final code = await verb(
+      VerbContext(
+        args: const ['--dry-run'],
+        env: env,
+        root: root.path,
+        workingDirectory: root.path,
+        log: said.add,
+        start: (_, {workingDirectory}) async => ExitCode.success,
+      ),
+    );
+    expect(code, ExitCode.invalidFile);
+    expect(said.single, contains('`--dry-run`'));
+    expect(asked, isEmpty);
+  });
+
   group('before the upload', () {
     test('a package that is not there is refused, and nothing runs', () async {
       expect(
@@ -160,6 +185,17 @@ void main() {
       expect(await run(), ExitCode.success);
       expect(asked.first, 'https://pub.dev demo');
     });
+
+    test(
+      'a `version:` with whitespace around it refuses, as pub does',
+      () async {
+        manifest(version: '"1.2.0 "');
+        expect(await run(), ExitCode.invalidFile);
+        expect(said.join('\n'), contains('surrounding whitespace'));
+        expect(asked, isEmpty);
+        expect(started, isEmpty);
+      },
+    );
 
     test('a CHANGELOG that does not name the version refuses', () async {
       write('packages/demo/CHANGELOG.md', '# Changelog\n\n## Unreleased\n');
@@ -240,8 +276,10 @@ void main() {
     group('where a version already served is a skip', () {
       const skipping = PubPackage(
         'packages/demo',
-        waits: [Duration.zero],
-        alreadyServed: AlreadyServed.skip,
+        policy: PublishPolicy(
+          waits: [Duration.zero],
+          alreadyServed: AlreadyServed.skip,
+        ),
       );
 
       test('one the registry serves is a 0, and nothing else runs', () async {
@@ -409,14 +447,16 @@ void main() {
       () async {
         var calls = 0;
         final code = await pubPublish(
-          _package,
-          probe: (url, name) async {
-            if (calls++ == 0) {
-              return {'1.1.0'};
-            }
-            throw StateError("a probe of the project's own, broken");
-          },
-          pause: (delay) async {},
+          faked(
+            _package,
+            probe: (_, url, name) async {
+              if (calls++ == 0) {
+                return {'1.1.0'};
+              }
+              throw StateError("a probe of the project's own, broken");
+            },
+            pause: (delay) async {},
+          ),
         )(context());
         expect(code, ExitCode.continuationFailed);
         expect(said.join('\n'), contains('broken'));
@@ -446,7 +486,9 @@ void main() {
       ];
       final package = PubPackage(
         'packages/demo',
-        waits: List.filled(5, Duration.zero),
+        policy: PublishPolicy(
+          waits: List.filled(5, Duration.zero),
+        ),
       );
       expect(await run(package), ExitCode.success);
       expect(said.where((line) => line.contains('timed out')), hasLength(1));
@@ -479,7 +521,9 @@ void main() {
       ];
       final package = PubPackage(
         'packages/demo',
-        waits: List.filled(5, Duration.zero),
+        policy: PublishPolicy(
+          waits: List.filled(5, Duration.zero),
+        ),
       );
       expect(await run(package), ExitCode.success);
       expect(said.where((line) => line.contains('timed out')), hasLength(2));
@@ -492,7 +536,9 @@ void main() {
       ];
       const package = PubPackage(
         'packages/demo',
-        waits: [Duration(seconds: 30), Duration(minutes: 1)],
+        policy: PublishPolicy(
+          waits: [Duration(seconds: 30), Duration(minutes: 1)],
+        ),
       );
       expect(await run(package), ExitCode.success);
       expect(said.join('\n'), contains('up to 1 min 30 s'));
@@ -503,7 +549,7 @@ void main() {
         {'1.1.0'},
       ];
       expect(await run(), ExitCode.continuationFailed);
-      expect(paused, _package.waits);
+      expect(paused, _package.policy.waits);
       expect(said.join('\n'), contains('the upload succeeded'));
     });
   });
@@ -560,9 +606,7 @@ void main() {
 
     Future<int> publish() => publishToPub(
       real,
-      _package,
-      probe: probe,
-      pause: (delay) async => paused.add(delay),
+      faked(_package, probe: probe, pause: (delay) async => paused.add(delay)),
     );
 
     test('a submodule package is read from its own repository', () async {
@@ -759,11 +803,11 @@ void main() {
         await request.response.close();
       });
       final url = 'http://${server.address.host}:${server.port}';
-      expect(await askRegistry('$url/', 'demo'), {'1.1.0', '1.2.0'});
+      expect(await askRegistry(context(), '$url/', 'demo'), {'1.1.0', '1.2.0'});
       expect(paths.single, '/api/packages/demo');
       // An unknown package is a package with no versions, not a failure: it
       // is what the first publish of every package sees.
-      expect(await askRegistry(url, 'absent'), isEmpty);
+      expect(await askRegistry(context(), url, 'absent'), isEmpty);
     });
 
     test(
@@ -779,11 +823,11 @@ void main() {
         });
         // HTTPS against a server that speaks plain HTTP: the handshake fails.
         await expectLater(
-          askRegistry('https://127.0.0.1:${server.port}', 'demo'),
+          askRegistry(context(), 'https://127.0.0.1:${server.port}', 'demo'),
           throwsA(isA<RegistryUnavailable>()),
         );
         await expectLater(
-          askRegistry('http://127.0.0.1:${server.port}', 'demo'),
+          askRegistry(context(), 'http://127.0.0.1:${server.port}', 'demo'),
           throwsA(isA<RegistryUnavailable>()),
         );
       },
@@ -794,7 +838,7 @@ void main() {
       final port = socket.port;
       await socket.close();
       expect(
-        askRegistry('http://127.0.0.1:$port', 'demo'),
+        askRegistry(context(), 'http://127.0.0.1:$port', 'demo'),
         throwsA(isA<RegistryUnavailable>()),
       );
     });
@@ -922,22 +966,26 @@ void main() {
 
       final future = publishToPub(
         interruptedContext,
-        const PubPackage(
-          'packages/demo',
-          waits: [Duration(seconds: 60), Duration(seconds: 60)],
-        ),
-        probe: (_, _) async {
-          probes++;
-          return const {};
-        },
-        pause: (delay) async {
-          if (delay > Duration.zero) {
-            if (!enteredPause.isCompleted) {
-              enteredPause.complete();
+        faked(
+          const PubPackage(
+            'packages/demo',
+            policy: PublishPolicy(
+              waits: [Duration(seconds: 60), Duration(seconds: 60)],
+            ),
+          ),
+          probe: (_, _, _) async {
+            probes++;
+            return const {};
+          },
+          pause: (delay) async {
+            if (delay > Duration.zero) {
+              if (!enteredPause.isCompleted) {
+                enteredPause.complete();
+              }
+              await Completer<void>().future;
             }
-            await Completer<void>().future;
-          }
-        },
+          },
+        ),
       );
 
       await enteredPause.future;
@@ -946,7 +994,10 @@ void main() {
 
       expect(await future, ExitCode.taskFailed);
       expect(probes, 1, reason: 'only the pre-publish check runs before wait');
-      expect(said.join('\n'), isNot(contains('not undone')));
+      // Not the wait run out, which is another ending: only that the version
+      // is out.
+      expect(said.join('\n'), isNot(contains('does not serve')));
+      expect(said.last, 'demo 1.2.0 is uploaded, and that is not undone');
     });
 
     test('skips post-failure registry probe once interrupted', () async {
@@ -990,11 +1041,13 @@ void main() {
 
       final code = await publishToPub(
         interruptedContext,
-        _package,
-        probe: (_, _) async {
-          probes++;
-          return const {};
-        },
+        faked(
+          _package,
+          probe: (_, _, _) async {
+            probes++;
+            return const {};
+          },
+        ),
       );
       expect(startCalled, isTrue);
       expect(code, ExitCode.taskFailed);
@@ -1044,14 +1097,18 @@ void main() {
       final stopwatch = Stopwatch()..start();
       final future = publishToPub(
         interruptedContext,
-        const PubPackage(
-          'packages/demo',
-          waits: [Duration(seconds: 60)],
+        faked(
+          const PubPackage(
+            'packages/demo',
+            policy: PublishPolicy(
+              waits: [Duration(seconds: 60)],
+            ),
+          ),
+          probe: (_, _, _) async {
+            probes++;
+            return const {};
+          },
         ),
-        probe: (_, _) async {
-          probes++;
-          return const {};
-        },
       );
 
       await enteredWait.future;
@@ -1107,15 +1164,19 @@ void main() {
 
         final code = await publishToPub(
           interruptedContext,
-          const PubPackage(
-            'packages/demo',
-            waits: [Duration.zero],
+          faked(
+            const PubPackage(
+              'packages/demo',
+              policy: PublishPolicy(
+                waits: [Duration.zero],
+              ),
+            ),
+            probe: (_, _, _) async {
+              probes++;
+              return const {};
+            },
+            pause: (_) async {},
           ),
-          probe: (_, _) async {
-            probes++;
-            return const {};
-          },
-          pause: (_) async {},
         );
         expect(code, ExitCode.taskFailed);
         expect(probes, 1, reason: 'does not wait or re-probe once interrupted');

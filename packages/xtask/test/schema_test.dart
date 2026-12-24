@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:test/test.dart';
+import 'package:xtask/src/errors.dart';
 import 'package:xtask/src/model.dart';
+import 'package:xtask/src/parse.dart';
 import 'package:xtask/src/schema.dart';
 
 void main() {
@@ -120,6 +122,31 @@ void main() {
         expect(items['pattern'], r'\S', reason: key);
       }
       expect(property('do')['pattern'], r'\S');
+    });
+  });
+
+  group('a blank `produced-by:`', () {
+    test('is refused by the schema as by the parser', () {
+      final glob =
+          (at(['properties', 'sets', 'additionalProperties'])['oneOf']! as List)
+              .cast<Map<String, Object?>>()
+              .singleWhere(
+                (branch) =>
+                    (branch['properties'] as Map?)?.containsKey('include') ??
+                    false,
+              );
+      final producedBy =
+          (glob['properties']! as Map)['produced-by']! as Map<String, Object?>;
+      final pattern = RegExp(producedBy['pattern'] as String? ?? '');
+
+      expect(pattern.hasMatch('  '), isFalse);
+      expect(pattern.hasMatch('make'), isTrue);
+      expect(
+        () => parseXtaskFile(
+          "version: 1\nsets:\n  s:\n    include: [a]\n    produced-by: '  '\n",
+        ),
+        throwsA(isA<XtaskFormatException>()),
+      );
     });
   });
 

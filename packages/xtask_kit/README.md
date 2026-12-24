@@ -20,20 +20,32 @@ like any verb of the project's own.
 | `packageTests` | One package's tests, with `flutter test` or `dart test` as its pubspec needs. | [doc/package-tests.md](doc/package-tests.md) |
 | `pubPublish` | A package published to pub after the checks an upload needs, then waited for until the registry serves it. | [doc/publish.md](doc/publish.md) |
 | `pubReady` | Pre-release checks (`pubspec.yaml`, README, license, changelog, hosted deps, `pub publish --dry-run`). | [doc/publish.md](doc/publish.md#checking-readiness) |
-| `pubPublishWorkspace` | Dependency-ordered multi-package publishing (`askRegistry` by default; pass `probeFor: pubGetProbe` for private registries). | [doc/publish.md](doc/publish.md#publishing-a-workspace) |
+| `pubPublishWorkspace` | Dependency-ordered multi-package publishing (`askRegistry` by default; pass `PublishPolicy(probe: pubGetProbe)` for private registries). | [doc/publish.md](doc/publish.md#publishing-a-workspace) |
 | `checkVersions`, `bumpVersions` | Synchronized version verification and bumping across workspace packages and extra files. | [doc/versions.md](doc/versions.md) |
 
 ### Helpers
 
 - `pubGetProbe` — registry probe resolving packages in a scratch `PUB_CACHE` via `dart pub get --no-offline` (useful for authenticated private hosted registries).
+- `PubPackage`, `PublishPolicy`, `ReleaseTag` — what a publish takes: the package, how it goes, and the tag an uploaded version gets.
 - `workspacePublishOrder`, `publishWorkspace`, `WorkspacePublishOptions` — dependency-ordered workspace publishing functions and configuration.
 - `checkPubReady`, `inspectPubPackage`, `PubReadyOptions`, `PubReadyIssue` — synchronous and verb-level pub release readiness checks.
 - `verifyVersions`, `applyVersionBump`, `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`, `VersionFile` — SemVer verification, comment-preserving pubspec edits, and synchronized version bumps.
-- `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Bytes`, `sha256Hex`, `FileSnapshot`, `SnapshotDiff` — pure-Dart streaming SHA-256 snapshot and drift detection around an action.
 
-## Example
+That a task left checked-in files as they were needs no verb: it is the
+engine's `unchanged:`
+([doc/versions.md](doc/versions.md#files-a-task-must-leave-as-they-are)).
 
-Installing a Linux app. The entry point registers the verbs:
+## Quick start
+
+In a Dart or Flutter project, add the engine and the kit where its
+`pubspec.yaml` is:
+
+```shell
+dart pub add xtask xtask_kit
+```
+
+Here, installing the project's own Linux app. The verbs are registered in
+`bin/xtask.dart`:
 
 ```dart
 import 'dart:io';
@@ -51,14 +63,17 @@ const app = LinuxApp(
 );
 
 Future<void> main(List<String> args) async {
-  exitCode = await runXtask(args, verbs: {
-    'install': linuxAppInstall(app),
-    'uninstall': linuxAppUninstall(app),
-  });
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'install': linuxAppInstall(app),
+      'uninstall': linuxAppUninstall(app),
+    },
+  );
 }
 ```
 
-and `xtask.yaml` names them in `do:`:
+`xtask.yaml`, beside `pubspec.yaml`, names them in `do:`:
 
 ```yaml
 version: 1
@@ -78,12 +93,17 @@ tasks:
     do: uninstall
 ```
 
-Building is not the verb's job. A build that fails is the build's failure,
-reported as one, and `--dry-run` shows its command line — neither is true of a
-`flutter build` started from inside a verb.
+The menu entry and the icons are files your project provides, at the paths
+above. Then:
 
-How to write a verb of your own, and everything else about the task file, is
-in [`xtask`](https://pub.dev/packages/xtask)'s README.
+```shell
+dart run :xtask install     # build, then install
+dart run :xtask uninstall
+```
+
+[Installing a Linux app](doc/linux-app.md) is what these two verbs do and take;
+[Dart verbs](https://github.com/pro100andrey/xtask/blob/main/packages/xtask/doc/dart-verbs.md) is `bin/xtask.dart`, a verb of
+your own and the installed `xtask` command.
 
 ## License
 

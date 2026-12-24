@@ -12,13 +12,8 @@ library;
 import 'package:source_span/source_span.dart';
 
 import 'errors.dart';
+import 'expansion.dart';
 import 'model.dart';
-
-/// `$all` as a word of its own, rather than the start of a longer name.
-final _bareMarker = RegExp(r'\$all(?![A-Za-z0-9_])');
-
-/// `$each` as a word of its own, rather than the start of a longer name.
-final _bareEach = RegExp(r'\$each(?![A-Za-z0-9_])');
 
 /// A `run:` body's argv, or nothing where the body is a verb or absent.
 ///
@@ -181,6 +176,20 @@ Iterable<XtaskFormatException> _requiredAndUnset(
   }
 }
 
+/// The name already in [seen] that Windows reads as the same variable as
+/// [name], or null, and then [name] is remembered in [seen].
+///
+/// The parser asks it of the top-level `env:` and [incoherences] of a task's
+/// lists, so that the two agree on what one variable is.
+String? earlierSpelling(Map<String, String> seen, String name) {
+  final folded = name.toUpperCase();
+  final first = seen[folded];
+  if (first == null) {
+    seen[folded] = name;
+  }
+  return first;
+}
+
 /// One variable spelled twice within one of `env:`, `env-paths:`,
 /// `env-required:` or `env-unset:`, in two cases — or, in `env-required:` or
 /// `env-unset:`, the same spelling twice.
@@ -203,10 +212,11 @@ Iterable<XtaskFormatException> _spelledTwice(
   ]) {
     final seen = <String, String>{};
     for (final name in names) {
-      final first = seen[name.toUpperCase()];
+      final first = earlierSpelling(seen, name);
       if (first == null) {
-        seen[name.toUpperCase()] = name;
-      } else if (first == name) {
+        continue;
+      }
+      if (first == name) {
         // The same spelling twice, which only a list can hold: nothing is
         // read as one by Windows here, and saying so would send the reader
         // looking for a second spelling that is not there.
@@ -329,7 +339,7 @@ Iterable<XtaskFormatException> _markerInAName(Task task) sync* {
     ('env-paths', task.envPaths.keys.toList()),
   ]) {
     final written = names.where(
-      (name) => _bareMarker.hasMatch(name) || _bareEach.hasMatch(name),
+      (name) => bareAll.hasMatch(name) || bareEach.hasMatch(name),
     );
     if (written.isEmpty) {
       continue;
@@ -356,7 +366,7 @@ Iterable<XtaskFormatException> _eachMarker(Task task) sync* {
   final name = task.name;
   final argv = _argv(task);
 
-  if (argv.isNotEmpty && _bareEach.hasMatch(argv.first)) {
+  if (argv.isNotEmpty && bareEach.hasMatch(argv.first)) {
     yield XtaskFormatException(
       'task `$name` runs `${argv.first}`. The first entry of `run:` is the '
       'program, resolved on PATH before anything is substituted — a member '
@@ -378,8 +388,8 @@ Iterable<XtaskFormatException> _eachMarker(Task task) sync* {
   // trailing one — left the other in the argument as literal text.
   final badly = written.where(
     (word) =>
-        _bareEach.hasMatch(word) &&
-        (_bareEach.allMatches(word).length > 1 || !word.endsWith(eachMarker)),
+        bareEach.hasMatch(word) &&
+        (bareEach.allMatches(word).length > 1 || !word.endsWith(eachMarker)),
   );
   if (badly.isNotEmpty) {
     yield XtaskFormatException(
@@ -448,7 +458,7 @@ Iterable<XtaskFormatException> _allMarker(Task task) sync* {
   // arguments, which let a file declare a set, satisfy every check below and
   // reach the command line with nothing: the run then answered 3, saying the
   // machine lacked a tool, about a file that was wrong.
-  if (argv.isNotEmpty && _bareMarker.hasMatch(argv.first)) {
+  if (argv.isNotEmpty && bareAll.hasMatch(argv.first)) {
     yield XtaskFormatException(
       'task `$name` runs `${argv.first}`. `\$all` stands for arguments, and '
       'the first entry of `run:` is the program — there is nothing for a set '
@@ -463,7 +473,7 @@ Iterable<XtaskFormatException> _allMarker(Task task) sync* {
         ...task.env.values,
         ...task.envPaths.values,
       ].where(
-        _bareMarker.hasMatch,
+        bareAll.hasMatch,
       );
   if (oneThing.isNotEmpty) {
     final where = oneThing.first;
@@ -482,7 +492,7 @@ Iterable<XtaskFormatException> _allMarker(Task task) sync* {
   // A delimited token, so that `--allow=\$allowlist` — a literal argument for
   // a tool that does its own expansion — is text and not a mistake.
   final embedded = written.where(
-    (word) => word != allMarker && _bareMarker.hasMatch(word),
+    (word) => word != allMarker && bareAll.hasMatch(word),
   );
 
   if (embedded.isNotEmpty) {
@@ -523,6 +533,108 @@ Iterable<XtaskFormatException> _allMarker(Task task) sync* {
       'member and the other runs it once for all of them; a task is one or '
       'the other',
       task.span,
+    );
+  }
+}
+
+// ── a key that does nothing ─────────────────────────────────────────────────
+//
+// **Refused by `--validate` alone**: the parser asks [incoherences] and none of
+// these, so a file that trips one still runs. A `timeout:`, `interruptible:`
+// or `interactive:` on a task with no body is the parser's to refuse, and is
+// among [incoherences] with what a verb cannot honour.
+
+/// A task with no body, nothing to depend on and nothing to continue into is a
+/// task that does nothing.
+///
+/// **`then:` counts.** A task whose whole content is a continuation is
+/// reached, runs nothing of its own, and then runs what follows it — which is
+/// something: `publish then verify`, `verify then notify` runs all three, and
+/// the gate doc/reference.md tells every project to adopt must accept what
+/// the run accepts.
+void checkDoesSomething(Task task, List<XtaskFormatException> problems) {
+  if (task.body != null || task.needs.isNotEmpty || task.then.isNotEmpty) {
+    return;
+  }
+  problems.add(
+    XtaskFormatException(
+      'task `${task.name}` has no body, no `needs:` and no `then:`, so running '
+      'it does nothing. A gate set gathers tasks; a task that gathers nothing '
+      'is a name with a description attached',
+      task.span,
+    ),
+  );
+}
+
+/// A `serial:` with nothing to serialise: it orders the members of an `each:`,
+/// and on a task with no `each:` there is one body.
+void checkSerial(Task task, List<XtaskFormatException> problems) {
+  if (task.serial && task.each == null) {
+    problems.add(
+      XtaskFormatException(
+        'task `${task.name}` is `serial:` and has no `each:`, so there is '
+        'one body and nothing for it to be in order with',
+        task.span,
+      ),
+    );
+  }
+}
+
+/// An `alone:` beside a key it leaves with nothing to do.
+///
+/// **The same refusal `serial:` without `each:` gets: a key that does nothing,
+/// said out loud.** Nothing runs beside a task that runs alone, so a token it
+/// holds keeps it apart from nobody, its members are already one at a time,
+/// and there is nothing whose failure could stop it where it stands. Each of
+/// those reads in the file as a guarantee being made, and the next person to
+/// delete `alone:` would believe the one left behind still made it. A task
+/// with no body has nothing of its own to run alone.
+void checkAlone(Task task, List<XtaskFormatException> problems) {
+  if (!task.runsAlone) {
+    return;
+  }
+  if (task.interactive && task.alone) {
+    problems.add(
+      XtaskFormatException(
+        'task `${task.name}` sets both `interactive:` and `alone:` — '
+        '`interactive:` already runs alone, so `alone:` is redundant. Drop '
+        '`alone:`',
+        task.span,
+      ),
+    );
+  }
+  final label = task.interactive ? 'interactive:' : 'alone:';
+  final idle = <String>[];
+  if (task.body == null && !task.interactive) {
+    idle.add(
+      'has no body, so there is nothing of its own to run with nothing beside '
+      'it. Drop `alone:`',
+    );
+  }
+  if (task.exclusive.isNotEmpty) {
+    idle.add(
+      'holds `exclusive:` tokens, which keep it apart from tasks that already '
+      'cannot run beside it. Drop the tokens',
+    );
+  }
+  if (task.serial) {
+    idle.add(
+      'is `serial:`, which orders members that already run one at a time. '
+      'Drop `serial:`',
+    );
+  }
+  if (task.interruptible) {
+    idle.add(
+      'is `interruptible:`, which lets a failure elsewhere stop it — and '
+      'nothing else is running to fail. Drop `interruptible:`',
+    );
+  }
+  for (final reason in idle) {
+    problems.add(
+      XtaskFormatException(
+        'task `${task.name}` is `$label` and $reason',
+        task.span,
+      ),
     );
   }
 }
