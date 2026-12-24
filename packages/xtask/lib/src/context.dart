@@ -13,10 +13,9 @@ import 'exit_codes.dart';
 
 /// A job the project implements in Dart, named by a task's `do:` key.
 ///
-/// The file cannot branch, which pushes logic here deliberately: the file
-/// cannot branch, so a task that needs a condition becomes one of these
-/// instead. It is ordinary Dart — testable, typed, debuggable — and free to do
-/// whatever it needs.
+/// The file cannot branch, which pushes logic here deliberately: a task that
+/// needs a condition becomes one of these instead. It is ordinary Dart —
+/// testable, typed, debuggable — and free to do whatever it needs.
 typedef Verb = Future<int> Function(VerbContext context);
 
 /// What a program answered and what it wrote, each stream whole — for a verb

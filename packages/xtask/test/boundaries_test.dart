@@ -78,10 +78,10 @@ void main() {
     //
     // `bin/xtask.dart` is the installed entry point, and hands `stderr` to the
     // hand-over to a project's own entry (`project_entry.dart`) for its one
-    // refusal, as `lib/xtask.dart` hands it to the engine: the terminal is
-    // still chosen in exactly the places a process starts.
+    // refusal, as `terminal_writer.dart` wraps both streams for the engine:
+    // the terminal is still chosen nowhere else.
     const allowed = {
-      'lib/xtask.dart',
+      'lib/src/terminal_writer.dart',
       'lib/src/process.dart',
       'bin/xtask.dart',
     };

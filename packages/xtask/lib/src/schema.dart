@@ -271,6 +271,8 @@ const _globSet = <String, Map<String, Object?>>{
   'produced-by': {
     'type': 'string',
     'minLength': 1,
+    // Not blank: it names a task, and the parser says so.
+    'pattern': r'\S',
     'description':
         "The task that makes this set's members. A set is read when the task "
         'naming it is about to run, so `--validate` and `--dry-run` see a '

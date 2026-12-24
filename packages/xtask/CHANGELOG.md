@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- The schema refuses a `produced-by:` of blanks only, as the parser does.
+
 - `--check-ci` counts a step with a redirection (`xtask check >>
   "$GITHUB_STEP_SUMMARY"`, `> log.txt`, `2>&1`, `< in.txt`) as running its gate
   set, instead of refusing `>>` and the file name as extra task names.

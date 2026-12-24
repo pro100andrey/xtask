@@ -147,6 +147,93 @@ tasks:
     });
   });
 
+  group('TaskInfo', () {
+    test('answers for every key a task may carry', () {
+      // Each key with what reads it back, and with a task below that sets it:
+      // a key the parser takes and nothing here reads is a key a project's
+      // entry cannot see.
+      final getters = <String, Object? Function(TaskInfo)>{
+        'desc': (task) => task.desc,
+        'run': (task) => task.run,
+        'do': (task) => task.verb,
+        'args': (task) => task.args,
+        'all': (task) => task.all,
+        'each': (task) => task.each,
+        'in': (task) => task.workingDirectory,
+        'env': (task) => task.env,
+        'env-required': (task) => task.envRequired,
+        'env-unset': (task) => task.envUnset,
+        'env-paths': (task) => task.envPaths,
+        'needs': (task) => task.needs,
+        'then': (task) => task.then,
+        'gate': (task) => task.gate,
+        'serial': (task) => task.serial,
+        'interruptible': (task) => task.interruptible,
+        'exclusive': (task) => task.exclusive,
+        'alone': (task) => task.alone,
+        'interactive': (task) => task.interactive,
+        'platforms': (task) => task.platforms,
+        'timeout': (task) => task.timeout,
+        'unchanged': (task) => task.unchanged,
+      };
+      expect(getters.keys, unorderedEquals(taskKeys));
+
+      writeFile(r'''
+version: 1
+gates: [check]
+sets:
+  pkgs: [packages/a]
+  flags: {values: [--fast]}
+tasks:
+  each:
+    desc: one per member
+    gate: [check]
+    args: [--output=none, $each]
+    env: {MODE: strict}
+    env-required: [CI]
+    env-unset: [TEMP]
+    env-paths: {CACHE: .dart_tool}
+    exclusive: [repo]
+    platforms: [linux]
+    each: pkgs
+    serial: true
+    timeout: 30
+    unchanged: pkgs
+    run: [dart, format]
+  all:
+    desc: all at once
+    alone: true
+    all: flags
+    in: packages/a
+    interruptible: true
+    run: [dart, analyze, $all]
+  verb:
+    desc: a verb
+    do: remove
+  server:
+    desc: interactive
+    interactive: true
+    needs: [each]
+    then: [verb]
+    run: [dart, run]
+''');
+      final tasks = readTaskFile(workingDirectory: root.path).tasks.values;
+      for (final MapEntry(:key, value: read) in getters.entries) {
+        final said = tasks
+            .map(read)
+            .where(
+              (value) => switch (value) {
+                null || false => false,
+                final List<Object?> list => list.isNotEmpty,
+                final Map<Object?, Object?> map => map.isNotEmpty,
+                _ => true,
+              },
+            );
+        expect(said, isNotEmpty, reason: key);
+      }
+    });
+  });
+
   group('readTaskFile and planMembers', () {
     test(
       'returns immutable metadata matching xtask.yaml from subdirectories',

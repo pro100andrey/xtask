@@ -4,8 +4,8 @@
 /// One module, because the pieces cannot be read apart: which unit holds a
 /// place, whose output is collected, and when the run has given up are one
 /// story told from the walk down to the process. What the walk shares with
-/// nothing else — a place, a token, the fact of having given up — is
-/// `budget.dart`; the one part that knows what a signal is, is
+/// nothing else — a place, a token, the fact of having given up, a signal
+/// received — is `budget.dart`; what starts a process and stops one is
 /// `process.dart`.
 library;
 

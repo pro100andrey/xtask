@@ -46,6 +46,9 @@ abstract final class ExitCode {
 /// What an [ExitCode.continuationFailed] run prints: that [body] finished,
 /// and that [continuation], failing after it, does not undo that.
 ///
+/// Exported for a project that wraps `runXtask` and reads what a run printed,
+/// or says the same of a continuation of its own.
+///
 /// **Both names, and nothing about what they were.** This was one fixed
 /// sentence — "the upload took place" — lifted from the Makefile of the
 /// project that asked for `then:`, and it was printed after every `then:`

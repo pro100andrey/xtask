@@ -1,8 +1,8 @@
 /// What the tasks of one run share, which the plan cannot say.
 ///
-/// Three facts, and none of them is an edge in the graph: how many units may
-/// be in flight, which named things only one task may hold at a time, and
-/// whether the run has already decided the answer.
+/// Four facts, and none of them is an edge in the graph: how many units may
+/// be in flight, which named things only one task may hold at a time, whether
+/// the run has already decided the answer, and whether a signal has ended it.
 library;
 
 import 'dart:async';
@@ -164,9 +164,6 @@ final class Interruption {
 
   /// The signal received, or null while there has been none.
   ({int number, String name})? get signal => _signal;
-
-  /// Whether an `interactive: true` task currently owns the terminal.
-  bool get isInteractive => _interactiveDepth > 0;
 
   /// Marks an interactive child process as active so `SIGINT` is left for the
   /// child rather than stopping the engine.

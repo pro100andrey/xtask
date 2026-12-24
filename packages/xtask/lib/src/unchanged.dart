@@ -49,7 +49,7 @@ String? unchangedRefusal(Task task, Map<String, NamedSet> sets) {
 /// `empty` is kept rather than thrown, because a set the run is about to
 /// fill is empty before it and that is a change, not a mistake. Only a set
 /// empty before AND after has nothing to compare.
-typedef Reach = ({List<String> members, EmptySetException? empty});
+typedef SetReach = ({List<String> members, EmptySetException? empty});
 
 /// What [task]'s `unchanged:` set reaches when the run begins, or why it
 /// cannot be compared.
@@ -68,7 +68,7 @@ typedef Reach = ({List<String> members, EmptySetException? empty});
 /// into it and 2 where it did not.
 ///
 /// Throws [RunFailure].
-Reach unchangedReach(
+SetReach unchangedReach(
   SetExpander expander,
   Task task,
   Map<String, NamedSet> sets,
@@ -90,7 +90,7 @@ Reach unchangedReach(
 /// The members of set [name], for [task]: an empty set kept, anything else
 /// the set refuses thrown as the task's [RunFailure], since a set that cannot
 /// be expanded stops a task wherever it is read.
-Reach _reach(SetExpander expander, Task task, String name, NamedSet set) {
+SetReach _reach(SetExpander expander, Task task, String name, NamedSet set) {
   try {
     return (members: expander.expand(name, set), empty: null);
   } on EmptySetException catch (problem) {
@@ -105,7 +105,7 @@ Reach _reach(SetExpander expander, Task task, String name, NamedSet set) {
 
 /// Every file a set reaches, by its path from the root, with its bytes.
 ///
-/// [empty] is the set's own refusal when it had no members — see [Reach].
+/// [empty] is the set's own refusal when it had no members — see [SetReach].
 final class Holding {
   const Holding(this.files, {this.empty});
 
@@ -131,7 +131,7 @@ Holding holding(
   Task task,
   String name,
   NamedSet set, {
-  Reach? reach,
+  SetReach? reach,
 }) {
   final (:members, :empty) = reach ?? _reach(expander, task, name, set);
   if (empty != null) {
