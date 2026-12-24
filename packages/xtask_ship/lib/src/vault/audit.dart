@@ -34,6 +34,33 @@ final class CertAuditFinding {
     required this.remaining,
   });
 
+  /// The finding for the artifact at [path] as of [now].
+  ///
+  /// An [metadata] that expires within [warnBefore] is
+  /// [CertHealthStatus.expiringSoon]; one that is not [active] is
+  /// [CertHealthStatus.invalid] until it has expired.
+  factory CertAuditFinding.evaluate({
+    required String path,
+    required CertMetadata metadata,
+    required DateTime now,
+    required Duration warnBefore,
+    bool active = true,
+  }) {
+    final (status, remaining) = expiryStatus(
+      metadata.expiresAt,
+      now,
+      warnBefore,
+    );
+    return CertAuditFinding(
+      path: path,
+      metadata: metadata,
+      status: status != CertHealthStatus.expired && !active
+          ? CertHealthStatus.invalid
+          : status,
+      remaining: remaining,
+    );
+  }
+
   /// Vault-relative path (or portal URI) of the audited artifact.
   final String path;
 
@@ -55,9 +82,17 @@ final class CertAuditFinding {
 
 /// Aggregate expiration audit report across a [CertVault].
 final class CertAuditReport {
-  /// Creates a [CertAuditReport] wrapping an immutable copy of [findings].
+  /// Creates a [CertAuditReport] of [findings], the worst first and those of
+  /// one status by path.
   CertAuditReport(List<CertAuditFinding> findings)
-    : findings = List.unmodifiable(findings);
+    : findings = List.unmodifiable(
+        <CertAuditFinding>[...findings]..sort((a, b) {
+          final severity = _severityOrder(
+            a.status,
+          ).compareTo(_severityOrder(b.status));
+          return severity != 0 ? severity : a.path.compareTo(b.path);
+        }),
+      );
 
   /// All audited findings.
   final List<CertAuditFinding> findings;
@@ -159,7 +194,27 @@ final class CertAuditReport {
   }
 }
 
-int severityOrder(CertHealthStatus status) => switch (status) {
+/// Where a certificate that expires at [expiresAt] stands at [now], and how
+/// long it has left; one with no date is valid.
+(CertHealthStatus, Duration?) expiryStatus(
+  DateTime? expiresAt,
+  DateTime now,
+  Duration warnBefore,
+) {
+  if (expiresAt == null) {
+    return (CertHealthStatus.valid, null);
+  }
+  final remaining = expiresAt.toUtc().difference(now);
+  if (remaining <= Duration.zero) {
+    return (CertHealthStatus.expired, remaining);
+  }
+  if (remaining <= warnBefore) {
+    return (CertHealthStatus.expiringSoon, remaining);
+  }
+  return (CertHealthStatus.valid, remaining);
+}
+
+int _severityOrder(CertHealthStatus status) => switch (status) {
   CertHealthStatus.expired => 0,
   CertHealthStatus.invalid => 1,
   CertHealthStatus.expiringSoon => 2,

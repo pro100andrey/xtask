@@ -10,6 +10,7 @@ import '../apple_provisioning.dart';
 import '../cert_vault.dart';
 import '../crypto.dart';
 import '../secret.dart';
+import '../vault/audit.dart' show expiryStatus;
 import 'config.dart';
 
 final class VaultEntry {
@@ -335,12 +336,8 @@ VaultEntry? findVaultProfile(
 }
 
 bool isExpired(DateTime? expiresAt, DateTime now) =>
-    expiresAt != null && !expiresAt.toUtc().isAfter(now);
+    expiryStatus(expiresAt, now, Duration.zero).$1 == CertHealthStatus.expired;
 
-bool isExpiringSoon(DateTime? expiresAt, DateTime now, Duration warnBefore) {
-  if (expiresAt == null) {
-    return false;
-  }
-  final remaining = expiresAt.toUtc().difference(now);
-  return remaining > Duration.zero && remaining <= warnBefore;
-}
+bool isExpiringSoon(DateTime? expiresAt, DateTime now, Duration warnBefore) =>
+    expiryStatus(expiresAt, now, warnBefore).$1 ==
+    CertHealthStatus.expiringSoon;

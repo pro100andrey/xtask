@@ -408,46 +408,15 @@ final class CertVault {
     }
     final current = (now ?? DateTime.now)().toUtc();
     final entries = await listMetadata(platform: platform);
-    final findings = <CertAuditFinding>[];
-    for (final MapEntry(key: path, value: metadata) in entries.entries) {
-      final expiresAt = metadata.expiresAt?.toUtc();
-      if (expiresAt == null) {
-        findings.add(
-          CertAuditFinding(
-            path: path,
-            metadata: metadata,
-            status: CertHealthStatus.valid,
-            remaining: null,
-          ),
-        );
-        continue;
-      }
-      final remaining = expiresAt.difference(current);
-      final status = remaining <= Duration.zero
-          ? CertHealthStatus.expired
-          : remaining <= warnBefore
-          ? CertHealthStatus.expiringSoon
-          : CertHealthStatus.valid;
-      findings.add(
-        CertAuditFinding(
+    return CertAuditReport([
+      for (final MapEntry(key: path, value: metadata) in entries.entries)
+        CertAuditFinding.evaluate(
           path: path,
           metadata: metadata,
-          status: status,
-          remaining: remaining,
+          now: current,
+          warnBefore: warnBefore,
         ),
-      );
-    }
-
-    findings.sort((a, b) {
-      final severityCompare = severityOrder(
-        a.status,
-      ).compareTo(severityOrder(b.status));
-      if (severityCompare != 0) {
-        return severityCompare;
-      }
-      return a.path.compareTo(b.path);
-    });
-    return CertAuditReport(findings);
+    ]);
   }
 
   /// Never exposes the vault passphrase.

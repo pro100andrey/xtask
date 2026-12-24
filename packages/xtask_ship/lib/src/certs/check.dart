@@ -168,13 +168,10 @@ Future<int> checkCertificates(
             ];
           }
           for (final cert in liveCerts) {
-            final (status, remaining) = _evaluateExpiry(
-              cert.expirationDate,
-              currentTime,
-              config.warnBeforeExpiry,
-            );
             allFindings.add(
-              CertAuditFinding(
+              CertAuditFinding.evaluate(
+                now: currentTime,
+                warnBefore: config.warnBeforeExpiry,
                 path: 'asc://certificates/${cert.id}',
                 metadata: CertMetadata(
                   id: cert.id,
@@ -188,25 +185,15 @@ Future<int> checkCertificates(
                   expiresAt: cert.expirationDate,
                   extra: {'certificateType': cert.rawCertificateType},
                 ),
-                status: status,
-                remaining: remaining,
               ),
             );
           }
 
           for (final profile in liveProfiles) {
-            final (expiryStatus, remaining) = _evaluateExpiry(
-              profile.expirationDate,
-              currentTime,
-              config.warnBeforeExpiry,
-            );
-            final status = expiryStatus == CertHealthStatus.expired
-                ? CertHealthStatus.expired
-                : !profile.isActive
-                ? CertHealthStatus.invalid
-                : expiryStatus;
             allFindings.add(
-              CertAuditFinding(
+              CertAuditFinding.evaluate(
+                now: currentTime,
+                warnBefore: config.warnBeforeExpiry,
                 path: 'asc://profiles/${profile.id}',
                 metadata: CertMetadata(
                   id: profile.id,
@@ -221,8 +208,7 @@ Future<int> checkCertificates(
                     'uuid': profile.uuid,
                   },
                 ),
-                status: status,
-                remaining: remaining,
+                active: profile.isActive,
               ),
             );
           }
@@ -235,16 +221,6 @@ Future<int> checkCertificates(
         sleep: sleep,
       );
     }
-
-    allFindings.sort((a, b) {
-      final severityCompare = _auditSeverity(
-        a.status,
-      ).compareTo(_auditSeverity(b.status));
-      if (severityCompare != 0) {
-        return severityCompare;
-      }
-      return a.path.compareTo(b.path);
-    });
 
     final report = CertAuditReport(allFindings);
     for (final line in report.formatTable().split('\n')) {
@@ -270,28 +246,3 @@ Future<int> checkCertificates(
     return ExitCode.invalidFile;
   }
 }
-
-(CertHealthStatus, Duration?) _evaluateExpiry(
-  DateTime? expiresAt,
-  DateTime now,
-  Duration warnBefore,
-) {
-  if (expiresAt == null) {
-    return (CertHealthStatus.valid, null);
-  }
-  final remaining = expiresAt.toUtc().difference(now);
-  if (remaining <= Duration.zero) {
-    return (CertHealthStatus.expired, remaining);
-  }
-  if (remaining <= warnBefore) {
-    return (CertHealthStatus.expiringSoon, remaining);
-  }
-  return (CertHealthStatus.valid, remaining);
-}
-
-int _auditSeverity(CertHealthStatus status) => switch (status) {
-  CertHealthStatus.expired => 0,
-  CertHealthStatus.invalid => 1,
-  CertHealthStatus.expiringSoon => 2,
-  CertHealthStatus.valid => 3,
-};
