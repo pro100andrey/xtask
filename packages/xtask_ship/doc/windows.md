@@ -45,6 +45,21 @@ const msixConfig = MsixConfig(
 );
 ```
 
+`msix:create` cannot express all of `MsixConfig`, so with `dartMsix` the verb
+refuses with `2`, before anything is built:
+
+- `bundleDir`, `description` (the package reads it from `pubspec.yaml`) and
+  `maxOsVersionTested`;
+- an `executable` other than `BINARY_NAME` of `windows/CMakeLists.txt`;
+- an `architecture` other than `x64` and `arm64`;
+- a capability the `msix` package does not know, which it would leave out of
+  the manifest;
+- a `logoPath` that is not a file in the project.
+
+`capabilities`, `logoPath` and `minOsVersion` are passed only when you set
+them; left at their defaults, `msix_config` in your `pubspec.yaml` applies.
+`msix:create` declares `runFullTrust` whether or not you list it.
+
 For the Store, `identityName`, `publisher` and `publisherDisplayName` are the
 values Partner Center shows under **Product identity**. A Flutter project has
 no Store logo: add one at `logoPath` (`Assets\StoreLogo.png` when not given),

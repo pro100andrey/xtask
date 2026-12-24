@@ -37,6 +37,15 @@ void main() {
     capabilities: ['runFullTrust', 'internetClient', 'documentsLibrary'],
   );
 
+  // The same app as [baseStoreConfig], limited to what `msix:create` can take.
+  const dartMsixConfig = MsixConfig(
+    identityName: 'Acme.MyApp',
+    publisher: 'CN=Acme & Co, O="Acme <Dev>"',
+    displayName: 'My App & Friends',
+    publisherDisplayName: "Acme's Studio",
+    executable: 'my_app.exe',
+  );
+
   setUp(() {
     root = Directory.systemTemp.createTempSync('xtask_ship_win_build_root_');
     kitsRoot = Directory.systemTemp.createTempSync(
@@ -127,6 +136,12 @@ void main() {
       ),
     ]);
     return file;
+  }
+
+  void writeBinaryName(String name) {
+    File(p.join(root.path, 'windows', 'CMakeLists.txt'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('set(BINARY_NAME "$name")\n');
   }
 
   group('generateAppxManifestXml', () {
@@ -952,10 +967,11 @@ void main() {
     test(
       'MsixPackagingTool.dartMsix invokes dart run msix:create with --store',
       () async {
+        writeBinaryName('my_app');
         final ran = <List<String>>[];
         final outPath = p.join(root.path, 'dist', 'app_store.msix');
         final xml = generateAppxManifestXml(
-          baseStoreConfig,
+          dartMsixConfig,
           const AppVersion(versionName: '2.1.0', buildNumber: 9),
         );
 
@@ -970,7 +986,7 @@ void main() {
 
         final file = await buildWindowsMsix(
           ctx,
-          config: baseStoreConfig,
+          config: dartMsixConfig,
           outputPath: outPath,
           version: const AppVersion(versionName: '2.1.0', buildNumber: 9),
           runFlutterBuild: false,
@@ -992,13 +1008,13 @@ void main() {
           '--version',
           '2.1.0.0',
           '--identity-name',
-          baseStoreConfig.identityName,
+          dartMsixConfig.identityName,
           '--publisher',
-          baseStoreConfig.publisher,
+          dartMsixConfig.publisher,
           '--display-name',
-          baseStoreConfig.displayName,
+          dartMsixConfig.displayName,
           '--publisher-display-name',
-          baseStoreConfig.publisherDisplayName,
+          dartMsixConfig.publisherDisplayName,
           '--architecture',
           'x64',
           '--store',
@@ -1019,6 +1035,7 @@ void main() {
           architecture: 'X64',
           forMicrosoftStore: false,
         );
+        writeBinaryName('my_app');
         final ran = <List<String>>[];
         final calls = <_CapturedCall>[];
         final outPath = p.join(root.path, 'dist', 'app_sideload.msix');
@@ -1087,6 +1104,188 @@ void main() {
         ]);
       },
     );
+
+    test(
+      'MsixPackagingTool.dartMsix passes the capabilities, logo and minimum '
+      'OS version the config sets',
+      () async {
+        const config = MsixConfig(
+          identityName: 'Acme.MyApp',
+          publisher: 'CN=Acme',
+          displayName: 'My App',
+          publisherDisplayName: 'Acme',
+          executable: 'My_App.exe',
+          logoPath: 'assets/logo.png',
+          capabilities: [
+            'runFullTrust',
+            ' internetClient ',
+            'rescap:broadFileSystemAccess',
+            'uap:documentsLibrary',
+            'device:microphone',
+          ],
+          minOsVersion: '10.0.19041.0',
+        );
+        writeBinaryName('my_app');
+        File(p.join(root.path, 'assets', 'logo.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1]);
+        final ran = <List<String>>[];
+        final ctx = makeContext(
+          tools: {'dart': 'dart.exe'},
+          onRun: (argv, cwd) async {
+            ran.add(argv);
+            writeFakeMsix(
+              'app.msix',
+              generateAppxManifestXml(
+                config,
+                const AppVersion(versionName: '1.0.0', buildNumber: 1),
+              ),
+            );
+            return ExitCode.success;
+          },
+        );
+
+        await buildWindowsMsix(
+          ctx,
+          config: config,
+          outputPath: 'app.msix',
+          version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+          runFlutterBuild: false,
+          packagingTool: MsixPackagingTool.dartMsix,
+          host: winHost,
+        );
+
+        String valueOf(String option) =>
+            ran.single[ran.single.indexOf(option) + 1];
+        expect(
+          valueOf('--capabilities'),
+          'runFullTrust,internetClient,broadFileSystemAccess,'
+          'documentsLibrary,microphone',
+        );
+        expect(valueOf('--logo-path'), r'assets\logo.png');
+        expect(valueOf('--os-min-version'), '10.0.19041.0');
+      },
+    );
+
+    MsixConfig withField({
+      String executable = 'my_app.exe',
+      String architecture = 'x64',
+      String? logoPath,
+      String? description,
+      List<String> capabilities = const ['runFullTrust'],
+      String maxOsVersionTested = '10.0.22621.0',
+    }) => MsixConfig(
+      identityName: 'Acme.MyApp',
+      publisher: 'CN=Acme',
+      displayName: 'My App',
+      publisherDisplayName: 'Acme',
+      executable: executable,
+      architecture: architecture,
+      logoPath: logoPath,
+      description: description,
+      capabilities: capabilities,
+      maxOsVersionTested: maxOsVersionTested,
+    );
+
+    for (final (name, field, config, bundle, binaryName) in [
+      (
+        'description',
+        'MsixConfig.description',
+        withField(description: 'Fast'),
+        null,
+        'my_app',
+      ),
+      (
+        'maxOsVersionTested',
+        'MsixConfig.maxOsVersionTested',
+        withField(maxOsVersionTested: '10.0.26100.0'),
+        null,
+        'my_app',
+      ),
+      (
+        'x86',
+        'MsixConfig.architecture',
+        withField(architecture: 'x86'),
+        null,
+        'my_app',
+      ),
+      (
+        'an unknown capability',
+        'MsixConfig.capabilities',
+        withField(capabilities: ['runFullTrust', 'internetclient']),
+        null,
+        'my_app',
+      ),
+      (
+        'a capability under another namespace',
+        'MsixConfig.capabilities',
+        withField(capabilities: ['rescap:internetClient']),
+        null,
+        'my_app',
+      ),
+      (
+        'a logo that is not in the project',
+        'MsixConfig.logoPath',
+        withField(logoPath: 'assets/missing.png'),
+        null,
+        'my_app',
+      ),
+      (
+        'another executable',
+        'MsixConfig.executable',
+        withField(executable: 'bin/other.exe'),
+        null,
+        'my_app',
+      ),
+      (
+        'a project without BINARY_NAME',
+        'MsixConfig.executable',
+        withField(),
+        null,
+        null,
+      ),
+      ('bundleDir', 'bundleDir', withField(), 'bundle', 'my_app'),
+    ]) {
+      test(
+        'MsixPackagingTool.dartMsix refuses $name before anything is built',
+        () async {
+          if (binaryName != null) {
+            writeBinaryName(binaryName);
+          }
+          final ran = <List<String>>[];
+          final ctx = makeContext(
+            tools: {'dart': 'dart.exe', 'flutter': 'flutter.bat'},
+            onRun: (argv, cwd) async {
+              ran.add(argv);
+              return ExitCode.success;
+            },
+          );
+
+          await expectLater(
+            buildWindowsMsix(
+              ctx,
+              config: config,
+              outputPath: 'app.msix',
+              version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+              bundleDir: bundle,
+              runFlutterBuild: true,
+              packagingTool: MsixPackagingTool.dartMsix,
+              host: winHost,
+            ),
+            throwsA(
+              isA<ShipException>()
+                  .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(contains(field), contains('makeAppx')),
+                  ),
+            ),
+          );
+          expect(ran, isEmpty);
+        },
+      );
+    }
   });
 
   group('buildWindowsInstaller & windowsBuildInstaller', () {

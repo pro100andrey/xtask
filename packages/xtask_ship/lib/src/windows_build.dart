@@ -29,6 +29,11 @@ final _wixArchitecturePattern = RegExp(
   caseSensitive: false,
 );
 final _windowsDrivePrefix = RegExp('^[A-Za-z]:');
+// The same expression `msix:create` finds the executable with.
+final _cmakeBinaryNamePattern = RegExp(
+  r'set\s*\(\s*BINARY_NAME\s+"([^"]+)"\s*\)',
+  caseSensitive: false,
+);
 final _xmlCommentPattern = RegExp('<!--.*?-->', dotAll: true);
 final _identityTagPattern = RegExp(
   r'''<Identity(?=\s|/?>)((?:"[^"]*"|'[^']*'|[^>"'])*)/?>''',
@@ -113,6 +118,162 @@ const _deviceCapabilities = <String>{
   'usb',
   'webcam',
   'wiFiControl',
+};
+
+// The capability names `msix:create` knows (`lib/src/capabilities.dart` of the
+// `msix` package, 3.18.0), by the prefix that stands for the element it writes.
+// It drops any other name from the manifest without a word.
+const _msixPackageCapabilities = <String, Set<String>>{
+  '': {
+    'internetClient',
+    'internetClientServer',
+    'privateNetworkClientServer',
+    'codeGeneration',
+    'allJoyn',
+    'backgroundMediaPlayback',
+    'remoteSystem',
+    'spatialPerception',
+    'globalMediaControl',
+    'graphicsCapture',
+    'graphicsCaptureWithoutBorder',
+    'graphicsCaptureProgrammatic',
+    'lowLevelDevices',
+    'systemManagement',
+    'recordedCallsFolder',
+  },
+  'uap': {
+    'musicLibrary',
+    'picturesLibrary',
+    'videosLibrary',
+    'removableStorage',
+    'appointments',
+    'contacts',
+    'phoneCall',
+    'userAccountInformation',
+    'voipCall',
+    'objects3D',
+    'chat',
+    'blockedChatMessages',
+    'enterpriseAuthentication',
+    'sharedUserCertificates',
+    'documentsLibrary',
+  },
+  'rescap': {
+    'enterpriseDataPolicy',
+    'appCaptureSettings',
+    'cellularDeviceControl',
+    'cellularDeviceIdentity',
+    'cellularMessaging',
+    'deviceUnlock',
+    'dualSimTiles',
+    'enterpriseDeviceLockdown',
+    'inputInjectionBrokered',
+    'inputObservation',
+    'inputSuppression',
+    'networkingVpnProvider',
+    'packageManagement',
+    'packageQuery',
+    'screenDuplication',
+    'userPrincipalName',
+    'walletSystem',
+    'locationHistory',
+    'confirmAppClose',
+    'phoneCallHistory',
+    'appointmentsSystem',
+    'chatSystem',
+    'contactsSystem',
+    'email',
+    'emailSystem',
+    'phoneCallHistorySystem',
+    'smsSend',
+    'userDataSystem',
+    'previewStore',
+    'firstSignInSettings',
+    'teamEditionExperience',
+    'remotePassportAuthentication',
+    'previewUiComposition',
+    'secureAssessment',
+    'networkConnectionManagerProvisioning',
+    'networkDataPlanProvisioning',
+    'slapiQueryLicenseValue',
+    'extendedBackgroundTaskTime',
+    'extendedExecutionBackgroundAudio',
+    'extendedExecutionCritical',
+    'extendedExecutionUnconstrained',
+    'deviceManagementDmAccount',
+    'deviceManagementFoundation',
+    'deviceManagementWapSecurityPolicies',
+    'deviceManagementEmailAccount',
+    'packagePolicySystem',
+    'gameList',
+    'xboxAccessoryManagement',
+    'cortanaSpeechAccessory',
+    'accessoryManager',
+    'interopServices',
+    'inputForegroundObservation',
+    'oemDeployment',
+    'oemPublicDirectory',
+    'appLicensing',
+    'locationSystem',
+    'userDataAccountsProvider',
+    'previewPenWorkspace',
+    'secondaryAuthenticationFactor',
+    'storeLicenseManagement',
+    'userSystemId',
+    'targetedContent',
+    'uiAutomation',
+    'gameBarServices',
+    'appCaptureServices',
+    'appBroadcastServices',
+    'audioDeviceConfiguration',
+    'backgroundMediaRecording',
+    'previewInkWorkspace',
+    'startScreenManagement',
+    'cortanaPermissions',
+    'allAppMods',
+    'expandedResources',
+    'protectedApp',
+    'gameMonitor',
+    'appDiagnostics',
+    'devicePortalProvider',
+    'enterpriseCloudSSO',
+    'backgroundVoIP',
+    'oneProcessVoIP',
+    'developmentModeNetwork',
+    'broadFileSystemAccess',
+    'smbios',
+    'runFullTrust',
+    'allowElevation',
+    'teamEditionDeviceCredential',
+    'teamEditionView',
+    'cameraProcessingExtension',
+    'networkDataUsageManagement',
+    'phoneLineTransportManagement',
+    'unvirtualizedResources',
+    'modifiableApp',
+    'packageWriteRedirectionCompatibilityShim',
+    'customInstallActions',
+    'packagedServices',
+    'localSystemServices',
+    'backgroundSpatialPerception',
+  },
+  'device': {
+    'location',
+    'microphone',
+    'proximity',
+    'webcam',
+    'usb',
+    'humaninterfacedevice',
+    'pointOfService',
+    'bluetooth',
+    'wiFiControl',
+    'radios',
+    'optical',
+    'activity',
+    'serialcommunication',
+    'gazeInput',
+    'lowLevel',
+  },
 };
 
 /// Metadata inspected from a built Windows release artifact by
@@ -406,6 +567,13 @@ Future<File> buildWindowsMsix(
   }
 
   final shouldRunFlutter = runFlutterBuild ?? (bundleDir == null);
+  final dartMsixOptions = packagingTool == MsixPackagingTool.dartMsix
+      ? _dartMsixOptions(
+          config,
+          projectDir: resolvedProjectDir,
+          bundleDir: bundleDir,
+        )
+      : const <String>[];
 
   if (packagingTool == MsixPackagingTool.makeAppx) {
     final makeAppxPath = locateWindowsSdkTool(
@@ -555,6 +723,7 @@ Future<File> buildWindowsMsix(
       config.publisherDisplayName.trim(),
       '--architecture',
       normalizedArch,
+      ...dartMsixOptions,
       if (config.forMicrosoftStore) '--store',
       if (!config.forMicrosoftStore && signer != null) ...[
         '--sign-msix',
@@ -1366,6 +1535,129 @@ void _validateMsixConfig(MsixConfig config) {
     'MsixConfig.maxOsVersionTested',
   );
 }
+
+/// The `msix:create` options for the [config] fields it can take, refusing
+/// the fields, and the [bundleDir], that only MakeAppx can honour.
+///
+/// An optional field left at its default is not passed, so `msix_config` in
+/// the project's pubspec still applies to it.
+List<String> _dartMsixOptions(
+  MsixConfig config, {
+  required String projectDir,
+  required String? bundleDir,
+}) {
+  Never refuse(String what) => throw ShipException(
+    '$what. Use `packagingTool: MsixPackagingTool.makeAppx`, which takes it',
+    exitCode: ExitCode.invalidFile,
+  );
+
+  const defaults = MsixConfig(
+    identityName: '',
+    publisher: '',
+    displayName: '',
+    publisherDisplayName: '',
+    executable: '',
+  );
+
+  if (bundleDir != null) {
+    refuse(
+      '`msix:create` cannot take `bundleDir`: it packs the Flutter build of '
+      'the project',
+    );
+  }
+  if (config.description?.trim().isNotEmpty ?? false) {
+    refuse(
+      '`msix:create` cannot take `MsixConfig.description`: it reads '
+      '`description` from pubspec.yaml',
+    );
+  }
+  if (config.maxOsVersionTested.trim() != defaults.maxOsVersionTested) {
+    refuse('`msix:create` cannot take `MsixConfig.maxOsVersionTested`');
+  }
+  final architecture = config.architecture.trim().toLowerCase();
+  if (architecture != 'x64' && architecture != 'arm64') {
+    refuse(
+      '`msix:create` takes only x64 or arm64 as `MsixConfig.architecture`, '
+      'not `${config.architecture}`',
+    );
+  }
+
+  // `msix:create` has no option for the executable: it takes BINARY_NAME.
+  final cmake = File(p.join(projectDir, 'windows', 'CMakeLists.txt'));
+  final binaryName = cmake.existsSync()
+      ? _cmakeBinaryNamePattern.firstMatch(cmake.readAsStringSync())?.group(1)
+      : null;
+  final executable = _validateAndNormalizeMsixRelativePath(
+    config.executable,
+    fieldName: 'MsixConfig.executable',
+  );
+  final found = binaryName == null
+      ? 'which was not found'
+      : 'here `$binaryName.exe`';
+  if (binaryName == null ||
+      executable.toLowerCase() != '$binaryName.exe'.toLowerCase()) {
+    refuse(
+      '`msix:create` cannot take `MsixConfig.executable`: it uses BINARY_NAME '
+      'of `windows/CMakeLists.txt`, $found',
+    );
+  }
+
+  final options = <String>[];
+
+  if (!_sameStrings(config.capabilities, defaults.capabilities)) {
+    final names = [
+      for (final capability in config.capabilities)
+        _msixPackageCapabilityName(capability.trim()) ??
+            refuse(
+              '`msix:create` cannot take `$capability` of '
+              '`MsixConfig.capabilities`: it would leave it out of the '
+              'manifest',
+            ),
+    ];
+    if (names.isNotEmpty) {
+      options.addAll(['--capabilities', names.join(',')]);
+    }
+  }
+
+  if (config.logoPath case final raw? when raw.trim().isNotEmpty) {
+    final logo = _validateAndNormalizeMsixRelativePath(
+      raw,
+      fieldName: 'MsixConfig.logoPath',
+    );
+    _validateOptionValue(logo, label: 'MsixConfig.logoPath');
+    // Unlike MakeAppx, `msix:create` reads it from the project only.
+    final source = p.joinAll([projectDir, ...logo.split(r'\')]);
+    if (!File(source).existsSync()) {
+      refuse(
+        '`MsixConfig.logoPath` `$raw` is not a file in the project, the only '
+        'place `msix:create` reads it from',
+      );
+    }
+    options.addAll(['--logo-path', logo]);
+  }
+
+  final minOsVersion = config.minOsVersion.trim();
+  if (minOsVersion != defaults.minOsVersion) {
+    options.addAll(['--os-min-version', minOsVersion]);
+  }
+  return options;
+}
+
+/// [capability] as `msix:create` spells it, or `null` when that package would
+/// not declare the element it asks for.
+String? _msixPackageCapabilityName(String capability) {
+  final colon = capability.indexOf(':');
+  final prefix = colon < 0 ? null : capability.substring(0, colon);
+  final name = capability.substring(colon + 1).trim();
+  final known = prefix == null
+      ? _msixPackageCapabilities.values.any((names) => names.contains(name))
+      : _msixPackageCapabilities[prefix]?.contains(name) ?? false;
+  return known ? name : null;
+}
+
+bool _sameStrings(List<String> a, List<String> b) =>
+    a.length == b.length &&
+    Iterable<int>.generate(a.length).every((i) => a[i] == b[i]);
 
 String _validateAndNormalizeMsixRelativePath(
   String rawPath, {
