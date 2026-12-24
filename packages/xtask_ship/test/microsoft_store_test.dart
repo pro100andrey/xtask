@@ -1747,6 +1747,33 @@ void main() {
       );
     });
 
+    test('says how to name the version of changelog notes when there is no '
+        'pubspec to read it from', () async {
+      final store = fakeStore();
+      await expectLater(
+        uploadToMicrosoftStore(
+          makeContext(),
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+            releaseNotes: ChangelogReleaseNotes(),
+          ),
+          packagePath: writeSampleMsix('app.msix').path,
+          transport: checked(store.transport),
+        ),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('requires `version`'), contains('pubspec.yaml')),
+              ),
+        ),
+      );
+      expect(store.calls, isEmpty);
+    });
+
     test('answers 4 and keeps the submission when Ctrl-C meets the wait '
         'between two status reads', () async {
       final store = fakeStore();

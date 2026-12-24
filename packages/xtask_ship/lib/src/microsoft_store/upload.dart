@@ -14,7 +14,6 @@ import '../polling.dart';
 import '../release_notes.dart';
 import '../secret.dart';
 import '../ship_verb.dart';
-import '../version.dart';
 import '../windows/msix_manifest.dart';
 import '../windows_config.dart';
 import '../zip.dart';
@@ -166,18 +165,11 @@ Future<_SubmissionPlan> _planSubmission(
 
   LocalizedNotes? loadedNotes;
   if (target.releaseNotes case final notesSource?) {
-    final effectiveVersion = _resolveNotesVersion(
+    loadedNotes = await loadStoreReleaseNotes(
       context,
       notesSource,
-      version: version,
-    );
-    loadedNotes = await loadReleaseNotes(
-      context,
-      notesSource,
-      version: effectiveVersion,
-    );
-    assertValidReleaseNotes(
-      loadedNotes,
+      version: version ?? '',
+      versionFromPubspec: true,
       maxChars: microsoftStoreReleaseNotesMaxChars,
       storeName: 'Microsoft Store',
     );
@@ -750,20 +742,6 @@ void _validateTargetOptions(MicrosoftStoreTarget target) {
       );
     }
   }
-}
-
-String _resolveNotesVersion(
-  VerbContext context,
-  ReleaseNotesSource source, {
-  required String? version,
-}) {
-  if (version != null && version.trim().isNotEmpty) {
-    return version.trim();
-  }
-  if (source is ChangelogReleaseNotes) {
-    return AppVersion.fromPubspec(context).versionName;
-  }
-  return '';
 }
 
 String? _findKeyCaseInsensitive(Map<String, Object?> map, String target) {

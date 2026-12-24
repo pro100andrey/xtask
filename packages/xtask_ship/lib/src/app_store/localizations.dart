@@ -18,19 +18,24 @@ Future<LocalizedNotes?> storeNotes(
   required String storeName,
   LocalizedNotes? loaded,
 }) async {
-  final notes =
-      loaded ??
-      (source == null
-          ? null
-          : await loadReleaseNotes(context, source, version: version));
-  if (notes != null) {
+  if (loaded != null) {
     assertValidReleaseNotes(
-      notes,
+      loaded,
       maxChars: appStoreReleaseNotesMaxChars,
       storeName: storeName,
     );
+    return loaded;
   }
-  return notes;
+  if (source == null) {
+    return null;
+  }
+  return loadStoreReleaseNotes(
+    context,
+    source,
+    version: version,
+    maxChars: appStoreReleaseNotesMaxChars,
+    storeName: storeName,
+  );
 }
 
 /// Writes [notes] as the `whatsNew` of the [type] localizations of one

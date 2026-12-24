@@ -10,6 +10,7 @@ import 'package:xtask_kit/xtask_kit.dart' show changelogEntry;
 
 import '_internal.dart';
 import 'secret.dart';
+import 'version.dart';
 
 /// Maximum release-notes length per locale on Google Play.
 const googlePlayReleaseNotesMaxChars = 500;
@@ -141,6 +142,48 @@ Future<LocalizedNotes> loadReleaseNotes(
     for (final MapEntry(:key, :value) in notes.entries) key: value.trim(),
   }),
 };
+
+/// The notes of [source] for one store: loaded, and refused when a locale is
+/// over [maxChars], naming [storeName].
+///
+/// With [versionFromPubspec], a [version] that is missing or blank is read from
+/// the repository's `pubspec.yaml`, which only [ChangelogReleaseNotes] needs.
+Future<LocalizedNotes> loadStoreReleaseNotes(
+  VerbContext context,
+  ReleaseNotesSource source, {
+  required String version,
+  required int maxChars,
+  required String storeName,
+  bool versionFromPubspec = false,
+}) async {
+  var effectiveVersion = version;
+  if (versionFromPubspec) {
+    effectiveVersion = version.trim();
+    if (effectiveVersion.isEmpty && source is ChangelogReleaseNotes) {
+      effectiveVersion = _pubspecVersionName(context);
+    }
+  }
+  final notes = await loadReleaseNotes(
+    context,
+    source,
+    version: effectiveVersion,
+  );
+  assertValidReleaseNotes(notes, maxChars: maxChars, storeName: storeName);
+  return notes;
+}
+
+String _pubspecVersionName(VerbContext context) {
+  try {
+    return AppVersion.fromPubspec(context).versionName;
+  } on ShipException catch (error) {
+    throw ShipException(
+      'ChangelogReleaseNotes requires `version` (or a valid `pubspec.yaml` '
+      'in the repository root): ${error.message}',
+      exitCode: ExitCode.invalidFile,
+      cause: error,
+    );
+  }
+}
 
 /// Validates [notes] against a store's per-locale character limit [maxChars].
 ///

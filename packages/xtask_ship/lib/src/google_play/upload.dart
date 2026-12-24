@@ -14,7 +14,6 @@ import '../platform.dart';
 import '../release_notes.dart';
 import '../secret.dart';
 import '../ship_verb.dart';
-import '../version.dart';
 import '../zip.dart';
 import 'auth.dart';
 import 'client.dart';
@@ -298,18 +297,11 @@ Future<PlayUploadPlan> planPlayUpload(
 
   LocalizedNotes? notes;
   if (target.releaseNotes case final notesSource?) {
-    final notesVersion = _resolveNotesVersion(
-      context,
-      source: notesSource,
-      version: version,
-    );
-    notes = await loadReleaseNotes(
+    notes = await loadStoreReleaseNotes(
       context,
       notesSource,
-      version: notesVersion,
-    );
-    assertValidReleaseNotes(
-      notes,
+      version: version ?? '',
+      versionFromPubspec: true,
       maxChars: googlePlayReleaseNotesMaxChars,
       storeName: 'Google Play',
     );
@@ -805,26 +797,4 @@ String _resolveExistingFilePath(
     );
   }
   return resolved;
-}
-
-String _resolveNotesVersion(
-  VerbContext context, {
-  required ReleaseNotesSource source,
-  required String? version,
-}) {
-  if (version != null && version.trim().isNotEmpty) {
-    return version.trim();
-  }
-  if (source is ChangelogReleaseNotes) {
-    try {
-      return AppVersion.fromPubspec(context).versionName;
-    } on ShipException {
-      throw const ShipException(
-        'ChangelogReleaseNotes requires `version` (or a valid `pubspec.yaml` '
-        'in the repository root)',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  return '';
 }
