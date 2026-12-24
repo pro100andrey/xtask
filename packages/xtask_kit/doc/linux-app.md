@@ -64,8 +64,8 @@ const app = LinuxApp(
 ```
 
 Each is a file or directory at the top of the bundle; one that is not there
-refuses the install. Name the executable among them: that is not checked, and
-without it the link on `PATH` leads nowhere.
+refuses the install. So does a list that leaves out the executable or a file
+`requires:` names: `lib` covers `lib/libapp.so`.
 
 ## What `install` puts
 
@@ -113,14 +113,15 @@ remove but a link left dangling into it.
 
 The install refuses, saying why, off Linux, without `HOME`, when the bundle
 lacks the executable, a file `requires:` names or an entry `contents:` names,
-when the menu entry or an icon is not there, and when `~/.local/bin/<binary>`
-is something other than a link into `~/.local/lib/<binary>` — a file, or a
-link pipx, `uv tool` or another installer made, is somebody else's, and
-replacing it would destroy it. A link into the app's own directory is the earlier
-install's, dangling or not. It refuses as well a `~/.local/lib/<binary>` that
-has no `.xtask_kit` naming the app — an app unpacked there by hand, say —
-rather than replace it whole. Every refusal answers `1`, as does a copy that
-fails; `0` is an app installed.
+when `contents:` leaves out the executable or a required file, when the menu
+entry or an icon is not there, and when `~/.local/bin/<binary>` is something
+other than a link into `~/.local/lib/<binary>` — a file, or a link pipx, `uv
+tool` or another installer made, is somebody else's, and replacing it would
+destroy it. A link into the app's own directory is the earlier install's,
+dangling or not. It refuses as well a `~/.local/lib/<binary>` that has no
+`.xtask_kit` naming the app — an app unpacked there by hand, say — rather than
+replace it whole. Every refusal answers `1`, as does a copy that fails; `0` is
+an app installed.
 
 ## An install from before the kit
 

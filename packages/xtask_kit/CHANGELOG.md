@@ -9,6 +9,10 @@
 
 ### Fixed
 
+- `linuxAppInstall` refuses (`1`, before anything is written) a `contents:`
+  that leaves out the executable or a file `requires:` names, instead of
+  installing the app in part and answering `0`, with a link on `PATH` that
+  leads nowhere where the executable was the one left out.
 - A publish naming a `tag` tags the commit it checked the package against,
   not whatever HEAD is once the registry serves the version.
 - What `tagRelease` would refuse the tag for after the upload — a pattern

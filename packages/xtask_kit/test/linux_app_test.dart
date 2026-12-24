@@ -287,6 +287,58 @@ void main() {
       expect(File(p.join(app, 'demo')).existsSync(), isTrue);
     });
 
+    LinuxApp staging(List<String> contents, {List<String>? requires}) =>
+        LinuxApp(
+          binary: 'demo',
+          applicationId: 'dev.example.demo',
+          bundle: 'build/bundle',
+          desktopEntry: 'packaging/dev.example.demo.desktop',
+          requires: requires ?? _app.requires,
+          contents: contents,
+        );
+
+    for (final (what, contents, missing) in [
+      ('the executable', ['lib', 'data'], 'demo'),
+      ('a file it requires', ['demo', 'data'], 'lib/libapp.so'),
+    ]) {
+      test('refuses contents that leave out $what', () async {
+        bundle();
+
+        expect(
+          await linuxAppInstall(staging(contents))(context()),
+          ExitCode.taskFailed,
+        );
+        expect(said.single, contains('`contents:` leaves out $missing'));
+        expect(home.listSync(), isEmpty);
+      });
+    }
+
+    // Each of these installs what it should, so none is to be refused: the
+    // names are compared as `cp` reads them, not as they are spelt.
+    for (final (contents, requires) in [
+      (['./demo', 'lib/'], ['./lib/libapp.so']),
+      (['.'], ['lib/libapp.so']),
+      (['demo', 'lib/.'], <String>[]),
+      (['demo', 'lib/libapp.so'], <String>[]),
+    ]) {
+      test('takes contents: $contents as cp does', () async {
+        bundle();
+        final app = staging(contents, requires: requires);
+
+        expect(await linuxAppInstall(app)(context()), ExitCode.success);
+        final into = LinuxAppPlaces.of(app, home: home.path).app;
+        expect(File(p.join(into, 'demo')).existsSync(), isTrue);
+      });
+    }
+
+    test('asks nothing of a required file outside the bundle', () async {
+      bundle();
+      final outside = p.join(root.path, 'packaging/icon.png');
+      final app = staging(['demo'], requires: [outside]);
+
+      expect(await linuxAppInstall(app)(context()), ExitCode.success);
+    });
+
     test('takes the icons of a hicolor tree as they are laid out', () async {
       bundle();
       File(p.join(root.path, 'icons/128x128/apps/dev.example.demo.png'))
