@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:xtask/src/admission.dart';
 import 'package:xtask/src/bodies.dart';
 import 'package:xtask/src/budget.dart';
 import 'package:xtask/src/context.dart';
