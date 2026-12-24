@@ -158,6 +158,17 @@ Uint8List _p256PublicKeyFromScalar(BigInt privateScalar) {
   return out;
 }
 
+/// A curve is named by an OID; a SEQUENCE is its parameters written out, which
+/// some tools do and this reader does not take.
+void _refuseSpelledOutCurve(Asn1Element curve) {
+  if (curve.tag == internalTagSequence) {
+    throw const CryptoException(
+      'the EC key spells its curve out instead of naming P-256, which the '
+      '`.p8` Apple gives does not do: use that file as it was downloaded',
+    );
+  }
+}
+
 /// Parsed NIST P-256 (`secp256r1`) EC private key from PKCS#8 or SEC1 DER/PEM.
 final class EcPrivateKey {
   /// Creates an [EcPrivateKey] from [privateScalar] (`1 <= d < n`).
@@ -178,6 +189,7 @@ final class EcPrivateKey {
           throw const CryptoException('Duplicate EC PARAMETERS PEM block');
         }
         final paramElem = parseDer(block.bytes);
+        _refuseSpelledOutCurve(paramElem);
         if (paramElem.tag != internalTagOid) {
           throw const CryptoException(
             'Unsupported EC PARAMETERS format; expected named curve OID',
@@ -246,6 +258,7 @@ final class EcPrivateKey {
           throw const CryptoException('Out-of-order SEC1 ECPrivateKey fields');
         }
         final inner = parseDer(field.value);
+        _refuseSpelledOutCurve(inner);
         final curveOid = derElementToOid(inner);
         if (curveOid != _oidPrime256v1) {
           throw const CryptoException(
@@ -306,6 +319,7 @@ final class EcPrivateKey {
         if (keyOid != _oidEcPublicKey) {
           throw const CryptoException('PKCS#8 key is not an EC key');
         }
+        _refuseSpelledOutCurve(algFields[1]);
         final curveOid = derElementToOid(algFields[1]);
         if (curveOid != _oidPrime256v1) {
           throw const CryptoException(

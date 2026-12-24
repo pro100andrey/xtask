@@ -1101,6 +1101,45 @@ void main() {
         () => EcPrivateKey.fromPem(nonOidParamPem),
         throwsA(isA<CryptoException>()),
       );
+      // A curve spelled out in place of its name, in each place a key has one.
+      final spelledOut = derEncodeSequence(<Uint8List>[
+        derEncodeInteger(BigInt.one),
+      ]);
+      for (final read in <void Function()>[
+        () => EcPrivateKey.fromPkcs8Der(
+          derEncodeSequence(<Uint8List>[
+            derEncodeInteger(BigInt.zero),
+            derEncodeSequence(<Uint8List>[ecOid, spelledOut]),
+            dummyOctets,
+          ]),
+        ),
+        () => EcPrivateKey.fromSec1Der(
+          derEncodeSequence(<Uint8List>[
+            derEncodeInteger(BigInt.one),
+            derEncodeTag(0x04, scalarBytes),
+            derEncodeTag(0xa0, spelledOut),
+          ]),
+        ),
+        () => EcPrivateKey.fromPem(
+          '-----BEGIN EC PARAMETERS-----\n'
+          '${base64.encode(spelledOut)}\n'
+          '-----END EC PARAMETERS-----\n'
+          '$sec1NoCurvePem',
+        ),
+      ]) {
+        expect(
+          read,
+          throwsA(
+            isA<CryptoException>().having(
+              (e) => e.message,
+              'message',
+              'the EC key spells its curve out instead of naming P-256, which '
+                  'the `.p8` Apple gives does not do: use that file as it was '
+                  'downloaded',
+            ),
+          ),
+        );
+      }
       // Duplicate EC PARAMETERS blocks must be rejected.
       final dupParamPem =
           '-----BEGIN EC PARAMETERS-----\n'
