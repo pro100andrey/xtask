@@ -6,15 +6,18 @@ versions synchronized and catch unintended changes to checked-in files.
 ```dart
 const packages = ['packages/my_pkg'];
 
-exitCode = await runXtask(args, verbs: {
-  'check-versions': checkVersions(packages: packages),
-  'bump': bumpVersions(packages: packages, updateChangelog: true),
-  'no-drift': (context) => assertFilesUnchanged(
-    context,
-    const ['packages/my_pkg/pubspec.yaml'],
-    () => context.run(['dart', 'analyze', '--fatal-infos']),
-  ),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {
+    'check-versions': checkVersions(packages: packages),
+    'bump': bumpVersions(packages: packages, updateChangelog: true),
+    'no-drift': (context) => assertFilesUnchanged(
+      context,
+      const ['packages/my_pkg/pubspec.yaml'],
+      () => context.run(['dart', 'analyze', '--fatal-infos']),
+    ),
+  },
+);
 ```
 
 ```yaml

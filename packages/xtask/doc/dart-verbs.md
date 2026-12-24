@@ -45,8 +45,9 @@ Future<int> regen(VerbContext context) async {
   //                   `workingDirectory:` is a path from the repository
   //                   root (or an active `withScratchDir`), and stays inside
   //                   it; left out, it is the task's.
-  //                   Optional `env:`, `unsetEnv:`, `includeParentEnvironment:`,
-  //                   `timeout:` (124 on overrun), and `stdin:`.
+  //                   Optional `env:`, `unsetEnv:`,
+  //                   `includeParentEnvironment:`, `timeout:` (124 on
+  //                   overrun), and `stdin:`.
   // context.capture(...)
   //                   the same start, run to the end with its output kept:
   //                   `(exitCode:, stdout:, stderr:)`, each stream whole.
@@ -214,11 +215,14 @@ pay that half second again. Four helpers read it in-process, with the code
 the command line answers from:
 
 ```dart
-final root = findRoot(Directory.current.path);   // the directory holding
-                                                 // xtask.yaml, or null
-final members = gateMembers('check');            // what --gate-members prints
-final order = planMembers('check');              // resolved execution order
-final info = readTaskFile();                     // full read-only model view
+// The directory holding xtask.yaml, or null.
+final root = findRoot(Directory.current.path);
+// What --gate-members prints.
+final members = gateMembers('check');
+// The resolved execution order.
+final order = planMembers('check');
+// A read-only view of the whole model.
+final info = readTaskFile();
 ```
 
 `gateMembers` looks for the file from `workingDirectory:` upwards (left out,
@@ -243,9 +247,20 @@ certificate, a tool's temporary directory — gives it back with
 
 ```dart
 Future<int> sign(VerbContext context) async {
-  await context.capture(['security', 'create-keychain', '-p', '', 'ci.keychain']);
+  await context.capture([
+    'security',
+    'create-keychain',
+    '-p',
+    '',
+    'ci.keychain',
+  ]);
   try {
-    return await context.run(['codesign', '--keychain', 'ci.keychain', 'App.app']);
+    return await context.run([
+      'codesign',
+      '--keychain',
+      'ci.keychain',
+      'App.app',
+    ]);
   } finally {
     final given = await context.cleanup(
       ['security', 'delete-keychain', 'ci.keychain'],
@@ -285,19 +300,21 @@ import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
 
-test('release refuses a dirty tree', () async {
-  final verb = RecordingVerbContext(
-    root: repo.path,
-    args: ['1.2.0'],
-    script: (call) => switch (call.argv) {
-      ['git', 'status', ...] => answer(stdout: ' M pubspec.yaml\n'),
-      _ => null,
-    },
-  );
+void main() {
+  test('release refuses a dirty tree', () async {
+    final verb = RecordingVerbContext(
+      root: '.',
+      args: ['1.2.0'],
+      script: (call) => switch (call.argv) {
+        ['git', 'status', ...] => answer(stdout: ' M pubspec.yaml\n'),
+        _ => null,
+      },
+    );
 
-  expect(await release(verb.context), ExitCode.taskFailed);
-  expect(verb.calls, hasLength(1)); // nothing was tagged
-});
+    expect(await release(verb.context), ExitCode.taskFailed);
+    expect(verb.calls, hasLength(1)); // nothing was tagged
+  });
+}
 ```
 
 `script` answers each program the verb asks for, through `run`, `capture` or

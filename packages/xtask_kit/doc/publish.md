@@ -6,9 +6,10 @@ anything from the Flutter SDK (`sdk: flutter` in `dependencies` or
 `dev_dependencies`), and `dart pub` otherwise:
 
 ```dart
-exitCode = await runXtask(args, verbs: {
-  'publish': pubPublish(const PubPackage('packages/my_pkg')),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {'publish': pubPublish(const PubPackage('packages/my_pkg'))},
+);
 ```
 
 ```yaml
@@ -110,11 +111,14 @@ packages published beside it needs a version the registry does not serve yet.
 `pubReady` checks packages before a release and uploads nothing:
 
 ```dart
-exitCode = await runXtask(args, verbs: {
-  'ready': pubReady(
-    options: const PubReadyOptions(requireChangelogVersion: false),
-  ),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {
+    'ready': pubReady(
+      options: const PubReadyOptions(requireChangelogVersion: false),
+    ),
+  },
+);
 ```
 
 ```yaml

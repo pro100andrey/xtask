@@ -10,11 +10,14 @@ does not leave the install looking for the last build:
 ```dart
 const extension = VsCodeExtension(directory: 'vscode');
 
-exitCode = await runXtask(args, verbs: {
-  'ext-install': vsCodeInstall(extension),
-  'ext-uninstall': vsCodeUninstall(extension),
-  'profiles': vsCodeProfiles(extension),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {
+    'ext-install': vsCodeInstall(extension),
+    'ext-uninstall': vsCodeUninstall(extension),
+    'profiles': vsCodeProfiles(extension),
+  },
+);
 ```
 
 ```yaml

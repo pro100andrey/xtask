@@ -11,10 +11,10 @@ const cli = DartCli(
   commands: {'mytool': 'mytool', 'mytool-server': 'server'},
 );
 
-exitCode = await runXtask(args, verbs: {
-  'install': cliInstall(cli),
-  'uninstall': cliUninstall(cli),
-});
+exitCode = await runXtask(
+  args,
+  verbs: {'install': cliInstall(cli), 'uninstall': cliUninstall(cli)},
+);
 ```
 
 ```yaml
