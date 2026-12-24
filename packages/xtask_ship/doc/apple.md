@@ -215,6 +215,10 @@ with `2`). xtask never answers "no encryption" for you.
   'build/MyApp.dmg',
   const NotarizationOptions(ascApiKey: AscApiKey.env()),
 ),
+'build-ipa': appleBuildIpa(
+  iosApp,
+  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
+),
 'ship-ios': appStoreUpload(
   iosApp,
   artifactPath: 'build/ios/ipa/myapp.ipa',

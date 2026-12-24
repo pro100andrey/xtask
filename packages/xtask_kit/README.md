@@ -31,9 +31,17 @@ like any verb of the project's own.
 - `verifyVersions`, `applyVersionBump`, `updatePubspecVersion`, `nextVersion`, `parseNextVersion`, `VersionBump`, `VersionFile` — SemVer verification, comment-preserving pubspec edits, and synchronized version bumps.
 - `assertFilesUnchanged`, `snapshotFiles`, `diffSnapshots`, `sha256Bytes`, `sha256Hex`, `FileSnapshot`, `SnapshotDiff` — pure-Dart streaming SHA-256 snapshot and drift detection around an action.
 
-## Example
+## Quick start
 
-Installing a Linux app. The entry point registers the verbs:
+In a Dart or Flutter project, add the engine and the kit where its
+`pubspec.yaml` is:
+
+```shell
+dart pub add xtask xtask_kit
+```
+
+Here, installing the project's own Linux app. The verbs are registered in
+`bin/xtask.dart`:
 
 ```dart
 import 'dart:io';
@@ -51,14 +59,17 @@ const app = LinuxApp(
 );
 
 Future<void> main(List<String> args) async {
-  exitCode = await runXtask(args, verbs: {
-    'install': linuxAppInstall(app),
-    'uninstall': linuxAppUninstall(app),
-  });
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'install': linuxAppInstall(app),
+      'uninstall': linuxAppUninstall(app),
+    },
+  );
 }
 ```
 
-and `xtask.yaml` names them in `do:`:
+`xtask.yaml`, beside `pubspec.yaml`, names them in `do:`:
 
 ```yaml
 version: 1
@@ -78,12 +89,17 @@ tasks:
     do: uninstall
 ```
 
-Building is not the verb's job. A build that fails is the build's failure,
-reported as one, and `--dry-run` shows its command line — neither is true of a
-`flutter build` started from inside a verb.
+The menu entry and the icons are files your project provides, at the paths
+above. Then:
 
-How to write a verb of your own, and everything else about the task file, is
-in [`xtask`](https://pub.dev/packages/xtask)'s README.
+```shell
+dart run :xtask install     # build, then install
+dart run :xtask uninstall
+```
+
+[Installing a Linux app](doc/linux-app.md) is what these two verbs do and take;
+[Dart verbs](https://github.com/pro100andrey/xtask/blob/main/packages/xtask/doc/dart-verbs.md) is `bin/xtask.dart`, a verb of
+your own and the installed `xtask` command.
 
 ## License
 

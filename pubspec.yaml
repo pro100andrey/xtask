@@ -18,7 +18,9 @@ workspace:
   - packages/xtask
   - packages/xtask/example
   - packages/xtask_kit
+  - packages/xtask_kit/example
   - packages/xtask_ship
+  - packages/xtask_ship/example
 
 dependencies:
   path: ^1.9.1

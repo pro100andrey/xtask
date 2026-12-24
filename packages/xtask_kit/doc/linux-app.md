@@ -4,46 +4,8 @@
 whoever runs the task, under `~/.local`, and remove it again. The app is
 described by a `LinuxApp`; its icons are an `IconTree` or `IconFiles`.
 
-```dart
-import 'dart:io';
-
-import 'package:xtask/xtask.dart';
-import 'package:xtask_kit/xtask_kit.dart';
-
-const app = LinuxApp(
-  binary: 'myapp',
-  applicationId: 'dev.example.myapp',
-  bundle: 'build/linux/x64/release/bundle',
-  desktopEntry: 'linux/packaging/dev.example.myapp.desktop',
-  requires: ['lib/libapp.so'],
-  icons: IconTree('linux/packaging/icons/hicolor'),
-);
-
-Future<void> main(List<String> args) async {
-  exitCode = await runXtask(args, verbs: {
-    'install': linuxAppInstall(app),
-    'uninstall': linuxAppUninstall(app),
-  });
-}
-```
-
-```yaml
-version: 1
-
-tasks:
-  build-linux:
-    desc: build the release bundle
-    run: [flutter, build, linux, --release]
-
-  install:
-    desc: install the app for you under ~/.local (Linux only)
-    needs: [build-linux]
-    do: install
-
-  uninstall:
-    desc: remove what install laid down
-    do: uninstall
-```
+The [quick start](../README.md#quick-start) has a whole `bin/xtask.dart` that
+registers both, and the `xtask.yaml` that runs them.
 
 `bundle:`, `desktopEntry:` and the icons are paths from the root. `requires:`
 names files, from the bundle, without which it is not the app to install.

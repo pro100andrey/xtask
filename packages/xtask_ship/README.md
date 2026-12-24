@@ -36,31 +36,21 @@ The functions report failure by throwing one.
 
 ## Quick start
 
+A Flutter app published to Google Play, which needs no Mac: the Android verbs
+run on Linux, macOS and Windows, with the Android SDK and a JDK. In the
+project, where its `pubspec.yaml` is:
+
+```shell
+dart pub add xtask xtask_ship
+```
+
+The verbs are registered in `bin/xtask.dart`:
+
 ```dart
 import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/xtask_ship.dart';
-
-const iosApp = AppleApp(
-  bundleId: 'com.example.myapp',
-  teamId: 'ABCDE12345',
-  platform: ApplePlatform.ios,
-  ascApiKey: AscApiKey.env(),
-  signing: AppleSigningConfig(
-    certificateP12: EnvSecret(
-      'APPLE_DIST_P12_BASE64',
-      encoding: SecretEncoding.base64,
-    ),
-    certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
-    provisioningProfiles: [
-      EnvSecret(
-        'APPLE_PROVISIONING_PROFILE_BASE64',
-        encoding: SecretEncoding.base64,
-      ),
-    ],
-  ),
-);
 
 const androidApp = AndroidApp(
   packageName: 'com.example.myapp',
@@ -70,7 +60,7 @@ const androidApp = AndroidApp(
 const playTarget = GooglePlayTarget(
   packageName: 'com.example.myapp',
   auth: ServiceAccountPlayAuth.env(),
-  track: PlayTrack.internal,
+  // The internal track, unless `track:` names another.
   releaseNotes: ChangelogReleaseNotes(),
 );
 
@@ -78,22 +68,7 @@ Future<void> main(List<String> args) async {
   exitCode = await runXtask(
     args,
     verbs: {
-      'build-ipa': appleBuildIpa(
-        iosApp,
-        buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-      ),
-      'ship-ios': appStoreUpload(
-        iosApp,
-        artifactPath: 'build/ios/ipa/myapp.ipa',
-        testFlight: const TestFlightOptions(
-          betaGroups: ['Internal Testers'],
-          releaseNotes: ChangelogReleaseNotes(),
-        ),
-      ),
-      'build-aab': androidBuildBundle(
-        androidApp,
-        buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-      ),
+      'build-aab': androidBuildBundle(androidApp),
       'ship-android': googlePlayUpload(
         target: playTarget,
         bundlePath: 'build/app/outputs/bundle/release/app-release.aab',
@@ -103,32 +78,19 @@ Future<void> main(List<String> args) async {
 }
 ```
 
+`xtask.yaml`, beside `pubspec.yaml`, names them in `do:`:
+
 ```yaml
 version: 1
 
 # Masked in every line xtask prints, and on GitHub Actions.
 secret-env:
-  - ASC_KEY_P8_BASE64
-  - APPLE_DIST_P12_BASE64
-  - APPLE_DIST_P12_PASSWORD
-  - APPLE_PROVISIONING_PROFILE_BASE64
   - ANDROID_KEYSTORE_BASE64
   - ANDROID_KEYSTORE_PASSWORD
   - ANDROID_KEY_PASSWORD
   - GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
 
 tasks:
-  build-ipa:
-    desc: build a signed release iOS IPA
-    platforms: [macos]
-    do: build-ipa
-
-  ship-ios:
-    desc: upload the IPA and hand it to TestFlight testers
-    platforms: [macos]
-    needs: [build-ipa]
-    do: ship-ios
-
   build-aab:
     desc: build a signed release Android App Bundle
     do: build-aab
@@ -139,8 +101,21 @@ tasks:
     do: ship-android
 ```
 
-The guides say where each credential comes from and what the verb does with
-it.
+Before the first run, [set up the keystore, Gradle and the service
+account](doc/android.md#before-the-first-run), and give `CHANGELOG.md` a section
+for the version in `pubspec.yaml`: the release notes are read from it. Then:
+
+```shell
+dart run :xtask --list                  # the tasks
+dart run :xtask --dry-run ship-android  # what would run, running nothing
+dart run :xtask build-aab               # build and sign
+dart run :xtask ship-android            # build, then publish
+```
+
+The same files are in [example/](example/README.md). For the other platforms, see
+[Apple](doc/apple.md) and [Windows](doc/windows.md). [Dart
+verbs](https://github.com/pro100andrey/xtask/blob/main/packages/xtask/doc/dart-verbs.md) is `bin/xtask.dart`,
+a verb of your own and the installed `xtask` command.
 
 ## Versions and release notes
 

@@ -1,0 +1,18 @@
+version: 1
+
+# Masked in every line xtask prints, and on GitHub Actions.
+secret-env:
+  - ANDROID_KEYSTORE_BASE64
+  - ANDROID_KEYSTORE_PASSWORD
+  - ANDROID_KEY_PASSWORD
+  - GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
+
+tasks:
+  build-aab:
+    desc: build a signed release Android App Bundle
+    do: build-aab
+
+  ship-android:
+    desc: publish the bundle to the Google Play internal track
+    needs: [build-aab]
+    do: ship-android

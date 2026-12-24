@@ -62,6 +62,20 @@ void main() {
     );
   });
 
+  test("the README's quick start is the code in example/", () {
+    final readme = File('README.md').readAsStringSync();
+    for (final (language, path) in [
+      ('dart', 'example/bin/xtask.dart'),
+      ('yaml', 'example/xtask.yaml'),
+    ]) {
+      expect(
+        readme,
+        contains('```$language\n${File(path).readAsStringSync()}```'),
+        reason: path,
+      );
+    }
+  });
+
   test("the example's sync writes every file its build reads", () async {
     final root = Directory.systemTemp.createTempSync('xtask_ship_docs_');
     addTearDown(() => root.deleteSync(recursive: true));

@@ -174,10 +174,6 @@ What is not handed over, and what is refused:
   `dart pub get` that fails is shown and answered `1`. Otherwise the code is
   the project's, and an entry point that does not compile answers `dart run`'s
   `254` or `255`.
-- Ctrl-C or `SIGTERM` during that `dart pub get` stops it (`SIGTERM`, then
-  `SIGKILL` after a grace), and the run is refused with `130` or `143`, as it
-  is for one between the `pub get`'s end and the run's start. The `pub get` gets a stdin that ends at once,
-  so one that asks a question is answered with nothing rather than waited on.
 - An `entry:` (or default `bin/xtask.dart`) whose resolved symlink target leaves
   the repository root is refused with `2`.
 - Where `dart` is a batch file (`dart.bat`, as Flutter puts on `PATH`), either a
@@ -194,7 +190,8 @@ with that code, rather than still being the last run's. The report is begun,
 this package itself
 there is nothing to hand over to: its `bin/xtask.dart` is the installed one.
 
-What an interrupt does to a handed-over run, on each platform, is in
+What Ctrl-C and `SIGTERM` do to a handed-over run, during that `dart pub get`
+as well, on each platform, is in
 [Ctrl-C, and SIGTERM](internals-and-platforms.md#when-the-installed-xtask-handed-the-run-over).
 
 ### Compiling it
