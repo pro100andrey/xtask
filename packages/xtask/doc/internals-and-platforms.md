@@ -27,7 +27,9 @@ stopped under it, and one it asks for after the signal is not started at all
 — `run` answers `130` without starting it, and so do `capture` and `tee` — and
 `context.isInterrupted` and `context.interrupted` tell it immediately, so a verb
 that honours them or hands those codes back ends promptly. One that ignores them
-and goes on working delays the run's end by as long as it works.
+and goes on working delays the run's end by as long as it works. The one call
+that does start a program then is `context.cleanup`, for
+[giving back what a verb took](dart-verbs.md#giving-back-what-a-verb-took).
 
 What none of this reaches is a process's own children, for `timeout:`'s
 reason: the engine stops what it started, and a body that starts a server is
