@@ -8,11 +8,12 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_provisioning.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
 import '../cert_vault.dart';
+import '../common/paths.dart';
+import '../common/process.dart';
 import '../platform.dart';
 import '../secret.dart';
 import '../ship_verb.dart';

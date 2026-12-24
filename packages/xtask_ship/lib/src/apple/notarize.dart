@@ -6,9 +6,10 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
+import '../common/process.dart';
+import '../common/redaction.dart';
 import '../platform.dart';
 import '../polling.dart';
 import '../secret.dart';

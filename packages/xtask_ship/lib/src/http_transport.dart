@@ -9,9 +9,10 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
+import 'common/cancel.dart';
+import 'common/errors.dart';
+import 'common/redaction.dart';
 import 'polling.dart';
-import 'secret.dart';
 
 /// Default HTTP status codes considered transient by [sendWithRetry].
 const defaultRetryStatusCodes = <int>{429, 500, 502, 503, 504};

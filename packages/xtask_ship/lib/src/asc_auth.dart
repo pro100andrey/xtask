@@ -8,7 +8,7 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
+import 'common/redaction.dart';
 import 'crypto.dart';
 import 'http_transport.dart';
 import 'platform.dart';

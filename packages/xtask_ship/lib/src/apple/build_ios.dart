@@ -6,9 +6,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
+import '../common/paths.dart';
 import '../flutter_build.dart';
 import '../platform.dart';
 import '../secret.dart';

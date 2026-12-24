@@ -3,8 +3,8 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../asc_auth.dart';
+import '../common/paths.dart';
 import '../release_notes.dart';
 import 'json.dart';
 

@@ -9,7 +9,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
+import 'common/paths.dart';
+import 'common/process.dart';
 import 'platform.dart';
 import 'polling.dart';
 import 'secret.dart';

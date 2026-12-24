@@ -6,9 +6,9 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
 import '../platform.dart';
-import '../secret.dart';
 import '../version.dart';
 import '../windows_config.dart';
 import '../windows_signing.dart';

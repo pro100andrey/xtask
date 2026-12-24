@@ -6,7 +6,7 @@ import 'dart:async';
 
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
+import 'common/cancel.dart';
 
 /// Outcome of a single polling attempt.
 enum PollOutcome {

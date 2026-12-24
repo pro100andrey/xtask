@@ -8,7 +8,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
+import '../common/process.dart';
 import '../plist.dart';
 import '../secret.dart';
 

@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
+import '../common/paths.dart';
 import '../http_transport.dart';
 import '../oauth_token.dart';
 import '../platform.dart';

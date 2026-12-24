@@ -1,7 +1,7 @@
 /// What an answer of Google that is not a success says, secrets taken out.
 library;
 
-import '../_internal.dart';
+import '../common/redaction.dart';
 import '../http_transport.dart';
 
 const _sensitiveQueryKeys = <String>{

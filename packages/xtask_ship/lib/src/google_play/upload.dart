@@ -6,13 +6,13 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../android_artifact.dart';
 import '../android_config.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
 import '../http_transport.dart';
 import '../platform.dart';
 import '../release_notes.dart';
-import '../secret.dart';
 import '../ship_verb.dart';
 import '../zip.dart';
 import 'auth.dart';

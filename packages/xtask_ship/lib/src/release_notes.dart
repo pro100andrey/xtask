@@ -8,8 +8,8 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart' show changelogEntry;
 
-import '_internal.dart';
-import 'secret.dart';
+import 'common/errors.dart';
+import 'common/paths.dart';
 import 'version.dart';
 
 /// Maximum release-notes length per locale on Google Play.

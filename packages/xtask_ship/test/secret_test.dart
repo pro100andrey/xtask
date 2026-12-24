@@ -5,7 +5,10 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/src/_internal.dart';
+import 'package:xtask_ship/src/common/paths.dart';
+import 'package:xtask_ship/src/common/process.dart';
+import 'package:xtask_ship/src/common/redaction.dart';
+import 'package:xtask_ship/src/common/xml.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 

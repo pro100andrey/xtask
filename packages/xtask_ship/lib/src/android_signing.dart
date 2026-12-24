@@ -12,8 +12,8 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
 import 'android_config.dart';
+import 'common/process.dart';
 import 'platform.dart';
 import 'secret.dart';
 

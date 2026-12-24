@@ -6,8 +6,8 @@ import 'dart:collection';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
-import '../secret.dart';
+import '../common/errors.dart';
+import '../common/xml.dart';
 import '../version.dart';
 import '../windows_config.dart';
 

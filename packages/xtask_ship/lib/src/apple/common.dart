@@ -5,10 +5,11 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_config.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/process.dart';
 import '../platform.dart';
-import '../secret.dart';
 import 'signing_session.dart';
 
 /// Runs [body] inside the signing session of [app], or without one when the

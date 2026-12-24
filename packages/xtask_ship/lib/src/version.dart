@@ -9,8 +9,8 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart' show manifestField;
 
+import 'common/errors.dart';
 import 'platform.dart';
-import 'secret.dart';
 
 /// Maximum `versionCode` accepted by Google Play.
 const androidMaxVersionCode = 2100000000;

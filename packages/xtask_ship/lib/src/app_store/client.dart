@@ -4,7 +4,7 @@ library;
 import 'package:xtask/xtask.dart';
 
 import '../asc_auth.dart';
-import '../secret.dart';
+import '../common/errors.dart';
 import 'builds.dart';
 import 'json.dart';
 import 'release.dart';

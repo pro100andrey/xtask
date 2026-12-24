@@ -3,7 +3,7 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import 'secret.dart';
+import 'common/errors.dart';
 
 /// The `do:` form of [body], a verb named [name].
 ///

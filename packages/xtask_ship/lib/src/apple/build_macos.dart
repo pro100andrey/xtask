@@ -6,11 +6,11 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple_config.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
 import '../flutter_build.dart';
 import '../platform.dart';
-import '../secret.dart';
 import '../ship_verb.dart';
 import '../version.dart';
 import 'codesign.dart';

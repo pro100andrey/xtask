@@ -8,8 +8,8 @@ import 'package:xtask/xtask.dart';
 
 import '../apple_provisioning.dart';
 import '../cert_vault.dart';
+import '../common/errors.dart';
 import '../crypto.dart';
-import '../secret.dart';
 import '../vault/audit.dart' show expiryStatus;
 import 'config.dart';
 

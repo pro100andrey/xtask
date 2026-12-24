@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:xtask/xtask.dart';
 
-import '../secret.dart';
+import '../common/errors.dart';
 import 'paths.dart';
 
 /// Persistence seam for encrypted vault blobs.

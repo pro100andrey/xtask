@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
-import '../_internal.dart';
+import '../common/paths.dart';
 import 'layout.dart';
 import 'model.dart';
 

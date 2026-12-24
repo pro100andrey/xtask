@@ -5,8 +5,9 @@ import 'dart:io';
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
-import '../secret.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
+import '../common/process.dart';
 import '../ship_verb.dart';
 
 final _controlOrWhitespace = RegExp(r'[\s\x00-\x1F\x7F]');

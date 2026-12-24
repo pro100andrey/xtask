@@ -2,7 +2,7 @@
 /// success says, secrets taken out.
 library;
 
-import '../_internal.dart';
+import '../common/redaction.dart';
 import '../http_transport.dart';
 
 /// The error of an answer that is not a success, with [secrets] taken out.

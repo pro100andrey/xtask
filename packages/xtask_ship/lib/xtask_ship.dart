@@ -143,6 +143,7 @@ export 'src/certs_verbs.dart'
         parseDevicesFile,
         registerAppleDevices,
         syncCertificates;
+export 'src/common/errors.dart' show ShipException;
 export 'src/crypto.dart'
     show
         CryptoException,
@@ -203,7 +204,6 @@ export 'src/secret.dart'
         SecretEncoding,
         SecretException,
         SecretSource,
-        ShipException,
         emitCiMask,
         materializeSecretFile,
         resolveSecretBytes,

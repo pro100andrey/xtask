@@ -6,9 +6,9 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_provisioning.dart';
 import 'package:xtask_ship/src/asc_auth.dart';
+import 'package:xtask_ship/src/common/errors.dart';
 import 'package:xtask_ship/src/http_transport.dart';
 import 'package:xtask_ship/src/platform.dart';
-import 'package:xtask_ship/src/secret.dart';
 
 import 'contracts/asc/asc_contract.dart';
 import 'support/jwt_signer.dart';

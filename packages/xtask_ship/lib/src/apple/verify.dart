@@ -7,10 +7,10 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
+import '../common/errors.dart';
+import '../common/process.dart';
 import '../platform.dart';
 import '../plist.dart';
-import '../secret.dart';
 import '../version.dart';
 import '../zip.dart';
 import 'common.dart';

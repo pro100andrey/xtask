@@ -3,11 +3,13 @@ library;
 
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../apple/verify.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
+import '../common/paths.dart';
+import '../common/process.dart';
+import '../common/redaction.dart';
 import '../http_transport.dart';
 import '../platform.dart';
 import '../release_notes.dart';

@@ -4,8 +4,8 @@ library;
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../cert_vault.dart';
+import '../common/paths.dart';
 import '../platform.dart';
 import 'config.dart';
 

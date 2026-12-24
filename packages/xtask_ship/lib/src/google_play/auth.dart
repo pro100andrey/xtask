@@ -6,8 +6,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
 import '../android_config.dart';
+import '../common/redaction.dart';
 import '../crypto.dart';
 import '../http_transport.dart';
 import '../oauth_token.dart';

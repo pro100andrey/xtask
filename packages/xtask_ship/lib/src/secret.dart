@@ -1,5 +1,4 @@
-/// Secret resolution, secure scratch materialization, CI log masking, and
-/// typed [ShipException] exit-code mapping.
+/// Secret resolution, secure scratch materialization and CI log masking.
 ///
 /// Secrets are never interpolated into exception messages or logs. Files
 /// materialized onto disk are locked to mode `0600` on POSIX hosts before
@@ -13,44 +12,13 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '_internal.dart';
+import 'common/errors.dart';
+import 'common/paths.dart';
+import 'common/process.dart';
+import 'common/redaction.dart';
 import 'platform.dart';
 
-/// Minimum length for a value passed to GitHub Actions `::add-mask::`.
-///
-/// Matches `xtask`'s own `secretMinimumLength`: masking 1–3 character strings
-/// would corrupt logs while hiding nothing meaningful.
-const ciMaskMinimumLength = 4;
-
-/// Base exception for `xtask_ship` operations, carrying the [ExitCode] a verb
-/// should return when catching it.
-class ShipException implements Exception {
-  /// Creates a [ShipException] with an actionable [message] and an [ExitCode]
-  /// (`1`, `2`, `3`, or `4`).
-  const ShipException(
-    this.message, {
-    this.exitCode = ExitCode.taskFailed,
-    this.cause,
-  }) : assert(
-         exitCode == ExitCode.taskFailed ||
-             exitCode == ExitCode.invalidFile ||
-             exitCode == ExitCode.missingTool ||
-             exitCode == ExitCode.continuationFailed,
-         'exitCode must be one of ExitCode 1, 2, 3, or 4',
-       );
-
-  /// Actionable diagnostic message safe for terminal and CI logs.
-  final String message;
-
-  /// Process exit code from [ExitCode] (`1`, `2`, `3`, or `4`).
-  final int exitCode;
-
-  /// Optional underlying non-sensitive cause.
-  final Object? cause;
-
-  @override
-  String toString() => message;
-}
+export 'common/errors.dart' show ShipException;
 
 /// Exception thrown when a required secret is missing, malformed, tracked in
 /// git, or cannot be materialized safely.

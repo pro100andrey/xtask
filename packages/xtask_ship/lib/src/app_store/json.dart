@@ -1,7 +1,7 @@
 /// Reading the JSON:API payloads of App Store Connect.
 library;
 
-import '../secret.dart';
+import '../common/errors.dart';
 
 /// The objects of the `data` list in [response]; anything else is dropped.
 List<Map<String, Object?>> dataList(Map<String, Object?> response) {

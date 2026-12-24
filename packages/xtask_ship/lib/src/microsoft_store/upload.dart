@@ -7,12 +7,12 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
-import '../_internal.dart';
+import '../common/errors.dart';
+import '../common/paths.dart';
 import '../http_transport.dart';
 import '../platform.dart';
 import '../polling.dart';
 import '../release_notes.dart';
-import '../secret.dart';
 import '../ship_verb.dart';
 import '../windows/msix_manifest.dart';
 import '../windows_config.dart';
