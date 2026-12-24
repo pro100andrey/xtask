@@ -878,7 +878,7 @@ void main() {
       )(makeContext());
       expect(withoutRunnerTempCode, ExitCode.invalidFile);
 
-      // With RUNNER_TEMP set (and empty vault), _resolveSafeExportDir must
+      // With RUNNER_TEMP set (and empty vault), resolveExportDirectory must
       // accept the path and proceed to readonly vault verification (returning
       // taskFailed for empty vault, NOT invalidFile for refused directory).
       final withRunnerTempCode = await certsSync(

@@ -156,18 +156,12 @@ Future<_SubmissionPlan> _planSubmission(
   );
   _validateTargetOptions(target);
 
-  final resolvedPackagePath = resolveAgainstRoot(
+  final resolvedPackagePath = resolveExistingFile(
     context,
     packagePath,
     label: 'Microsoft Store package',
   );
   final packageFile = File(resolvedPackagePath);
-  if (!packageFile.existsSync()) {
-    throw ShipException(
-      'Microsoft Store package does not exist: `$packagePath`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
   final ext = p.extension(resolvedPackagePath).toLowerCase();
   if (!_supportedPackageExtensions.contains(ext)) {
     throw ShipException(

@@ -122,7 +122,7 @@ Future<void> syncCertificates(
 
     final exportDir = config.exportDirectory == null
         ? null
-        : _resolveSafeExportDir(
+        : resolveExportDirectory(
             context,
             config.exportDirectory!,
             host: effectiveHost,
@@ -443,85 +443,6 @@ void _validateCertSyncConfig(CertSyncConfig config) {
       'and one `ascApiKey` is of one team; sync each team with its own key',
     );
   }
-}
-
-Directory _resolveSafeExportDir(
-  VerbContext context,
-  String rawPath, {
-  required ShipHost host,
-}) {
-  final trimmed = rawPath.trim();
-  if (trimmed.isEmpty ||
-      trimmed.contains('\x00') ||
-      trimmed.contains('\r') ||
-      trimmed.contains('\n')) {
-    throw const ShipException(
-      'exportDirectory must be a non-empty valid path',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  final rootNorm = p.normalize(p.absolute(context.root));
-  final tempNorm = p.normalize(p.absolute(Directory.systemTemp.path));
-  final rawRunnerTemp = host.envValue('RUNNER_TEMP', env: context.env)?.trim();
-  String? runnerTempNorm;
-  if (rawRunnerTemp != null &&
-      rawRunnerTemp.isNotEmpty &&
-      !rawRunnerTemp.contains('\x00') &&
-      !rawRunnerTemp.contains('\r') &&
-      !rawRunnerTemp.contains('\n') &&
-      p.isAbsolute(rawRunnerTemp)) {
-    final normalized = p.normalize(rawRunnerTemp);
-    if (p.dirname(normalized) != normalized) {
-      runnerTempNorm = normalized;
-    }
-  }
-  final resolved = p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(rootNorm, trimmed));
-
-  final inRoot = isSameOrWithin(rootNorm, resolved);
-  final inTemp = isSameOrWithin(tempNorm, resolved);
-  final inRunnerTemp =
-      runnerTempNorm != null && isSameOrWithin(runnerTempNorm, resolved);
-  if (!inRoot && !inTemp && !inRunnerTemp) {
-    throw ShipException(
-      'refusing exportDirectory `$rawPath` outside repository root, system '
-      'scratch directory, and RUNNER_TEMP',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  final realResolved = resolveRealWithAncestors(resolved);
-  for (final path in [resolved, realResolved]) {
-    if (p.split(path).any((s) => s.toLowerCase() == '.git')) {
-      throw ShipException(
-        'refusing exportDirectory `$rawPath` inside `.git`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
-  final matchingBase = [
-    if (inRoot) rootNorm,
-    if (inTemp) tempNorm,
-    if (runnerTempNorm != null && inRunnerTemp) runnerTempNorm,
-  ].first;
-  // The walk ends at the first ancestor that is the base on disk, however it is
-  // spelled: links that lead to the base are the machine's, not the export's.
-  final realBase = resolveRealWithAncestors(matchingBase);
-  var cursor = resolved;
-  while (!p.equals(resolveRealWithAncestors(cursor), realBase)) {
-    if (FileSystemEntity.isLinkSync(cursor)) {
-      throw ShipException(
-        'refusing exportDirectory `$rawPath` pointing to a symbolic link',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final parent = p.dirname(cursor);
-    if (parent == cursor) {
-      break;
-    }
-    cursor = parent;
-  }
-  return Directory(resolved);
 }
 
 Future<void> _exportResolvedTargets(

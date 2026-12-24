@@ -224,7 +224,7 @@ Future<PlayUploadPlan> planPlayUpload(
   // Everything that can be refused is refused before an edit is opened.
   target.validate();
 
-  final resolvedBundlePath = _resolveExistingFilePath(
+  final resolvedBundlePath = resolveExistingFile(
     context,
     bundlePath,
     label: 'Android App Bundle',
@@ -241,7 +241,7 @@ Future<PlayUploadPlan> planPlayUpload(
 
   File? mappingFile;
   if (target.mappingFile case final rawMapping?) {
-    final resolved = _resolveExistingFilePath(
+    final resolved = resolveExistingFile(
       context,
       rawMapping,
       label: 'ProGuard/R8 mapping file',
@@ -258,7 +258,7 @@ Future<PlayUploadPlan> planPlayUpload(
 
   File? nativeSymbolsFile;
   if (target.nativeDebugSymbols case final rawSymbols?) {
-    final resolved = _resolveExistingFilePath(
+    final resolved = resolveExistingFile(
       context,
       rawSymbols,
       label: 'native debug symbols archive',
@@ -782,19 +782,4 @@ List<Map<String, String>> _formatPlayReleaseNotes(LocalizedNotes notes) {
     for (final locale in locales)
       <String, String>{'language': locale, 'text': notes[locale]!},
   ];
-}
-
-String _resolveExistingFilePath(
-  VerbContext context,
-  String path, {
-  required String label,
-}) {
-  final resolved = resolveAgainstRoot(context, path, label: '$label path');
-  if (!File(resolved).existsSync() || !FileSystemEntity.isFileSync(resolved)) {
-    throw ShipException(
-      '$label `$path` does not exist',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return resolved;
 }

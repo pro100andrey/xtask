@@ -3,16 +3,15 @@ library;
 
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '../apple_provisioning.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
 import '../common/errors.dart';
+import '../common/paths.dart';
 import '../platform.dart';
 import '../ship_verb.dart';
-import 'shared.dart';
 
 final _appleUdidPattern = RegExp(
   '^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|'
@@ -210,7 +209,11 @@ Future<List<AscDevice>> registerAppleDevices(
         (context.args.length == 1 ? context.args.first : null);
 
     if (filePath != null) {
-      final file = _resolveSafeInputFile(context, filePath);
+      final file = resolveRootOrTempFile(
+        context,
+        filePath,
+        label: 'devicesFile',
+      );
       if (!file.existsSync()) {
         throw ShipException(
           'devices file `$filePath` does not exist',
@@ -360,33 +363,6 @@ Future<List<AscDevice>> registerAppleDevices(
     );
   }
   return registered;
-}
-
-File _resolveSafeInputFile(VerbContext context, String rawPath) {
-  final trimmed = rawPath.trim();
-  if (trimmed.isEmpty ||
-      trimmed.contains('\x00') ||
-      trimmed.contains('\r') ||
-      trimmed.contains('\n')) {
-    throw const ShipException(
-      'devicesFile path must not be empty',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  final rootNorm = p.normalize(p.absolute(context.root));
-  final tempNorm = p.normalize(p.absolute(Directory.systemTemp.path));
-  final resolved = p.isAbsolute(trimmed)
-      ? p.normalize(trimmed)
-      : p.normalize(p.join(rootNorm, trimmed));
-  if (!isSameOrWithin(rootNorm, resolved) &&
-      !isSameOrWithin(tempNorm, resolved)) {
-    throw ShipException(
-      'refusing devicesFile `$rawPath` outside repository root and temp '
-      'directory',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return File(resolved);
 }
 
 bool _isDevicesHeader(String col0, String col1) {

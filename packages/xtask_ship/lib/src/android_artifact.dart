@@ -149,18 +149,12 @@ Future<void> verifyAndroidArtifact(
   if (context.isInterrupted) {
     throw const ShipException('interrupted before verifying Android artifact');
   }
-  final resolvedPath = resolveAgainstRoot(
+  final resolvedPath = resolveExistingFile(
     context,
     artifactPath,
-    label: 'Android artifact path',
+    label: 'Android artifact',
   );
   final file = File(resolvedPath);
-  if (!file.existsSync() || !FileSystemEntity.isFileSync(resolvedPath)) {
-    throw ShipException(
-      'Android artifact `$artifactPath` does not exist',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
   if (file.lengthSync() == 0) {
     throw ShipException(
       'Android artifact `$artifactPath` is empty',
