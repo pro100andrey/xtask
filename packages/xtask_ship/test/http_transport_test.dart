@@ -1808,6 +1808,159 @@ void main() {
       expect(timers.where((t) => t.isActive), isEmpty);
     });
 
+    group('leaves neither a timer nor a subscription behind when', () {
+      final timers = <Timer>[];
+      late _FakeHttpClient fake;
+      late StreamController<List<int>> upload;
+      late StreamController<List<int>> download;
+      late Completer<void> cancel;
+
+      setUp(() {
+        timers.clear();
+        fake = _FakeHttpClient();
+        upload = StreamController<List<int>>();
+        download = StreamController<List<int>>();
+        cancel = Completer<void>();
+      });
+
+      /// Starts a streaming upload, which is what an idle timer watches, in a
+      /// zone that keeps every timer it arms.
+      Future<void> start({
+        Duration idleTimeout = const Duration(minutes: 5),
+        int maxResponseBytes = 1024,
+      }) => runZoned(
+        () {
+          final client = DartIoShipHttpClient(
+            client: fake,
+            idleTimeout: idleTimeout,
+            maxResponseBytes: maxResponseBytes,
+          );
+          final result = client.send(
+            ShipHttpRequest(
+              method: 'PUT',
+              uri: uri,
+              bodyStream: upload.stream,
+              cancel: cancel.future,
+            ),
+          );
+          return expectLater(result, throwsA(isA<ShipHttpException>()));
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration > Duration.zero) {
+              timers.add(timer);
+            }
+            return timer;
+          },
+        ),
+      );
+
+      Future<void> expectNothingLeft() async {
+        await pumpEventQueue();
+        expect(timers, isNotEmpty);
+        expect(timers.where((t) => t.isActive), isEmpty);
+        expect(upload.hasListener, isFalse);
+        expect(download.hasListener, isFalse);
+      }
+
+      test('cancelled while connecting', () async {
+        final opening = fake.opening = Completer<HttpClientRequest>();
+        final ended = start();
+        cancel.complete();
+        await ended;
+        opening.complete(fake.request);
+        await expectNothingLeft();
+      });
+
+      for (final flushFails in [false, true]) {
+        test('cancelled during a flush that then '
+            '${flushFails ? 'fails' : 'completes'}', () async {
+          final flushing = fake.request.flushing = Completer<void>();
+          final ended = start();
+          upload.add(const [1]);
+          await pumpEventQueue();
+          cancel.complete();
+          await ended;
+          if (flushFails) {
+            flushing.completeError(const SocketException('gone'));
+          } else {
+            flushing.complete();
+          }
+          await expectNothingLeft();
+        });
+      }
+
+      test('timed out during a flush that then completes', () async {
+        final flushing = fake.request.flushing = Completer<void>();
+        final ended = start(idleTimeout: const Duration(milliseconds: 20));
+        upload.add(const [1]);
+        await ended;
+        flushing.complete();
+        await expectNothingLeft();
+      });
+
+      test('cancelled before the response that then arrives', () async {
+        final ended = start();
+        unawaited(upload.close());
+        await pumpEventQueue();
+        cancel.complete();
+        await ended;
+        fake.request.response.complete(_FakeResponse(download.stream));
+        await expectNothingLeft();
+      });
+
+      test('cancelled while the response is read', () async {
+        final ended = start();
+        unawaited(upload.close());
+        fake.request.response.complete(_FakeResponse(download.stream));
+        await pumpEventQueue();
+        cancel.complete();
+        await ended;
+        await expectNothingLeft();
+      });
+
+      test('the response is too large', () async {
+        final ended = start(maxResponseBytes: 1);
+        unawaited(upload.close());
+        fake.request.response.complete(_FakeResponse(download.stream));
+        download.add(const [1, 2]);
+        await ended;
+        await expectNothingLeft();
+      });
+
+      test('a write is refused', () async {
+        fake.request.flushError = const SocketException('broken pipe');
+        final ended = start();
+        upload.add(const [1]);
+        await ended;
+        await expectNothingLeft();
+      });
+    });
+
+    test('keeps a part of the URL that is no UTF-8 out of the message, and '
+        'still reports the failure', () async {
+      final fake = _FakeHttpClient()
+        ..openError = const SocketException(
+          'reset near %FF%FEpass, %FF%FEsig and %C3%28frag',
+        );
+      await expectLater(
+        clientFor(fake).send(
+          ShipHttpRequest(
+            method: 'GET',
+            uri: Uri.parse(
+              'https://user:%FF%FEpass@a.test/pkg?sig=%FF%FEsig#%C3%28frag',
+            ),
+          ),
+        ),
+        failsWith(
+          'HTTP GET $target failed: reset near <redacted>, <redacted> and '
+          '<redacted>',
+          isTransient: true,
+        ),
+      );
+    });
+
     test('hands a redirect back unfollowed, so no credential reaches the '
         'host it names', () async {
       final elsewhere = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

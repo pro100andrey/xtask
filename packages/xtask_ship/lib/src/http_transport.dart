@@ -355,7 +355,14 @@ final class _Exchange {
     }
   }
 
+  /// The only place that arms a timer after the start, so that none outlives
+  /// the exchange: a flush or a response still pending when a request is
+  /// cancelled reports progress afterwards, and a timer armed then would keep
+  /// the process running for [idleTimeout].
   void _armIdleTimer() {
+    if (_abandoned) {
+      return;
+    }
     _timer?.cancel();
     _timer = Timer(
       idleTimeout,
@@ -920,8 +927,8 @@ String _sanitizeErrorMessage(String message, Uri uri) {
     if (token.isNotEmpty && sanitized.contains(token)) {
       sanitized = sanitized.replaceAll(token, '<redacted>');
     }
-    if (token.isNotEmpty && _hasValidPercentEscapes(token)) {
-      final decoded = Uri.decodeComponent(token);
+    if (token.isNotEmpty) {
+      final decoded = _percentDecoded(token);
       if (decoded.length >= ciMaskMinimumLength &&
           sanitized.contains(decoded)) {
         sanitized = sanitized.replaceAll(decoded, '<redacted>');
@@ -941,8 +948,8 @@ String _sanitizeErrorMessage(String message, Uri uri) {
         : uri.userInfo;
     if (secretPart.length >= ciMaskMinimumLength) {
       redactToken(secretPart);
-    } else if (_hasValidPercentEscapes(secretPart)) {
-      final decodedSecret = Uri.decodeComponent(secretPart);
+    } else {
+      final decodedSecret = _percentDecoded(secretPart);
       if (decodedSecret.length >= ciMaskMinimumLength) {
         redactToken(decodedSecret);
       }
@@ -957,8 +964,8 @@ String _sanitizeErrorMessage(String message, Uri uri) {
       final value = eq >= 0 ? part.substring(eq + 1) : part;
       if (value.length >= ciMaskMinimumLength) {
         redactToken(value);
-      } else if (_hasValidPercentEscapes(value)) {
-        final decodedVal = Uri.decodeComponent(value);
+      } else {
+        final decodedVal = _percentDecoded(value);
         if (decodedVal.length >= ciMaskMinimumLength) {
           redactToken(decodedVal);
         }
@@ -972,6 +979,19 @@ String _sanitizeErrorMessage(String message, Uri uri) {
 }
 
 void _noop() {}
+
+/// [value] with its `%XX` escapes decoded, or as it is written when they do not
+/// decode: an escape that is cut short, or bytes that are no UTF-8.
+String _percentDecoded(String value) {
+  if (!_hasValidPercentEscapes(value)) {
+    return value;
+  }
+  try {
+    return Uri.decodeComponent(value);
+  } on FormatException {
+    return value;
+  }
+}
 
 bool _hasValidPercentEscapes(String value) {
   for (var i = 0; i < value.length; i++) {
