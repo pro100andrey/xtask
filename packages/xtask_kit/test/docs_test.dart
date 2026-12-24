@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_kit/xtask_kit.dart';
 import 'package:yaml/yaml.dart';
 
 /// Every `xtask.yaml` the README and `doc/` show passes the engine's
@@ -22,6 +23,18 @@ void main() {
 
   test('there are pages to read', () {
     expect(pages.length, greaterThan(1));
+  });
+
+  test('the description is as long as pub.dev asks for', () {
+    final description = manifestField(
+      File('pubspec.yaml').readAsStringSync(),
+      'description',
+    );
+    expect(
+      description,
+      hasLength(inInclusiveRange(60, 180)),
+      reason: 'pub.dev expects package descriptions between 60 and 180 chars',
+    );
   });
 
   for (final page in pages) {

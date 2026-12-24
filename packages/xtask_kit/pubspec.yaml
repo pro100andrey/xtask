@@ -1,9 +1,8 @@
 name: xtask_kit
 description: >-
-  Verbs for xtask that projects otherwise write again each: installing a Linux
-  app, CLI tools or a VS Code extension; publishing packages or workspaces to
-  pub; pub-readiness, version sync, and file drift checks; tests per package;
-  scripts under Git's bash.
+  Ready-made xtask verbs: install a Linux app, CLI tools or a VS Code
+  extension, publish to pub, keep versions in step, test each package and run
+  bash scripts.
 version: 0.3.0
 repository: https://github.com/pro100andrey/xtask/tree/main/packages/xtask_kit
 issue_tracker: https://github.com/pro100andrey/xtask/issues

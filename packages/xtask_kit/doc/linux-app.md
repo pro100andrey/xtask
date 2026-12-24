@@ -45,6 +45,28 @@ tasks:
     do: uninstall
 ```
 
+`bundle:`, `desktopEntry:` and the icons are paths from the root. `requires:`
+names files, from the bundle, without which it is not the app to install.
+
+## Installing part of the bundle
+
+Everything in the bundle is installed. `contents:` installs only the entries it
+names, for a directory that also holds what the app does not run from:
+
+```dart
+const app = LinuxApp(
+  binary: 'myapp',
+  applicationId: 'dev.example.myapp',
+  bundle: 'dist/myapp',
+  desktopEntry: 'linux/packaging/dev.example.myapp.desktop',
+  contents: ['myapp', 'lib', 'data'],
+);
+```
+
+Each is a file or directory at the top of the bundle; one that is not there
+refuses the install. Name the executable among them: that is not checked, and
+without it the link on `PATH` leads nowhere.
+
 ## What `install` puts
 
 - the bundle in `~/.local/lib/<binary>`, copied beside an earlier install
@@ -90,10 +112,11 @@ remove but a link left dangling into it.
 ## Refusals and exit codes
 
 The install refuses, saying why, off Linux, without `HOME`, when the bundle
-lacks a file `requires:` names, and when `~/.local/bin/<binary>` is something
-other than a link into `~/.local/lib/<binary>` — a file, or a link pipx,
-`uv tool` or another installer made, is somebody else's, and replacing it
-would destroy it. A link into the app's own directory is the earlier
+lacks the executable, a file `requires:` names or an entry `contents:` names,
+when the menu entry or an icon is not there, and when `~/.local/bin/<binary>`
+is something other than a link into `~/.local/lib/<binary>` — a file, or a
+link pipx, `uv tool` or another installer made, is somebody else's, and
+replacing it would destroy it. A link into the app's own directory is the earlier
 install's, dangling or not. It refuses as well a `~/.local/lib/<binary>` that
 has no `.xtask_kit` naming the app — an app unpacked there by hand, say —
 rather than replace it whole. Every refusal answers `1`, as does a copy that

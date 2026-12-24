@@ -1,7 +1,9 @@
 # Publishing to pub
 
 `pubPublish` publishes a package and does not report success until the
-registry serves it:
+registry serves it. The pub it runs is `flutter pub` for a package that takes
+anything from the Flutter SDK (`sdk: flutter` in `dependencies` or
+`dev_dependencies`), and `dart pub` otherwise:
 
 ```dart
 exitCode = await runXtask(args, verbs: {
@@ -35,7 +37,7 @@ before it the verb checks:
   passed — pub.dev shows, for each version, the changelog it was uploaded with;
 - that `git status` shows the package matching HEAD, untracked files
   included — pub packs the directory, not the index;
-- that every file `dart pub publish --dry-run` lists is one git tracks — a
+- that every file `pub publish --dry-run` lists is one git tracks — a
   `.pubignore` stops pub reading the `.gitignore` beside it, and pub never
   reads `.git/info/exclude`, so a file git ignores can be in the archive
   without `git status` showing it. Git is asked in the package, so a package
@@ -67,7 +69,7 @@ is still a refusal.
 
 ## The upload and the wait
 
-Then `dart pub publish --force` in the package, and a bounded wait,
+Then `pub publish --force` in the package, and a bounded wait,
 `registryWaits`, until the registry lists the version: ten minutes, the time
 pub.dev itself says a new version may take, looked for every half minute and
 then every minute. The wait is one line, `waiting until … serves …`, and its
@@ -84,24 +86,91 @@ just uploaded resolves against the registry. Where nothing does,
 `needsUnserved` says which it is: whether one of the manifests of the
 packages published beside it needs a version the registry does not serve yet.
 
+## The settings of a publish
+
+`pubPublish` takes its settings from `PubPackage`, `pubPublishWorkspace` from
+`WorkspacePublishOptions`:
+
+| setting | default | what it does |
+| --- | --- | --- |
+| `changelog` | `CHANGELOG.md` | the changelog, from the package's directory |
+| `requireChangelog` | `true` | refuse a version the changelog does not name |
+| `alreadyServed` | `PubPackage`: `refuse`; workspace: `skip` | what a version the registry already serves comes to |
+| `waits` | `registryWaits` | the pauses before each look at the registry; the wait lasts their sum at most |
+| `waitUntilServed` | `true` | `PubPackage` only: wait for the registry before answering `0` |
+| `waitForLeaves` | `false` | workspace only: wait also for a package no later one depends on |
+| `skipPrivate` | `true` | workspace only: leave out a `publish_to: none` package rather than refuse it |
+| `tag` | none | the tag an uploaded version gets ([below](#tagging-what-went-out)) |
+| `remote` | `origin` | where the tag is pushed |
+| `prerelease` | from the version: `true` for `1.2.0-dev.1` | marks the GitHub release as a prerelease |
+| `latest` | left to GitHub | marks the GitHub release as the latest, or not |
+
 ## Checking readiness
 
-`pubReady` (and `checkPubReady` / `inspectPubPackage`) checks packages before a
-release without uploading anything: required `pubspec.yaml` fields (`name`,
-semver `version`, `description`, `environment.sdk`, and no `publish_to: none`),
-hosted dependencies (rejecting `path:` / `git:` entries and non-empty
-`dependency_overrides:`), non-empty `README.md`, a license file, a changelog
-entry naming the version, and optionally `pub publish --dry-run`.
+`pubReady` checks packages before a release and uploads nothing:
+
+```dart
+exitCode = await runXtask(args, verbs: {
+  'ready': pubReady(
+    options: const PubReadyOptions(requireChangelogVersion: false),
+  ),
+});
+```
+
+```yaml
+version: 1
+
+sets:
+  packages:
+    include: [packages/*]
+    containing: [pubspec.yaml]
+
+tasks:
+  ready:
+    desc: every package is ready to publish
+    each: packages
+    in: $each
+    do: ready
+```
+
+Of each package it asks that `pubspec.yaml` has a `name` pub takes, a SemVer
+`version`, a `description`, an `environment.sdk` constraint, no
+`publish_to: none`, and a `publish_to:` that, where there is one, is an
+`http` or `https` URL. `PubReadyOptions` turns the rest off:
+
+| flag | default | asks for |
+| --- | --- | --- |
+| `requireReadme` | `true` | a `README.md` that is not empty |
+| `requireLicense` | `true` | a `LICENSE`, `LICENSE.md` or `LICENSE.txt` that is not empty |
+| `requireChangelog` | `true` | a changelog that is not empty; `changelog:` names another than `CHANGELOG.md` |
+| `requireChangelogVersion` | `true` | a heading of the changelog naming the version; not asked without `requireChangelog` |
+| `checkHostedDependencies` | `true` | no `path:` or `git:` under `dependencies:`, and no `dependency_overrides:` |
+| `runDryRun` | `true` | `pub publish --dry-run` answering `0`, run where the checks above pass |
+
+A dry run answers `65` for a warning too — an uncommitted file is one — so a
+warning fails the check.
+
+The packages are those `pubReady(packages:)` names, else those after `--`, else
+the member under `each:`, else the task's directory. Every package is checked
+and every finding listed. The answer is `0` where all are ready, `1` where one
+is not, and `2` for an empty list, a flag after `--`, or any `--` argument
+where `packages:` is set. `checkPubReady` is the same as a function, and
+`inspectPubPackage` returns one package's findings, without the dry run.
 
 ## Publishing a workspace
 
 `pubPublishWorkspace` (and `publishWorkspace`, configured via
-`WorkspacePublishOptions`) orders publishable workspace packages topologically
-using `workspacePublishOrder` (`publish_to: none` packages skipped by default).
-Every publishable manifest is pre-validated before the first upload, packages
-that later packages depend on wait until the registry serves them, and a failure
-after at least one package was uploaded answers `4`
-(`ExitCode.continuationFailed`).
+`WorkspacePublishOptions`) publishes several packages, each after those of the
+list it has under `dependencies:` (`workspacePublishOrder`). A version the
+registry already serves is skipped unless `alreadyServed:` says otherwise, and
+a package another depends on is waited for until the registry serves it.
+
+Every manifest is read before the first upload, and nothing is uploaded, with
+`2`, for an empty list, a directory outside the repository or without a
+readable `pubspec.yaml`, a package without a name or a valid version, a name
+listed twice, or a dependency cycle. Once a package is uploaded, a later
+failure answers `4` (`ExitCode.continuationFailed`) and names what was
+uploaded and what was not.
 
 ```dart
 'publish-ws': pubPublishWorkspace(
@@ -156,7 +225,8 @@ its arguments are the package and the commit it went out from (HEAD where
 none is given), the version and the notes being that commit's. Run again, it
 makes only what is missing; a tag already at another commit, here or on the
 remote, is a refusal, since a tag is not moved under whoever fetched it.
-Where the publish pushes to another `remote:`, give `pubTagRelease` the same.
+Where the publish has a `tag:` other than `releaseTagPattern`, give
+`pubTagRelease` the same as `pattern:`, and the same `remote:`.
 
 ```yaml
 version: 1
@@ -170,18 +240,19 @@ tasks:
 ## Exit codes
 
 Three endings. Nothing was uploaded: `2` where the request or manifest is
-invalid (empty target list, invalid changelog/directory path, conflicting flags,
-missing/malformed `pubspec.yaml`, no name or version, `publish_to: none`,
-invalid `commit`/`remote`/`tag` in `tagRelease`), `1` for any other refusal.
-Uploaded and served (or tag + release created): `0`. Uploaded, and the
-registry has not served it in time, or its tag or GitHub release could not be
-made after uploading/pushing: `4`. Pub answering other than `0` is not proof
-that nothing went up, so the registry is asked once then: serving the version
-is a `0`. Not serving it is a `1` only after pub's `65`, its refusal before
-the upload (validation, credentials); after any other failure, and where the
-registry does not answer, it is a `4` — it may have been uploaded. The upload is not undone, and a pipeline must
-not read that as a failed publish — the registry will not take the version
-again.
+invalid (empty target list, invalid changelog/directory path, conflicting
+flags, missing/malformed `pubspec.yaml`, no name or version, `publish_to:
+none`, invalid `commit`/`remote`/`tag` in `tagRelease`), `1` for any other
+refusal. Uploaded and served (or tag + release created): `0`. Uploaded, and
+the registry has not served it in time, or its tag or GitHub release could not
+be made after uploading/pushing: `4`. A run stopped by Ctrl-C answers `1` even
+after the upload; its output says whether the version is out. Pub answering
+other than `0` is not proof that nothing went up, so the registry is asked
+once then: serving the version is a `0`. Not serving it is a `1` only after
+pub's `65`, its refusal before the upload (validation, credentials); after any
+other failure, and where the registry does not answer, it is a `4` — it may
+have been uploaded. The upload is not undone, and a pipeline must not read
+that as a failed publish — the registry will not take the version again.
 
 Note for unit tests: because `tagRelease` passes release notes via stdin,
 hand-built `VerbContext` instances in tests must supply `collectWith:` rather
@@ -189,8 +260,8 @@ than `collect:`.
 
 ## On Windows
 
-Nothing differs: `git` and `dart` are started by the engine as any `run:`
-body's program is.
+Nothing differs: `git`, `dart` and `flutter` are started by the engine as any
+`run:` body's program is.
 
 ## As functions
 
