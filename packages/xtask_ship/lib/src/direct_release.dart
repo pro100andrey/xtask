@@ -12,6 +12,7 @@ import '_internal.dart';
 import 'platform.dart';
 import 'release_notes.dart';
 import 'secret.dart';
+import 'ship_verb.dart';
 import 'windows_config.dart';
 
 final _whitespaceOrControl = RegExp(r'[\s\x00-\x1F\x7F]');
@@ -92,11 +93,29 @@ Future<String> generateSha256Sums(List<File> files) async {
   return buffer.toString();
 }
 
+/// What [uploadDirectRelease] published.
+final class DirectReleaseResult {
+  const DirectReleaseResult._({
+    required this.tag,
+    required this.createdRelease,
+    required this.assetNames,
+  });
+
+  /// The tag of the GitHub release.
+  final String tag;
+
+  /// Whether this run created the release, rather than found it there.
+  final bool createdRelease;
+
+  /// The names of the files uploaded, the checksum manifest among them.
+  final List<String> assetNames;
+}
+
 /// Publishes a cross-platform direct distribution GitHub Release with optional
 /// `SHA256SUMS.txt` checksum manifest via `gh release`.
 ///
 /// Validates all configuration and local asset files before invoking `gh`.
-/// Returns:
+/// Throws a [ShipException] with:
 /// - [ExitCode.invalidFile] (`2`) for invalid configuration, missing assets, or
 ///   duplicate asset basenames.
 /// - [ExitCode.missingTool] (`3`) when `gh` is not on `PATH`.
@@ -104,36 +123,63 @@ Future<String> generateSha256Sums(List<File> files) async {
 ///   release but uploading the assets subsequently failed or was interrupted.
 /// - [ExitCode.taskFailed] (`1`) on other `gh` failures or interruption prior
 ///   to creating the release.
-Future<int> shipDirectRelease(
+Future<DirectReleaseResult> uploadDirectRelease(
   VerbContext context,
   DirectReleaseConfig config, {
   ShipHost? host,
-}) async {
-  final effectiveHost = host ?? ShipHost.current();
+}) async => _publishDirectRelease(
+  context,
+  await _planDirectRelease(context, config, host ?? ShipHost.current()),
+);
 
+/// A release [_planDirectRelease] found nothing to refuse in.
+typedef _DirectReleasePlan = ({
+  DirectReleaseConfig config,
+  ShipHost host,
+  String ghPath,
+  String tag,
+  String? target,
+  String? repository,
+  String title,
+  String notes,
+
+  /// [VerbContext.root], absolute and normalized.
+  String root,
+  List<File> assetFiles,
+
+  /// [assetFiles], each as `gh` is given it.
+  List<String> assetUploadPaths,
+});
+
+/// Checks everything that can be before `gh` runs: nothing is changed here.
+Future<_DirectReleasePlan> _planDirectRelease(
+  VerbContext context,
+  DirectReleaseConfig config,
+  ShipHost effectiveHost,
+) async {
   final tag = config.tag.trim();
   if (tag.isEmpty ||
       tag.startsWith('-') ||
       _whitespaceOrControl.hasMatch(tag)) {
-    context.log(
+    throw ShipException(
       'invalid release tag `${config.tag}`: must be non-empty, not start with '
       '`-`, and contain no whitespace',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   }
 
   if (config.prerelease && (config.latest ?? false)) {
-    context.log(
+    throw ShipException(
       'cannot mark prerelease `$tag` as both `prerelease` and `latest`',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   }
 
   if (config.draft && (config.latest ?? false)) {
-    context.log(
+    throw ShipException(
       'cannot mark draft release `$tag` as both `draft` and `latest`',
+      exitCode: ExitCode.invalidFile,
     );
-    return ExitCode.invalidFile;
   }
 
   String? target;
@@ -142,11 +188,11 @@ Future<int> shipDirectRelease(
     if (trimmed.isEmpty ||
         trimmed.startsWith('-') ||
         _whitespaceOrControl.hasMatch(trimmed)) {
-      context.log(
+      throw ShipException(
         'invalid release target `$rawTarget`: must be a branch name or commit '
         'SHA without whitespace, not starting with `-`',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     target = trimmed;
   }
@@ -158,11 +204,11 @@ Future<int> shipDirectRelease(
         trimmed.startsWith('-') ||
         _whitespaceOrControl.hasMatch(trimmed) ||
         !trimmed.contains('/')) {
-      context.log(
+      throw ShipException(
         'invalid repository `$rawRepo`: expected `OWNER/REPO` or '
         '`HOST/OWNER/REPO`',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     repository = trimmed;
   }
@@ -176,28 +222,32 @@ Future<int> shipDirectRelease(
         rejectLeadingDash: true,
       );
     } on Object catch (error) {
-      context.log('invalid checksumFileName `$checksumName`: $error');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'invalid checksumFileName `$checksumName`: $error',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     if (checksumName.contains('#')) {
-      context.log(
+      throw ShipException(
         'invalid checksumFileName `$checksumName`: must not contain `#` '
         '(GitHub CLI treats `#` as an asset display-label separator)',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     if (_hasGlobMeta(checksumName, effectiveHost)) {
-      context.log(
+      throw ShipException(
         'invalid checksumFileName `$checksumName`: must not contain glob '
         'characters (`gh release upload` expands them as a pattern)',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
   }
 
   if (config.assets.isEmpty) {
-    context.log('direct release `$tag` must specify at least one asset');
-    return ExitCode.invalidFile;
+    throw ShipException(
+      'direct release `$tag` must specify at least one asset',
+      exitCode: ExitCode.invalidFile,
+    );
   }
 
   final normalizedRoot = p.normalize(p.absolute(context.root));
@@ -210,43 +260,43 @@ Future<int> shipDirectRelease(
         trimmed.contains('\x00') ||
         trimmed.contains('\r') ||
         trimmed.contains('\n')) {
-      context.log('direct release asset path must be a non-empty valid path');
-      return ExitCode.invalidFile;
-    }
-    final String resolved;
-    try {
-      resolved = resolveAgainstRoot(
-        context,
-        trimmed,
-        label: 'direct release asset',
+      throw const ShipException(
+        'direct release asset path must be a non-empty valid path',
+        exitCode: ExitCode.invalidFile,
       );
-    } on ShipException catch (error) {
-      context.log(error.message);
-      return error.exitCode;
     }
+    final resolved = resolveAgainstRoot(
+      context,
+      trimmed,
+      label: 'direct release asset',
+    );
     final file = File(resolved);
     if (!file.existsSync() || !FileSystemEntity.isFileSync(resolved)) {
-      context.log('direct release asset does not exist: `$rawAsset`');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'direct release asset does not exist: `$rawAsset`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     final base = p.basename(resolved);
     if (base.contains('#')) {
-      context.log(
+      throw ShipException(
         'direct release asset `$base` must not contain `#` '
         '(GitHub CLI treats `#` as an asset display-label separator)',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     if (!seenBasenames.add(base)) {
-      context.log('duplicate direct release asset filename `$base`');
-      return ExitCode.invalidFile;
+      throw ShipException(
+        'duplicate direct release asset filename `$base`',
+        exitCode: ExitCode.invalidFile,
+      );
     }
     if (config.generateChecksums && base == config.checksumFileName) {
-      context.log(
+      throw ShipException(
         'direct release asset `$base` collides with generated checksum file '
         '`${config.checksumFileName}`',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     final uploadArg = _formatGhUploadPath(
       resolved,
@@ -254,18 +304,18 @@ Future<int> shipDirectRelease(
       host: effectiveHost,
     );
     if (uploadArg.contains('#')) {
-      context.log(
+      throw ShipException(
         'direct release asset path `$uploadArg` contains `#`, which GitHub CLI '
         'treats as a display-label separator',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     if (_hasGlobMeta(uploadArg, effectiveHost)) {
-      context.log(
+      throw ShipException(
         'direct release asset path `$uploadArg` contains glob characters, '
         'which `gh release upload` expands as a pattern',
+        exitCode: ExitCode.invalidFile,
       );
-      return ExitCode.invalidFile;
     }
     assetFiles.add(file);
     assetUploadPaths.add(uploadArg);
@@ -277,40 +327,63 @@ Future<int> shipDirectRelease(
 
   var notesBody = effectiveTitle;
   if (config.releaseNotes case final notesSource?) {
-    try {
-      final versionForNotes = (config.version?.trim().isNotEmpty ?? false)
-          ? config.version!.trim()
-          : _versionFromTag(tag);
-      final loaded = await loadReleaseNotes(
-        context,
-        notesSource,
-        version: versionForNotes,
-      );
-      final selected = _selectPrimaryNotes(loaded);
-      if (selected.isNotEmpty) {
-        notesBody = selected;
-      }
-    } on ShipException catch (error) {
-      context.log(error.message);
-      return error.exitCode;
+    final versionForNotes = (config.version?.trim().isNotEmpty ?? false)
+        ? config.version!.trim()
+        : _versionFromTag(tag);
+    final loaded = await loadReleaseNotes(
+      context,
+      notesSource,
+      version: versionForNotes,
+    );
+    final selected = _selectPrimaryNotes(loaded);
+    if (selected.isNotEmpty) {
+      notesBody = selected;
     }
   }
 
-  final String ghPath;
-  try {
-    ghPath = ensureToolAvailable(
-      context,
-      'gh',
-      workingDirectory: context.root,
-      installHint: 'install GitHub CLI to publish direct releases',
-    );
-  } on ShipException catch (error) {
-    context.log(error.message);
-    return error.exitCode;
-  }
+  final ghPath = ensureToolAvailable(
+    context,
+    'gh',
+    workingDirectory: context.root,
+    installHint: 'install GitHub CLI to publish direct releases',
+  );
+
+  return (
+    config: config,
+    host: effectiveHost,
+    ghPath: ghPath,
+    tag: tag,
+    target: target,
+    repository: repository,
+    title: effectiveTitle,
+    notes: notesBody,
+    root: normalizedRoot,
+    assetFiles: assetFiles,
+    assetUploadPaths: assetUploadPaths,
+  );
+}
+
+/// Creates the release of [plan] unless it is there, and uploads the assets.
+Future<DirectReleaseResult> _publishDirectRelease(
+  VerbContext context,
+  _DirectReleasePlan plan,
+) {
+  final (
+    :config,
+    host: effectiveHost,
+    :ghPath,
+    :tag,
+    :target,
+    :repository,
+    title: effectiveTitle,
+    notes: notesBody,
+    root: normalizedRoot,
+    :assetFiles,
+    :assetUploadPaths,
+  ) = plan;
 
   if (context.isInterrupted) {
-    return ExitCode.taskFailed;
+    throw const ShipException('interrupted before `gh release view`');
   }
 
   final repoArgs = <String>[
@@ -321,13 +394,7 @@ Future<int> shipDirectRelease(
     final uploadPaths = <String>[...assetUploadPaths];
 
     if (config.generateChecksums) {
-      final String sums;
-      try {
-        sums = await generateSha256Sums(assetFiles);
-      } on ShipException catch (error) {
-        context.log(error.message);
-        return error.exitCode;
-      }
+      final sums = await generateSha256Sums(assetFiles);
       final sumsFile = File(p.join(scratchDir.path, config.checksumFileName))
         ..writeAsStringSync(sums, flush: true);
       final sumsUploadArg = _formatGhUploadPath(
@@ -336,18 +403,18 @@ Future<int> shipDirectRelease(
         host: effectiveHost,
       );
       if (sumsUploadArg.contains('#')) {
-        context.log(
+        throw ShipException(
           'generated checksum file path `$sumsUploadArg` contains `#`, which '
           'GitHub CLI treats as a display-label separator',
+          exitCode: ExitCode.invalidFile,
         );
-        return ExitCode.invalidFile;
       }
       if (_hasGlobMeta(sumsUploadArg, effectiveHost)) {
-        context.log(
+        throw ShipException(
           'generated checksum file path `$sumsUploadArg` contains glob '
           'characters, which `gh release upload` expands as a pattern',
+          exitCode: ExitCode.invalidFile,
         );
-        return ExitCode.invalidFile;
       }
       uploadPaths.add(sumsUploadArg);
     }
@@ -361,22 +428,23 @@ Future<int> shipDirectRelease(
     ], workingDirectory: context.root);
 
     if (context.isInterrupted) {
-      return ExitCode.taskFailed;
+      throw const ShipException('interrupted during `gh release view`');
     }
     if (viewed.exitCode == ExitCode.missingTool) {
-      context.log('`gh` executable could not be started');
-      return ExitCode.missingTool;
+      throw const ShipException(
+        '`gh` executable could not be started',
+        exitCode: ExitCode.missingTool,
+      );
     }
 
     var createdRelease = false;
     if (viewed.exitCode != ExitCode.success) {
       if (!_isReleaseNotFound(viewed)) {
         final detail = summarizeProcessOutput(viewed);
-        context.log(
+        throw ShipException(
           '`gh release view $tag` failed (exit ${viewed.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}',
         );
-        return ExitCode.taskFailed;
       }
       final createArgv = <String>[
         ghPath,
@@ -402,29 +470,28 @@ Future<int> shipDirectRelease(
       if (created.exitCode == ExitCode.success) {
         createdRelease = true;
         if (context.isInterrupted) {
-          context.log(
+          throw ShipException(
             'interrupted right after creating GitHub release `$tag`; assets '
             'were not uploaded — re-run to upload them',
+            exitCode: ExitCode.continuationFailed,
           );
-          return ExitCode.continuationFailed;
         }
         context.log('created GitHub release `$tag`');
       } else {
         if (context.isInterrupted) {
-          context.log(
+          throw ShipException(
             'interrupted during `gh release create $tag`; the release may or '
             'may not have been created — check GitHub before re-running',
           );
-          return ExitCode.taskFailed;
         }
         final detail = summarizeProcessOutput(created);
-        context.log(
+        throw ShipException(
           '`gh release create $tag` failed (exit ${created.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}',
+          exitCode: created.exitCode == ExitCode.missingTool
+              ? ExitCode.missingTool
+              : ExitCode.taskFailed,
         );
-        return created.exitCode == ExitCode.missingTool
-            ? ExitCode.missingTool
-            : ExitCode.taskFailed;
       }
     }
 
@@ -445,44 +512,51 @@ Future<int> shipDirectRelease(
 
     if (context.isInterrupted) {
       if (createdRelease) {
-        context.log(
+        throw ShipException(
           'GitHub release `$tag` was created, but asset upload was '
           'interrupted; re-run to upload remaining assets',
+          exitCode: ExitCode.continuationFailed,
         );
-        return ExitCode.continuationFailed;
       }
-      return ExitCode.taskFailed;
+      throw ShipException('interrupted during `gh release upload $tag`');
     }
 
     if (uploaded.exitCode != ExitCode.success) {
       final detail = summarizeProcessOutput(uploaded);
       if (createdRelease) {
-        context.log(
+        throw ShipException(
           'GitHub release `$tag` was created, but `gh release upload` failed '
           '(exit ${uploaded.exitCode})'
           '${detail.isEmpty ? '' : ': $detail'}; re-run to upload assets',
+          exitCode: ExitCode.continuationFailed,
         );
-        return ExitCode.continuationFailed;
       }
-      context.log(
+      throw ShipException(
         '`gh release upload $tag` failed (exit ${uploaded.exitCode})'
         '${detail.isEmpty ? '' : ': $detail'}',
+        exitCode: uploaded.exitCode == ExitCode.missingTool
+            ? ExitCode.missingTool
+            : ExitCode.taskFailed,
       );
-      return uploaded.exitCode == ExitCode.missingTool
-          ? ExitCode.missingTool
-          : ExitCode.taskFailed;
     }
 
     context.log(
       '✓ uploaded ${uploadPaths.length} asset(s) to GitHub release `$tag`',
     );
-    return ExitCode.success;
+    return DirectReleaseResult._(
+      tag: tag,
+      createdRelease: createdRelease,
+      assetNames: List.unmodifiable(uploadPaths.map(p.basename)),
+    );
   }, prefix: 'xtask_direct_rel_');
 }
 
-/// Returns an `xtask` [Verb] wrapping [shipDirectRelease].
+/// Returns an `xtask` [Verb] wrapping [uploadDirectRelease].
 Verb directReleaseUpload(DirectReleaseConfig config, {ShipHost? host}) =>
-    (context) => shipDirectRelease(context, config, host: host);
+    shipVerb(
+      'directReleaseUpload',
+      (context) => uploadDirectRelease(context, config, host: host),
+    );
 
 bool _isReleaseNotFound(Captured result) {
   if (result.exitCode == 4) {

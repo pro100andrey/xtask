@@ -151,6 +151,9 @@ void main() {
         packagePath: 'app.msix',
       ),
       'microsoftStoreCliUpload': microsoftStoreCliUpload(inputPath: 'a.msix'),
+      'directReleaseUpload': directReleaseUpload(
+        const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+      ),
     };
 
     for (final MapEntry(key: name, value: verb) in verbs.entries) {

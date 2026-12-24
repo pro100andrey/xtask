@@ -30,6 +30,8 @@ First release: release verbs for `xtask`.
 - **Shared pieces:** `SecretSource` for secrets read when a verb runs,
   `AppVersion` and `BuildNumberSource` for store versions, and
   `ReleaseNotesSource` for release notes checked against each store's limit.
+  `shipVerb` makes a verb of your own out of these functions: a
+  `ShipException` carries the exit code the verb answers with.
 - Every verb answers with `xtask`'s exit codes, `4` meaning that an
   irreversible step (an upload, a commit, a notarization) happened and
   something after it failed.

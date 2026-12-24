@@ -29,7 +29,9 @@ the verb runs and put on disk only inside the task's scratch directory.
 | `certsSync`, `certsCheck`, `appleDevicesRegister` | Signing certificates and profiles kept in an encrypted git repository, checked for expiry, and test devices registered with Apple. | [doc/signing-and-certs.md](doc/signing-and-certs.md) |
 
 Each verb also exists as a plain function (`buildIosIpa`, `uploadToGooglePlay`,
-…) for a project that composes its own verb from several steps.
+…) for a project that composes its own verb from several steps. `shipVerb`
+makes such steps a verb: it refuses command-line arguments the verb does not
+take, and logs a `ShipException` thrown by a step and answers its exit code.
 
 ## Quick start
 

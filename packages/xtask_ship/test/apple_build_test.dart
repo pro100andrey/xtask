@@ -469,6 +469,8 @@ void _exitCodeTests() {
 
         expect(answered, code);
         expect(verb.logged.join('\n'), contains(says));
+        // The step that failed says so itself, once.
+        expect(verb.logged.join('\n'), isNot(contains('post-notarization')));
       });
     }
 

@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/direct_release.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/release_notes.dart';
 import 'package:xtask_ship/src/secret.dart';
+import 'package:xtask_ship/src/ship_verb.dart';
 import 'package:xtask_ship/src/windows_config.dart';
 
 typedef _CapturedCall = ({
@@ -16,7 +18,177 @@ typedef _CapturedCall = ({
   String? stdin,
 });
 
+/// The exit code [run] answers with as a verb, its message in the log.
+Future<int> _exitCode(
+  RecordingVerbContext verb,
+  Future<void> Function(VerbContext context) run,
+) => shipVerb('release', run)(verb.context);
+
+void _exitCodeTests() {
+  group('what a direct release answers', () {
+    late Directory root;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('xtask_ship_release_codes_');
+      File(p.join(root.path, 'app.exe')).writeAsStringSync('binary');
+    });
+
+    tearDown(() => root.deleteSync(recursive: true));
+
+    for (final (name, config) in const [
+      ('tag', DirectReleaseConfig(tag: '-v', assets: ['app.exe'])),
+      (
+        'draft and latest',
+        DirectReleaseConfig(
+          tag: 'v1',
+          assets: ['app.exe'],
+          draft: true,
+          latest: true,
+        ),
+      ),
+      (
+        'prerelease and latest',
+        DirectReleaseConfig(
+          tag: 'v1',
+          assets: ['app.exe'],
+          prerelease: true,
+          latest: true,
+        ),
+      ),
+      ('target', DirectReleaseConfig(tag: 'v1', assets: [], target: '-x')),
+      (
+        'repository',
+        DirectReleaseConfig(tag: 'v1', assets: [], repository: 'x'),
+      ),
+      (
+        'checksum name',
+        DirectReleaseConfig(tag: 'v1', assets: [], checksumFileName: 'a/b'),
+      ),
+      ('no assets', DirectReleaseConfig(tag: 'v1', assets: [])),
+      ('missing asset', DirectReleaseConfig(tag: 'v1', assets: ['none'])),
+      (
+        'duplicate asset',
+        DirectReleaseConfig(tag: 'v1', assets: ['app.exe', 'app.exe']),
+      ),
+    ]) {
+      test('refused $name: 2, nothing started', () async {
+        final verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+        );
+        final code = await _exitCode(
+          verb,
+          (c) => uploadDirectRelease(c, config),
+        );
+        expect(code, ExitCode.invalidFile);
+        expect(verb.calls, isEmpty);
+      });
+    }
+
+    // Each row: how `view`, `create` and `upload` end, and at which of them
+    // Ctrl-C arrives.
+    for (final (name, view, create, upload, stopAt, code) in [
+      ('view fails', 70, 0, 0, null, 1),
+      ('view cannot start', 3, 0, 0, null, 3),
+      ('Ctrl-C during view', 0, 0, 0, 'view', 1),
+      ('create fails', null, 70, 0, null, 1),
+      ('create cannot start', null, 3, 0, null, 3),
+      ('Ctrl-C fails create', null, 70, 0, 'create', 1),
+      ('Ctrl-C after create', null, 0, 0, 'create', 4),
+      ('upload fails after create', null, 0, 70, null, 4),
+      ('upload cannot start after create', null, 0, 3, null, 4),
+      ('Ctrl-C during upload after create', null, 0, 0, 'upload', 4),
+      ('upload fails', 0, 0, 70, null, 1),
+      ('upload cannot start', 0, 0, 3, null, 3),
+      ('Ctrl-C during upload', 0, 0, 0, 'upload', 1),
+    ]) {
+      test('$name: $code', () async {
+        late final RecordingVerbContext verb;
+        verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) {
+            final step = call.argv[2];
+            if (step == stopAt) {
+              verb.interrupt();
+            }
+            return switch (step) {
+              'view' when view == null => answer(
+                exitCode: ExitCode.taskFailed,
+                stderr: 'release not found',
+              ),
+              'view' => answer(exitCode: view!),
+              'create' => answer(exitCode: create),
+              _ => answer(exitCode: upload),
+            };
+          },
+        );
+        final answered = await _exitCode(
+          verb,
+          (c) => uploadDirectRelease(
+            c,
+            const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+          ),
+        );
+        expect(answered, code);
+      });
+    }
+
+    test('returns the tag, what was uploaded and who created it', () async {
+      for (final existing in [false, true]) {
+        final verb = RecordingVerbContext(
+          root: root.path,
+          which: (name) => name,
+          script: (call) => call.argv[2] == 'view' && !existing
+              ? answer(
+                  exitCode: ExitCode.taskFailed,
+                  stderr: 'release not found',
+                )
+              : answer(),
+        );
+
+        final result = await uploadDirectRelease(
+          verb.context,
+          const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+        );
+
+        expect(result.tag, 'v1');
+        expect(result.createdRelease, !existing);
+        expect(result.assetNames, ['app.exe', 'SHA256SUMS.txt']);
+      }
+    });
+
+    test('gh is missing: 3', () async {
+      final verb = RecordingVerbContext(root: root.path, which: (_) => null);
+      final code = await _exitCode(
+        verb,
+        (c) => uploadDirectRelease(
+          c,
+          const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+        ),
+      );
+      expect(code, ExitCode.missingTool);
+    });
+
+    test('already stopped: 1, nothing started', () async {
+      final verb = RecordingVerbContext(root: root.path, which: (name) => name)
+        ..interrupt();
+      final code = await _exitCode(
+        verb,
+        (c) => uploadDirectRelease(
+          c,
+          const DirectReleaseConfig(tag: 'v1', assets: ['app.exe']),
+        ),
+      );
+      expect(code, ExitCode.taskFailed);
+      expect(verb.calls, isEmpty);
+    });
+  });
+}
+
 void main() {
+  _exitCodeTests();
+
   late Directory root;
   late List<String> logs;
 
@@ -144,7 +316,7 @@ void main() {
     });
   });
 
-  group('shipDirectRelease & directReleaseUpload', () {
+  group('uploadDirectRelease & directReleaseUpload', () {
     test('returns ExitCode.missingTool (3) when gh is absent', () async {
       final asset = File(p.join(root.path, 'dist', 'app.exe'))
         ..createSync(recursive: true)
@@ -196,19 +368,22 @@ void main() {
           },
         );
 
-        final code = await shipDirectRelease(
-          ctx,
-          DirectReleaseConfig(
-            tag: 'v1.2.3',
-            title: 'MyApp v1.2.3',
-            assets: ['dist/app-win.exe', macDmg.path],
-            releaseNotes: const ChangelogReleaseNotes(),
-            prerelease: true,
-            draft: true,
-            latest: false,
-            repository: 'acme/myapp',
+        final code = await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            DirectReleaseConfig(
+              tag: 'v1.2.3',
+              title: 'MyApp v1.2.3',
+              assets: ['dist/app-win.exe', macDmg.path],
+              releaseNotes: const ChangelogReleaseNotes(),
+              prerelease: true,
+              draft: true,
+              latest: false,
+              repository: 'acme/myapp',
+            ),
           ),
-        );
+        )(ctx);
 
         expect(code, ExitCode.success);
         expect(calls, hasLength(3));
@@ -266,7 +441,7 @@ void main() {
           '$abcDigest  app-win.exe\n',
         );
 
-        // Scratch checksum file cleaned up after shipDirectRelease returns.
+        // Scratch checksum file cleaned up after uploadDirectRelease returns.
         expect(File(capturedSumsPath!).existsSync(), isFalse);
       },
     );
@@ -285,15 +460,18 @@ void main() {
           },
         );
 
-        final code = await shipDirectRelease(
-          ctx,
-          DirectReleaseConfig(
-            tag: 'v2.0.0',
-            assets: [asset.path],
-            generateChecksums: false,
-            clobber: false,
+        final code = await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            DirectReleaseConfig(
+              tag: 'v2.0.0',
+              assets: [asset.path],
+              generateChecksums: false,
+              clobber: false,
+            ),
           ),
-        );
+        )(ctx);
 
         expect(code, ExitCode.success);
         expect(calls, hasLength(2));
@@ -331,10 +509,13 @@ void main() {
           },
         );
 
-        final code = await shipDirectRelease(
-          ctx,
-          DirectReleaseConfig(tag: 'v3.0.0', assets: [asset.path]),
-        );
+        final code = await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            DirectReleaseConfig(tag: 'v3.0.0', assets: [asset.path]),
+          ),
+        )(ctx);
 
         expect(code, ExitCode.continuationFailed);
         expect(
@@ -360,10 +541,13 @@ void main() {
           },
         );
 
-        final code = await shipDirectRelease(
-          ctx,
-          DirectReleaseConfig(tag: 'v3.0.0', assets: [asset.path]),
-        );
+        final code = await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            DirectReleaseConfig(tag: 'v3.0.0', assets: [asset.path]),
+          ),
+        )(ctx);
         expect(code, ExitCode.taskFailed);
       },
     );
@@ -384,99 +568,129 @@ void main() {
         final ctx = makeContext(tools: {'gh': '/usr/bin/gh'});
 
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(tag: '--bad-tag', assets: [f1.path]),
-          ),
-          ExitCode.invalidFile,
-        );
-        expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0-rc.1',
-              assets: [f1.path],
-              prerelease: true,
-              latest: true,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(tag: '--bad-tag', assets: [f1.path]),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await shipDirectRelease(
-            ctx,
-            const DirectReleaseConfig(tag: 'v1.0.0', assets: []),
-          ),
-          ExitCode.invalidFile,
-        );
-        expect(
-          await shipDirectRelease(
-            ctx,
-            const DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: ['nonexistent.exe'],
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0-rc.1',
+                assets: [f1.path],
+                prerelease: true,
+                latest: true,
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(tag: 'v1.0.0', assets: [f1.path, f2.path]),
-          ),
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              const DirectReleaseConfig(tag: 'v1.0.0', assets: []),
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(tag: 'v1.0.0', assets: [sumsCollision.path]),
-          ),
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              const DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: ['nonexistent.exe'],
+              ),
+            ),
+          )(ctx),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(tag: 'v1.0.0', assets: [f1.path, f2.path]),
+            ),
+          )(ctx),
+          ExitCode.invalidFile,
+        );
+        expect(
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(tag: 'v1.0.0', assets: [sumsCollision.path]),
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         // draft + latest is invalid on GitHub Releases.
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [f1.path],
-              draft: true,
-              latest: true,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [f1.path],
+                draft: true,
+                latest: true,
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         // Checksum file names with CR/LF or `#` are refused.
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [f1.path],
-              checksumFileName: 'SUMS\n.txt',
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [f1.path],
+                checksumFileName: 'SUMS\n.txt',
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [f1.path],
-              checksumFileName: 'SUMS#1.txt',
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [f1.path],
+                checksumFileName: 'SUMS#1.txt',
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         // Asset basenames containing `#` are refused.
         final hashAsset = File(p.join(root.path, 'app#1.zip'))
           ..writeAsStringSync('hash');
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(tag: 'v1.0.0', assets: [hashAsset.path]),
-          ),
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(tag: 'v1.0.0', assets: [hashAsset.path]),
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
       },
@@ -503,14 +717,17 @@ void main() {
           },
         );
         expect(
-          await shipDirectRelease(
-            authCtx,
-            DirectReleaseConfig(
-              tag: 'v4.0.0',
-              assets: [asset.path],
-              draft: true,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v4.0.0',
+                assets: [asset.path],
+                draft: true,
+              ),
             ),
-          ),
+          )(authCtx),
           ExitCode.taskFailed,
         );
         expect(authCalls, hasLength(1));
@@ -526,14 +743,17 @@ void main() {
           },
         );
         expect(
-          await shipDirectRelease(
-            transientCtx,
-            DirectReleaseConfig(
-              tag: 'v4.0.0',
-              assets: [asset.path],
-              draft: true,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v4.0.0',
+                assets: [asset.path],
+                draft: true,
+              ),
             ),
-          ),
+          )(transientCtx),
           ExitCode.taskFailed,
         );
         expect(transientCalls, hasLength(1));
@@ -554,14 +774,17 @@ void main() {
           },
         );
         expect(
-          await shipDirectRelease(
-            notFoundCtx,
-            DirectReleaseConfig(
-              tag: 'v4.0.0',
-              assets: [asset.path],
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v4.0.0',
+                assets: [asset.path],
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(notFoundCtx),
           ExitCode.success,
         );
         expect(notFoundCalls.map((c) => c.argv[2]).toList(), [
@@ -593,10 +816,13 @@ void main() {
             },
           );
           expect(
-            await shipDirectRelease(
-              ctx,
-              DirectReleaseConfig(tag: 'v4.0.0', assets: [asset.path]),
-            ),
+            await shipVerb(
+              'release',
+              (c) => uploadDirectRelease(
+                c,
+                DirectReleaseConfig(tag: 'v4.0.0', assets: [asset.path]),
+              ),
+            )(ctx),
             ExitCode.taskFailed,
             reason: stderr,
           );
@@ -625,20 +851,26 @@ void main() {
         generateChecksums: false,
       );
       expect(
-        await shipDirectRelease(
-          ctx,
-          config,
-          host: ShipHost.fake(isLinux: true),
-        ),
+        await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            config,
+            host: ShipHost.fake(isLinux: true),
+          ),
+        )(ctx),
         ExitCode.invalidFile,
       );
       expect(calls, isEmpty);
       expect(
-        await shipDirectRelease(
-          ctx,
-          config,
-          host: ShipHost.fake(isWindows: true),
-        ),
+        await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            config,
+            host: ShipHost.fake(isWindows: true),
+          ),
+        )(ctx),
         ExitCode.success,
       );
       expect(calls, isNotEmpty);
@@ -663,35 +895,44 @@ void main() {
         final bracket = File(p.join(root.path, 'app[1].zip'))
           ..writeAsStringSync('x');
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(tag: 'v1.0.0', assets: [bracket.path]),
-          ),
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(tag: 'v1.0.0', assets: [bracket.path]),
+            ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(calls, isEmpty);
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [bracket.path],
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [bracket.path],
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         final plain = File(p.join(root.path, 'app.zip'))
           ..writeAsStringSync('x');
         expect(
-          await shipDirectRelease(
-            ctx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [plain.path],
-              checksumFileName: 'SUMS[1].txt',
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [plain.path],
+                checksumFileName: 'SUMS[1].txt',
+              ),
             ),
-          ),
+          )(ctx),
           ExitCode.invalidFile,
         );
         expect(calls, isEmpty);
@@ -745,14 +986,17 @@ void main() {
               },
         );
         expect(
-          await shipDirectRelease(
-            globCtx,
-            DirectReleaseConfig(
-              tag: 'v1.0.0',
-              assets: [asset.path],
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'v1.0.0',
+                assets: [asset.path],
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(globCtx),
           ExitCode.success,
         );
         expect(globCalls.last.argv.skip(globCalls.last.argv.indexOf('--')), [
@@ -830,15 +1074,18 @@ void main() {
         // 1. Tag `my-vibe-1.0.0` must NOT strip `-v` from `-vibe`, and asset
         // under `#` root must be passed as repo-relative path after `--`.
         expect(
-          await shipDirectRelease(
-            hashCtx,
-            DirectReleaseConfig(
-              tag: 'my-vibe-1.0.0',
-              assets: [asset.path],
-              releaseNotes: const ChangelogReleaseNotes(),
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'my-vibe-1.0.0',
+                assets: [asset.path],
+                releaseNotes: const ChangelogReleaseNotes(),
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(hashCtx),
           ExitCode.success,
         );
         expect(calls[1].stdin, '- Kept vibe tag intact.');
@@ -856,15 +1103,18 @@ void main() {
         // 2. Tag `version-2.0.0` must NOT strip leading `v` from `version`.
         calls.clear();
         expect(
-          await shipDirectRelease(
-            hashCtx,
-            DirectReleaseConfig(
-              tag: 'version-2.0.0',
-              assets: [asset.path],
-              releaseNotes: const ChangelogReleaseNotes(),
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'version-2.0.0',
+                assets: [asset.path],
+                releaseNotes: const ChangelogReleaseNotes(),
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(hashCtx),
           ExitCode.success,
         );
         expect(calls[1].stdin, '- Kept version prefix intact.');
@@ -872,15 +1122,18 @@ void main() {
         // 3. Tag `app-v3.1.4` DOES strip `-v` before digit.
         calls.clear();
         expect(
-          await shipDirectRelease(
-            hashCtx,
-            DirectReleaseConfig(
-              tag: 'app-v3.1.4',
-              assets: [asset.path],
-              releaseNotes: const ChangelogReleaseNotes(),
-              generateChecksums: false,
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              DirectReleaseConfig(
+                tag: 'app-v3.1.4',
+                assets: [asset.path],
+                releaseNotes: const ChangelogReleaseNotes(),
+                generateChecksums: false,
+              ),
             ),
-          ),
+          )(hashCtx),
           ExitCode.success,
         );
         expect(calls[1].stdin, '- Extracted prefixed semver.');
@@ -900,28 +1153,34 @@ void main() {
           return (exitCode: ExitCode.success, stdout: '', stderr: '');
         },
       );
-      final code = await shipDirectRelease(
-        ctx,
-        const DirectReleaseConfig(
-          tag: 'v1.0.0',
-          assets: ['app.exe'],
-          generateChecksums: false,
-          target: 'abc123',
+      final code = await shipVerb(
+        'release',
+        (c) => uploadDirectRelease(
+          c,
+          const DirectReleaseConfig(
+            tag: 'v1.0.0',
+            assets: ['app.exe'],
+            generateChecksums: false,
+            target: 'abc123',
+          ),
         ),
-      );
+      )(ctx);
       expect(code, ExitCode.success);
       final create = calls.firstWhere((c) => c.argv[2] == 'create').argv;
       expect(create, containsAllInOrder(['--target', 'abc123']));
 
       expect(
-        await shipDirectRelease(
-          ctx,
-          const DirectReleaseConfig(
-            tag: 'v1.0.0',
-            assets: ['app.exe'],
-            target: '--evil',
+        await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            const DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: ['app.exe'],
+              target: '--evil',
+            ),
           ),
-        ),
+        )(ctx),
         ExitCode.invalidFile,
       );
     });
@@ -946,10 +1205,13 @@ void main() {
           },
         );
         expect(
-          await shipDirectRelease(
-            ctx,
-            const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
-          ),
+          await shipVerb(
+            'release',
+            (c) => uploadDirectRelease(
+              c,
+              const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
+            ),
+          )(ctx),
           ExitCode.continuationFailed,
         );
       },
@@ -974,10 +1236,13 @@ void main() {
       );
 
       expect(
-        await shipDirectRelease(
-          ctx,
-          const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
-        ),
+        await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
+          ),
+        )(ctx),
         ExitCode.taskFailed,
       );
       expect(subcommands, ['view', 'create']);
@@ -1002,13 +1267,16 @@ void main() {
       );
 
       expect(
-        await shipDirectRelease(
-          ctx,
-          DirectReleaseConfig(
-            tag: 'v1.0.0',
-            assets: [p.relative(secret.path, from: root.path)],
+        await shipVerb(
+          'release',
+          (c) => uploadDirectRelease(
+            c,
+            DirectReleaseConfig(
+              tag: 'v1.0.0',
+              assets: [p.relative(secret.path, from: root.path)],
+            ),
           ),
-        ),
+        )(ctx),
         ExitCode.invalidFile,
       );
       expect(
