@@ -1066,6 +1066,11 @@ Future<T> withGitVault<T>(
           'vault_ssh_key',
           host: effectiveHost,
         );
+        emitCiMask(
+          context,
+          utf8.decode(keyFile.readAsBytesSync(), allowMalformed: true),
+          host: effectiveHost,
+        );
         sshKeyPath = effectiveHost.isWindows
             ? keyFile.path.replaceAll(r'\', '/')
             : keyFile.path;

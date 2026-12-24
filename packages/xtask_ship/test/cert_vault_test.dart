@@ -1184,6 +1184,43 @@ void main() {
       }
     });
 
+    test('masks each line of the SSH key in the CI log', () async {
+      const lines = [
+        '-----BEGIN OPENSSH PRIVATE KEY-----',
+        'b3BlbnNzaC1rZXktdjEAAAAA',
+        '-----END OPENSSH PRIVATE KEY-----',
+      ];
+      await withGitVault(
+        makeContext(
+          env: const {'GITHUB_ACTIONS': 'true'},
+          collectWith:
+              (
+                argv, {
+                workingDirectory,
+                env,
+                unsetEnv,
+                includeParentEnvironment = true,
+                timeout,
+                stdin,
+              }) async => (
+                exitCode: ExitCode.success,
+                stdout: '',
+                stderr: '',
+              ),
+        ),
+        GitVaultConfig(
+          repositoryUrl: 'git@example.invalid:org/vault.git',
+          sshPrivateKey: InlineSecret('${lines.join('\n')}\n'),
+        ),
+        (backend) async {},
+        host: ShipHost.fake(isLinux: true),
+      );
+
+      expect(logs.where((line) => line.startsWith('::add-mask::')), [
+        for (final line in lines) '::add-mask::$line',
+      ]);
+    });
+
     test(
       'Windows git_askpass.cmd guards quote-stripping with if defined '
       'XTASK_PROMPT, avoids metacharacter hazards, and normalizes path',
