@@ -17,11 +17,22 @@ import 'package:xtask/xtask.dart';
 /// is marked before it is swapped in ([markDirectory]), so the next run knows
 /// it.
 ///
+/// **Only its own leftovers are cleared.** The two directories the swap goes
+/// through are `<into>.xtask_kit-new-<time>` and `<into>.xtask_kit-old-<time>`.
+/// The copy is marked before anything goes into it, and what is moved aside
+/// before it is moved, so a run stopped at any point leaves directories the
+/// next one knows: those carrying [owner]'s mark, or stopped before the mark
+/// was written whole. `<into>.new` and `<into>.old`, which earlier versions
+/// used, are cleared only where they carry that mark. Anything else beside
+/// [into] is somebody's, and stays. A leftover that cannot be removed is said
+/// and left, and does not stop the install.
+///
 /// The copy is `cp -a`, started through [context] like any other process the
 /// verb starts: it keeps the executable bits, which `dart:io` cannot set, and
 /// its output reaches the run's report. Until the copy has succeeded nothing
 /// at [into] is touched — a full disk halfway through leaves the earlier
-/// install working and a `.new` beside it, which the next run clears.
+/// install working, and a copy the run was stopped in the middle of is cleared
+/// by the next one.
 ///
 /// POSIX only, because `cp -a` is. The window in which [into] does not exist
 /// is two renames long rather than the length of a copy; it is not zero, and
@@ -39,19 +50,18 @@ Future<int> replaceDirectory(
     context.log(why);
     return ExitCode.taskFailed;
   }
-  final fresh = '$into.new';
-  final old = '$into.old';
-  // A leftover of an earlier run that cannot go is said before anything is
-  // copied: past this point a failure has a half-made directory to explain.
-  for (final leftover in [fresh, old]) {
-    if (_removed(leftover) case final why?) {
-      context.log('$leftover is left from an earlier run and $why');
-      return ExitCode.taskFailed;
-    }
-  }
+  final stamp = DateTime.now().millisecondsSinceEpoch;
+  final fresh = _unused('$into.$_fresh', stamp);
+  final old = _unused('$into.$_aside', stamp);
+  // Unfinished copies go before this one is made, to give their space back.
+  // What was moved aside stays until the copy has succeeded: after a swap
+  // stopped half-way it is the only install there is.
+  _sweep(context, into, _fresh, legacy: 'new', owner: owner);
   try {
     Directory(fresh).createSync(recursive: true);
+    markDirectory(fresh, owner: owner);
   } on FileSystemException catch (error) {
+    _discard(Directory(fresh));
     final reason = error.osError?.message ?? error.message;
     context.log('${error.path ?? fresh}: $reason');
     return ExitCode.taskFailed;
@@ -59,13 +69,19 @@ Future<int> replaceDirectory(
   final copied = await context.run(['cp', '-a', '--', ...sources, fresh]);
   if (copied != ExitCode.success) {
     context.log('`cp -a` into $fresh exited with $copied');
-    _removed(fresh);
+    _discard(Directory(fresh));
     return ExitCode.taskFailed;
   }
   try {
+    // Again: a source may carry a mark of its own, which the copy took.
     markDirectory(fresh, owner: owner);
     final hadInto = Directory(into).existsSync();
     if (hadInto) {
+      // An adopted install has no mark yet, and moved aside without one it
+      // would be nobody's.
+      if (!File(p.join(into, ownerMark)).existsSync()) {
+        markDirectory(into, owner: owner);
+      }
       Directory(into).renameSync(old);
     }
     try {
@@ -84,44 +100,117 @@ Future<int> replaceDirectory(
       rethrow;
     }
   } on FileSystemException catch (error) {
-    _removed(fresh);
+    _discard(Directory(fresh));
     final reason = error.osError?.message ?? error.message;
     context.log('${error.path ?? into}: $reason');
     return ExitCode.taskFailed;
   }
-  // The swap is done and the install works; the earlier copy that will not
-  // go is said, and cleared by the next run — not a reason to answer that
+  // The swap is done and the install works; an earlier copy that will not
+  // go is said, and tried again by the next run — not a reason to answer that
   // the install failed, which is the rule the CLI install keeps too.
-  if (_removed(old) case final why?) {
-    context.log('the earlier copy stays at $old: $why');
-  }
+  _sweep(context, into, _aside, legacy: 'old', owner: owner);
   return ExitCode.success;
 }
 
-/// Removes the filesystem entity at [path] where there is one, and answers
-/// why it could not, or null where it is gone.
-String? _removed(String path) {
-  final type = FileSystemEntity.typeSync(path, followLinks: false);
-  if (type == FileSystemEntityType.notFound) {
-    return null;
+/// What [replaceDirectory] names the copy it builds and the earlier install
+/// it moves aside: `<into>.<this><time>`. Its own name in them, so that
+/// neither is a name anybody gives a copy by hand.
+const _fresh = 'xtask_kit-new-';
+const _aside = 'xtask_kit-old-';
+
+/// The first `<prefix><stamp>`, counting up from [stamp], that nothing holds.
+String _unused(String prefix, int stamp) {
+  var next = stamp;
+  while (FileSystemEntity.typeSync('$prefix$next', followLinks: false) !=
+      FileSystemEntityType.notFound) {
+    next++;
+  }
+  return '$prefix$next';
+}
+
+/// Removes what an earlier run of [owner]'s left beside [into] under
+/// [prefix], or under the [legacy] suffix, saying which would not go.
+void _sweep(
+  VerbContext context,
+  String into,
+  String prefix, {
+  required String legacy,
+  required String owner,
+}) {
+  final parent = Directory(p.dirname(into));
+  if (!parent.existsSync()) {
+    return;
+  }
+  final name = p.basename(into);
+  final ours = RegExp('^${RegExp.escape('$name.$prefix')}[0-9]+\$');
+  final List<FileSystemEntity> siblings;
+  try {
+    siblings = parent.listSync(followLinks: false);
+  } on FileSystemException {
+    // A parent that cannot be listed leaves the leftovers where they are.
+    return;
+  }
+  for (final sibling in siblings.whereType<Directory>()) {
+    final base = p.basename(sibling.path);
+    final reserved = ours.hasMatch(base);
+    if (!reserved && base != '$name.$legacy') {
+      continue;
+    }
+    if (!_marked(sibling, owner) &&
+        !(reserved && _unfinished(sibling, owner))) {
+      continue;
+    }
+    try {
+      deleteMarkLast(sibling);
+    } on FileSystemException catch (failure) {
+      context.log(
+        '${sibling.path} is left from an install and cannot be removed: '
+        '${failure.osError?.message ?? failure.message}',
+      );
+    }
+  }
+}
+
+/// Whether [directory] carries [owner]'s mark.
+bool _marked(Directory directory, String owner) {
+  final mark = File(p.join(directory.path, ownerMark));
+  try {
+    return FileSystemEntity.typeSync(mark.path, followLinks: false) ==
+            FileSystemEntityType.file &&
+        mark.readAsStringSync().trim() == owner;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// Whether [directory] holds nothing, or only the start of [owner]'s mark: a
+/// run stopped between making it and marking it. Meant for the reserved
+/// names alone, since under any other an empty directory may be anybody's.
+bool _unfinished(Directory directory, String owner) {
+  try {
+    final entries = directory.listSync(followLinks: false);
+    if (entries.length != 1) {
+      return entries.isEmpty;
+    }
+    final only = entries.first;
+    return only is File &&
+        p.basename(only.path) == ownerMark &&
+        '$owner\n'.startsWith(only.readAsStringSync());
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// Removes the copy of a run that failed, where it can. What will not go
+/// keeps its mark ([deleteMarkLast]), so the next run takes it up again.
+void _discard(Directory copy) {
+  if (!copy.existsSync()) {
+    return;
   }
   try {
-    switch (type) {
-      case FileSystemEntityType.directory:
-        Directory(path).deleteSync(recursive: true);
-      case FileSystemEntityType.link:
-        Link(path).deleteSync();
-      case FileSystemEntityType.file:
-      case FileSystemEntityType.pipe:
-      case FileSystemEntityType.unixDomainSock:
-        File(path).deleteSync();
-      case FileSystemEntityType.notFound:
-        return null;
-    }
-    return null;
-  } on FileSystemException catch (failure) {
-    return 'cannot be removed: ${failure.osError?.message ?? failure.message}'
-        '${failure.path == null ? '' : ' (${failure.path})'}';
+    deleteMarkLast(copy);
+  } on FileSystemException {
+    // The failure being reported is the one that matters.
   }
 }
 

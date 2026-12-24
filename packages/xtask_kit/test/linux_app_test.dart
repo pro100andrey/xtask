@@ -181,8 +181,19 @@ void main() {
 
       expect(await linuxAppInstall(_app)(context()), ExitCode.success);
       expect(File(p.join(places.app, 'stale')).existsSync(), isFalse);
-      expect(Directory('${places.app}.new').existsSync(), isFalse);
-      expect(Directory('${places.app}.old').existsSync(), isFalse);
+      expect(Directory(p.dirname(places.app)).listSync(), hasLength(1));
+    });
+
+    test("and leaves a person's copy beside it", () async {
+      bundle();
+      await linuxAppInstall(_app)(context());
+      final places = LinuxAppPlaces.of(_app, home: home.path);
+      final kept = File(p.join('${places.app}.old', 'kept'))
+        ..createSync(recursive: true);
+
+      expect(await linuxAppInstall(_app)(context()), ExitCode.success);
+
+      expect(kept.existsSync(), isTrue);
     });
 
     test('says PATH reaches it where it does', () async {

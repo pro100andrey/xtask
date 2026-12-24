@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `replaceDirectory`, and so `linuxAppInstall`, no longer deletes a
+  `<dir>.old` or `<dir>.new` somebody else put beside the installed directory.
+  It now works through `<dir>.xtask_kit-new-<time>` and
+  `<dir>.xtask_kit-old-<time>`, clears only what an install of the same owner
+  left, and a leftover that cannot be removed no longer refuses the install.
+
 ## 0.3.0
 
 ### Added
