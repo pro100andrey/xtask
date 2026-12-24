@@ -4,8 +4,56 @@
 
 ### Added
 
-- `remote:` on `pubTagRelease`, so a tag that failed for a `PubPackage.remote`
-  other than `origin` can be made there.
+- `PublishPolicy` and `ReleaseTag` (below), and `ReleaseTag.refusal`, which
+  says why a version cannot be tagged and released as asked.
+- `tag:` on `pubTagRelease` and `tagRelease` carries the remote too, so a tag
+  that failed for a remote other than `origin` can be made there.
+
+### Changed
+
+- **Breaking:** how a publish goes is one `PublishPolicy`, the same for one
+  package and a workspace. `changelog:`, `requireChangelog:`, `alreadyServed:`
+  and `waits:` move from `PubPackage` and `WorkspacePublishOptions` into it:
+
+  ```dart
+  // 0.3.0
+  PubPackage('p', alreadyServed: AlreadyServed.skip, waits: waits)
+  // now
+  PubPackage(
+    'p',
+    policy: PublishPolicy(alreadyServed: AlreadyServed.skip, waits: waits),
+  )
+  ```
+
+  `PubPackage` keeps `directory`, `waitUntilServed:` and `tag:`;
+  `WorkspacePublishOptions` keeps `waitForLeaves:`, `skipPrivate:` and `tag:`.
+  A policy without `alreadyServed` still means a refusal for one package and a
+  skip for a workspace.
+- **Breaking:** `probe:` and `pause:` of `pubPublish`, `publishToPub`,
+  `pubPublishWorkspace` and `publishWorkspace` move into the policy:
+  `pubPublish(package, probe: p, pause: w)` is
+  `pubPublish(PubPackage('p', policy: PublishPolicy(probe: p, pause: w)))`, and
+  for a workspace `options: WorkspacePublishOptions(policy: PublishPolicy(
+  probe: p, pause: w))`.
+- **Breaking:** a `RegistryProbe` is handed the `VerbContext` first:
+  `(registry, package) async {...}` is now
+  `(context, registry, package) async {...}`, and `askRegistry(registry, name)`
+  is `askRegistry(context, registry, name)`.
+- **Breaking:** `probeFor:` is gone, and `pubGetProbe` is itself a probe:
+  `probeFor: pubGetProbe` is `PublishPolicy(probe: pubGetProbe)`. With
+  settings, `pubGetProbe(context, timeout: t)` as a value is
+  `(context, registry, package) =>
+  pubGetProbe(context, registry, package, timeout: t)`.
+- **Breaking:** the four tag settings are one `ReleaseTag`. On `PubPackage` and
+  `WorkspacePublishOptions`, `tag: pattern, remote: r, prerelease: x, latest: y`
+  is `tag: ReleaseTag(pattern: pattern, remote: r, prerelease: x, latest: y)`,
+  and `tag: releaseTagPattern` alone is `tag: ReleaseTag()`. On `pubTagRelease`
+  and `tagRelease`, `pattern:`, `remote:`, `prerelease:` and `latest:` move into
+  `tag: ReleaseTag(...)`.
+- `pubPublishWorkspace` and `publishWorkspace` wait for a package only where
+  another of the list needs the version uploaded (`needsUnserved`). One whose
+  constraint a version served already satisfies is no longer waited for, up to
+  ten minutes for nothing; `waitForLeaves: true` waits for every package.
 
 ### Fixed
 

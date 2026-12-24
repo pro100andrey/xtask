@@ -64,8 +64,8 @@ modified. CI runs `check` on Linux, macOS and Windows, `releasable` on Linux.
 1. Set `version:`, and head the `CHANGELOG.md` entry with it. The engine repeats
    the version in `lib/src/version.dart`.
 2. A package that needs the new version of another gets its constraint raised.
-   `publish` goes in directory order (`xtask`, `xtask_kit`, `xtask_ship`), so a
-   package may need only those before it. Do not pass `-j`.
+   `publish` reads the order from the manifests, and waits for pub.dev to serve
+   a version before uploading what needs it.
 3. Merge, wait for CI to pass on `main`, and run `dart run :xtask publish` there.
 
 `publish` uploads each package whose version pub.dev does not serve yet, and
@@ -75,7 +75,8 @@ tag and, with `gh` on the PATH, makes the GitHub release.
 If it stops half way, read the message: it says whether the version went up.
 
 - Refused before the upload: fix the cause and run `publish` again. It skips
-  the versions already served.
+  the versions already served. The first failure stops the run; it names what
+  was uploaded and what was not, and answers 4 once anything was.
 - Uploaded, or exit 4: look at pub.dev. Running `publish` again never tags a
   served version, so make a missing tag or release with
   `dart run :xtask tag-release -- packages/<name> <commit>`, the commit that was

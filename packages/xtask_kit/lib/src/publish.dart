@@ -1,5 +1,7 @@
 /// Publishing a package to pub — the checks that cannot be taken back after,
 /// the upload, and a wait until the registry serves what was uploaded.
+///
+/// @docImport 'publish_workspace.dart';
 library;
 
 import 'dart:async';
@@ -48,6 +50,47 @@ const registryWaits = <Duration>[
 /// `EX_DATAERR`, as pub's `exit_codes.dart` names it.
 const _pubRefused = 65;
 
+/// How a publish goes, whichever the package: what its changelog must say,
+/// what a version already served comes to, and how the registry is asked and
+/// waited for. One of them serves every package of a workspace
+/// ([WorkspacePublishOptions.policy]).
+final class PublishPolicy {
+  const PublishPolicy({
+    this.changelog = 'CHANGELOG.md',
+    this.requireChangelog = true,
+    this.alreadyServed,
+    this.probe = askRegistry,
+    this.waits = registryWaits,
+    this.pause,
+  });
+
+  /// The changelog, from the package's directory.
+  final String changelog;
+
+  /// Whether [changelog] must exist and name the version in a heading before
+  /// publishing. Defaults to true for public packages; set false for private
+  /// registries or packages published without changelogs.
+  final bool requireChangelog;
+
+  /// What a version the registry already serves comes to; null, the default,
+  /// for the publisher's own answer: [AlreadyServed.refuse] for one package
+  /// ([pubPublish]), [AlreadyServed.skip] for a workspace
+  /// ([pubPublishWorkspace]), where only some packages were bumped.
+  final AlreadyServed? alreadyServed;
+
+  /// What asks the registry what it serves: [askRegistry] unless given, and
+  /// [pubGetProbe] for one that wants a credential.
+  final RegistryProbe probe;
+
+  /// The pauses before each look at the registry after the upload; how long
+  /// that wait may take is their sum.
+  final List<Duration> waits;
+
+  /// What waits out one of [waits]; null for the clock. A parameter for the
+  /// same reason [probe] is.
+  final Future<void> Function(Duration delay)? pause;
+}
+
 /// A package to publish, and what [pubPublish] needs to know beyond its
 /// manifest.
 ///
@@ -57,62 +100,30 @@ const _pubRefused = 65;
 final class PubPackage {
   const PubPackage(
     this.directory, {
-    this.changelog = 'CHANGELOG.md',
-    this.requireChangelog = true,
-    this.waits = registryWaits,
-    this.alreadyServed = AlreadyServed.refuse,
+    this.policy = const PublishPolicy(),
     this.waitUntilServed = true,
     this.tag,
-    this.remote = 'origin',
-    this.prerelease,
-    this.latest,
   });
 
   /// The package — the directory holding its `pubspec.yaml` — from the root.
   final String directory;
 
-  /// Its changelog, from [directory].
-  final String changelog;
-
-  /// Whether [changelog] must exist and name the version in a heading before
-  /// publishing. Defaults to true for public packages; set false for private
-  /// registries or packages published without changelogs.
-  final bool requireChangelog;
-
-  /// The pauses before each look at the registry after the upload; how long
-  /// that wait may take is their sum.
-  final List<Duration> waits;
-
-  /// What a version the registry already serves comes to: a refusal, by
-  /// default, or — for a task publishing every package of a repository,
-  /// where only some were bumped — a skip.
-  final AlreadyServed alreadyServed;
+  /// How its publish goes.
+  final PublishPolicy policy;
 
   /// Whether a publish that uploaded waits until the registry serves the
-  /// version ([waits]) before it answers `0`. The default, because what runs
-  /// next may depend on that version; false where nothing does — the upload
-  /// is then the whole of it, and the registry catches up on its own.
+  /// version ([PublishPolicy.waits]) before it answers `0`. The default,
+  /// because what runs next may depend on that version; false where nothing
+  /// does — the upload is then the whole of it, and the registry catches up
+  /// on its own.
   final bool waitUntilServed;
 
-  /// The tag a version uploaded gets ([releaseTag]: `{{name}}` and
-  /// `{{version}}` in it, [releaseTagPattern] where a repository publishes
-  /// several packages), at the commit published, pushed, with a GitHub
-  /// release of its changelog entry where `gh` is on the PATH ([tagRelease]);
-  /// null, the default, for none. Only a version this publish uploaded is
-  /// tagged: one the registry served already may have gone out from another
-  /// commit, and is tagged there with [pubTagRelease].
-  final String? tag;
-
-  /// Git remote used when pushing [tag], defaulting to `origin`.
-  final String remote;
-
-  /// Optional GitHub release `--prerelease` override forwarded when [tag]
-  /// is set.
-  final bool? prerelease;
-
-  /// Optional GitHub release `--latest` / `--latest=false` override forwarded
-  /// when [tag] is set.
-  final bool? latest;
+  /// The tag a version uploaded gets, at the commit published, pushed, with a
+  /// GitHub release of its changelog entry where `gh` is on the PATH
+  /// ([tagRelease]); null, the default, for none. Only a version this publish
+  /// uploaded is tagged: one the registry served already may have gone out
+  /// from another commit, and is tagged there with [pubTagRelease].
+  final ReleaseTag? tag;
 }
 
 /// What [publishToPub] does with a version its registry already serves.
@@ -151,6 +162,7 @@ final class RegistryUnavailable implements Exception {
 /// real one; [askRegistry] is the one that asks.
 typedef RegistryProbe =
     Future<Set<String>> Function(
+      VerbContext context,
       String registry,
       String package,
     );
@@ -158,11 +170,16 @@ typedef RegistryProbe =
 /// [RegistryProbe] by pub's own API: `GET <registry>/api/packages/<package>`.
 ///
 /// Without a credential, which is what pub.dev asks for. A registry that
-/// wants one to list a package — most private ones — is asked by a probe of
-/// the project's own, handed to [pubPublish]; this one would find it
-/// unavailable, and the publish would be refused before anything was
-/// uploaded rather than wait on an answer it cannot get.
-Future<Set<String>> askRegistry(String registry, String package) async {
+/// wants one to list a package — most private ones — is asked by
+/// [pubGetProbe], or a probe of the project's own, as
+/// [PublishPolicy.probe]; this one would find it unavailable, and the publish
+/// would be refused before anything was uploaded rather than wait on an
+/// answer it cannot get. It needs nothing of [context].
+Future<Set<String>> askRegistry(
+  VerbContext context,
+  String registry,
+  String package,
+) async {
   final base = registry.endsWith('/')
       ? registry.substring(0, registry.length - 1)
       : registry;
@@ -235,12 +252,14 @@ final _unsafeYamlValue = RegExp(r"[\r\n']");
 /// Useful for private or authenticated pub registries where unauthenticated
 /// `GET /api/packages/<package>` returns 401/403, while `dart pub get` uses
 /// Dart's configured pub credential store.
-RegistryProbe pubGetProbe(
-  VerbContext context, {
+Future<Set<String>> pubGetProbe(
+  VerbContext context,
+  String registry,
+  String package, {
   String dartExecutable = 'dart',
   String sdkConstraint = '>=3.0.0 <4.0.0',
   Duration timeout = const Duration(seconds: 60),
-}) => (registry, package) {
+}) {
   if (!packageNamePattern.hasMatch(package)) {
     return Future<Set<String>>.error(
       RegistryUnavailable('invalid package name `$package`'),
@@ -347,7 +366,7 @@ RegistryProbe pubGetProbe(
           : firstLine,
     );
   }, prefix: 'xtask_pub_probe_');
-};
+}
 
 Set<String>? _versionsFromPubGet({
   required Directory cacheDir,
@@ -424,22 +443,8 @@ bool _matchesHostedCacheDir(
 }
 
 /// `do:` a verb publishing [package] to pub ([publishToPub]).
-///
-/// [probe] (or per-context [probeFor]) asks the registry what it serves
-/// ([askRegistry] unless given); [pause] waits between looks after the upload,
-/// and is a parameter for the same reason [probe] is.
-Verb pubPublish(
-  PubPackage package, {
-  RegistryProbe probe = askRegistry,
-  RegistryProbe Function(VerbContext)? probeFor,
-  Future<void> Function(Duration delay)? pause,
-}) =>
-    (context) => publishToPub(
-      context,
-      package,
-      probe: probeFor?.call(context) ?? probe,
-      pause: pause,
-    );
+Verb pubPublish(PubPackage package) =>
+    (context) => publishToPub(context, package);
 
 /// Publishes [package] to pub and answers with an [ExitCode] — one of the
 /// three endings a publish has.
@@ -457,13 +462,14 @@ Verb pubPublish(
 /// - git says the package matches HEAD ([uncommittedRefusal]), and every
 ///   file pub would upload is one git tracks ([untrackedRefusal]);
 /// - the registry does not already serve the version, and could be asked —
-///   asked first as well where [PubPackage.alreadyServed] is
+///   asked first as well where [PublishPolicy.alreadyServed] is
 ///   [AlreadyServed.skip], a version it serves then being a `0` with
 ///   nothing else checked, and a version served by the time of the second
 ///   look a `0` too;
 /// - where [PubPackage.tag] is set, the tag can be made as asked: the
-///   pattern, the remote, the changelog path and the release flags are ones
-///   [tagRelease] takes, and no tag of that name is here at another commit.
+///   pattern, the remote and the release flags ([ReleaseTag.refusal]) and the
+///   changelog path are ones [tagRelease] takes, and no tag of that name is
+///   here at another commit.
 ///
 /// Then `dart pub publish --force` in the package. `--force` because the
 /// checks above are the confirmation, and a prompt is what a CI job cannot
@@ -475,7 +481,7 @@ Verb pubPublish(
 /// registry does not answer, it is a `4`, since the upload may have happened.
 ///
 /// **Everything passed**, `0`: the registry serves the version — looked for
-/// after each of [PubPackage.waits], because pub answers when the archive is
+/// after each of [PublishPolicy.waits], because pub answers when the archive is
 /// accepted, not when it is served, and a task that runs next, depending on
 /// that version, would otherwise fail for a reason that is not its own —
 /// or, where [PubPackage.waitUntilServed] is false, the upload went through
@@ -487,26 +493,24 @@ Verb pubPublish(
 /// and unrecoverable in the wrong direction, since the registry will not take
 /// that version again. Nothing after the upload answers `1`: a probe that
 /// throws, of whatever kind, is one more look that found nothing.
-Future<int> publishToPub(
-  VerbContext context,
-  PubPackage package, {
-  RegistryProbe probe = askRegistry,
-  Future<void> Function(Duration delay)? pause,
-}) async => (await publishToPubWithOutcome(
-  context,
-  package,
-  probe: probe,
-  pause: pause,
-)).code;
+Future<int> publishToPub(VerbContext context, PubPackage package) async =>
+    (await publishToPubWithOutcome(context, package)).code;
 
 /// Internal variant of [publishToPub] that also reports whether an upload was
-/// attempted/performed (distinct from [AlreadyServed.skip] or pre-flight refusal).
+/// attempted/performed (distinct from [AlreadyServed.skip] or pre-flight
+/// refusal).
+///
+/// [unsaid] is what [PublishPolicy.alreadyServed] comes to where it is null.
+/// [needed], where given, decides instead of [PubPackage.waitUntilServed],
+/// from the versions the registry served just before the upload.
 Future<({int code, bool uploaded})> publishToPubWithOutcome(
   VerbContext context,
   PubPackage package, {
-  RegistryProbe probe = askRegistry,
-  Future<void> Function(Duration delay)? pause,
+  AlreadyServed unsaid = AlreadyServed.refuse,
+  bool Function(Set<String> served)? needed,
 }) async {
+  final policy = package.policy;
+  final tagged = package.tag;
   final directory = context.directory(package.directory);
   final pubspec = File(p.join(directory.path, 'pubspec.yaml'));
   if (!pubspec.existsSync()) {
@@ -554,9 +558,9 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     );
     return (code: ExitCode.invalidFile, uploaded: false);
   }
-  final normalizedChangelog = changelogPath(package.changelog);
-  if (package.requireChangelog && normalizedChangelog == null) {
-    context.log(changelogPathRefusal(package.changelog));
+  final normalizedChangelog = changelogPath(policy.changelog);
+  if (policy.requireChangelog && normalizedChangelog == null) {
+    context.log(changelogPathRefusal(policy.changelog));
     return (code: ExitCode.invalidFile, uploaded: false);
   }
   // Where pub uploads it, in pub's order: a registry asked other than the
@@ -575,33 +579,30 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
 
   // Asked first where a version out already is a skip: everything below is
   // about an upload that would not happen.
-  final skip = package.alreadyServed == AlreadyServed.skip;
+  final skip = (policy.alreadyServed ?? unsaid) == AlreadyServed.skip;
   if (skip) {
-    final served = await _served(context, probe, registry, name, version);
+    final served = await _served(context, policy, registry, name, version);
     if (context.isInterrupted) {
       return (code: ExitCode.taskFailed, uploaded: false);
     }
     if (served == null) {
       return (code: ExitCode.taskFailed, uploaded: false);
     }
-    if (served) {
+    if (served.contains(version)) {
       context.log('⊘ $registry already serves $release — nothing to publish');
       return (code: ExitCode.success, uploaded: false);
     }
   }
 
   // What the tag would be refused for after the upload, refused before it.
-  final tagPattern = package.tag;
-  if (tagPattern != null) {
+  final tagPattern = tagged?.pattern;
+  if (tagged != null) {
     if (releaseTagRefusal(
           package.directory,
-          pattern: tagPattern,
+          tag: tagged,
           name: name,
           version: version,
-          changelog: package.changelog,
-          remote: package.remote,
-          prerelease: package.prerelease,
-          latest: package.latest,
+          changelog: policy.changelog,
         )
         case final why?) {
       context.log(why);
@@ -609,13 +610,13 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     }
   }
 
-  if (package.requireChangelog) {
+  if (policy.requireChangelog) {
     final changelog = File(
       p.joinAll([directory.path, ...p.posix.split(normalizedChangelog!)]),
     );
     if (!changelog.existsSync()) {
       context.log(
-        'there is no ${package.changelog} in ${package.directory} to say what '
+        'there is no ${policy.changelog} in ${package.directory} to say what '
         '$version is; write it before the version goes out',
       );
       return (code: ExitCode.taskFailed, uploaded: false);
@@ -632,7 +633,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     }
     if (!changelogNames(changelogText, version)) {
       context.log(
-        '${package.changelog} in ${package.directory} names no $version in a '
+        '${policy.changelog} in ${package.directory} names no $version in a '
         'heading — what was uploaded is what pub.dev shows for the version, '
         'and it cannot be corrected after. Name it first: `## $version`',
       );
@@ -760,18 +761,18 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
 
   // Asked again, just before the upload, in either mode: the checks above
   // take a while, and another run may have published the version meanwhile.
-  final served = await _served(context, probe, registry, name, version);
+  final served = await _served(context, policy, registry, name, version);
   if (context.isInterrupted) {
     return (code: ExitCode.taskFailed, uploaded: false);
   }
   if (served == null) {
     return (code: ExitCode.taskFailed, uploaded: false);
   }
-  if (served && skip) {
+  if (served.contains(version) && skip) {
     context.log('⊘ $registry already serves $release — nothing to publish');
     return (code: ExitCode.success, uploaded: false);
   }
-  if (served) {
+  if (served.contains(version)) {
     context.log(
       '$registry already serves $release, and a version is never uploaded '
       'twice; bump the version',
@@ -847,7 +848,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
   if (published != ExitCode.success) {
     String why;
     try {
-      final versions = await probe(registry, name);
+      final versions = await policy.probe(context, registry, name);
       if (context.isInterrupted) {
         return stoppedInUpload();
       }
@@ -897,7 +898,7 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
     return (code: ExitCode.continuationFailed, uploaded: true);
   }
 
-  if (!package.waitUntilServed) {
+  if (!(needed?.call(served) ?? package.waitUntilServed)) {
     context.log(
       '✓ $release uploaded; not waiting for $registry to serve it, as '
       'nothing here needs it to',
@@ -911,28 +912,28 @@ Future<({int code, bool uploaded})> publishToPubWithOutcome(
   // One line for the wait, and none for each look that found nothing: that
   // the registry has not caught up yet is what waiting means. A registry
   // that cannot be asked is said, once for each new reason.
-  final total = package.waits.fold(Duration.zero, (sum, delay) => sum + delay);
+  final total = policy.waits.fold(Duration.zero, (sum, delay) => sum + delay);
   context.log(
     'waiting until $registry serves $release — up to ${_span(total)}',
   );
   String? said;
-  for (final delay in package.waits) {
+  for (final delay in policy.waits) {
     if (context.isInterrupted) {
       return stoppedAfterUpload();
     }
-    if (pause == null) {
-      await _cancellableDelay(delay, context.interrupted);
-    } else if (delay > Duration.zero) {
+    if (policy.pause case final pause? when delay > Duration.zero) {
       await Future.any<void>([pause(delay), context.interrupted]);
-    } else {
+    } else if (policy.pause case final pause?) {
       await pause(delay);
+    } else {
+      await _cancellableDelay(delay, context.interrupted);
     }
     if (context.isInterrupted) {
       return stoppedAfterUpload();
     }
     String? why;
     try {
-      final versions = await probe(registry, name);
+      final versions = await policy.probe(context, registry, name);
       if (context.isInterrupted) {
         return stoppedAfterUpload();
       }
@@ -999,20 +1000,17 @@ Future<int> _tagged(
   String commit,
   int answer,
 ) async {
-  final pattern = package.tag;
-  if (pattern == null) {
+  final tag = package.tag;
+  if (tag == null) {
     return answer;
   }
   final tagged = await tagRelease(
     context,
     package.directory,
     commit: commit,
-    pattern: pattern,
-    changelog: package.changelog,
-    requireChangelog: package.requireChangelog,
-    remote: package.remote,
-    prerelease: package.prerelease,
-    latest: package.latest,
+    tag: tag,
+    changelog: package.policy.changelog,
+    requireChangelog: package.policy.requireChangelog,
   );
   if (tagged != ExitCode.success) {
     context.log(
@@ -1025,10 +1023,12 @@ Future<int> _tagged(
 }
 
 /// How [package]'s tag is made by hand, for the upload of [commit].
-String _howToTag(PubPackage package, String commit) =>
-    'make it with pubTagRelease'
-    '${package.remote == 'origin' ? '' : ' (`remote: ${package.remote}`)'}'
-    ': -- ${package.directory} $commit';
+String _howToTag(PubPackage package, String commit) {
+  final remote = package.tag?.remote ?? 'origin';
+  return 'make it with pubTagRelease'
+      '${remote == 'origin' ? '' : " (`tag: ReleaseTag(remote: '$remote')`)"}'
+      ': -- ${package.directory} $commit';
+}
 
 /// [span] as a person reads a wait: `10 min`, `1 min 30 s`, `45 s`.
 String _span(Duration span) {
@@ -1085,21 +1085,21 @@ bool needsUnserved(
   return false;
 }
 
-/// Whether [registry] serves [version] of [name], before the upload — or
-/// null, said, where it could not be asked.
+/// The versions of [name] [registry] serves, asked before the upload of
+/// [version] — or null, said, where it could not be asked.
 ///
 /// Before the upload a registry that cannot be asked is a refusal, not a
 /// "probably not published": the upload is the step that cannot be taken
 /// back, so it does not start on a guess.
-Future<bool?> _served(
+Future<Set<String>?> _served(
   VerbContext context,
-  RegistryProbe probe,
+  PublishPolicy policy,
   String registry,
   String name,
   String version,
 ) async {
   try {
-    return (await probe(registry, name)).contains(version);
+    return await policy.probe(context, registry, name);
   } on RegistryUnavailable catch (error) {
     context.log(
       'whether $registry already serves $name $version is not known — '

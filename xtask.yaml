@@ -98,24 +98,20 @@ tasks:
   # would need pub.dev's OIDC set up to run it, and `releasable` already asks
   # pub's own questions of every package on every push.
   #
-  # One task over `packages`, as `test` and `publishable` are, so a new
-  # package is published without this file being edited. The verb is
-  # xtask_kit's publish, registered in `bin/xtask.dart` in the mode that skips
-  # a version pub.dev already serves: it uploads what a release bumped, and
-  # run again it uploads nothing. It needs no `check`: it runs on a `main` CI
-  # has already passed, and it refuses a tree that differs from HEAD.
-  #
-  # The engine goes up before the kit because the set's order is the
-  # directories' — `packages/xtask` before `packages/xtask_kit` — and members
-  # run one at a time. A member another one depends on waits until pub.dev
-  # serves what it uploaded — where that one's constraint needs the new
-  # version, which `bin/xtask.dart` reads from the manifests. Not with `-j`,
-  # which would start the kit beside an engine it may depend on.
+  # One invocation over `packages`, so a new package is published without this
+  # file being edited. The verb is xtask_kit's workspace publish, registered in
+  # `bin/xtask.dart`: it uploads each package after those it depends on, read
+  # from the manifests, skips a version pub.dev already serves — so run again
+  # it uploads nothing — and tags what it uploads. A package is waited for
+  # until pub.dev serves it where another one's constraint needs the new
+  # version, and the first failure stops the run. It needs no `check`: it runs
+  # on a `main` CI has already passed, and it refuses a tree that differs from
+  # HEAD.
   publish:
     desc: publish each package whose version pub.dev does not serve yet, and tag what it uploads
-    each: packages
+    all: packages
     do: publish
-    args: [$each]
+    args: [$all]
 
   # A version published before, or one whose tag failed after its upload:
   # `dart run bin/xtask.dart tag-release -- packages/xtask_kit <commit>`,

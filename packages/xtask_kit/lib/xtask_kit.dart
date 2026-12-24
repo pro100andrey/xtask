@@ -75,6 +75,7 @@ export 'src/publish.dart'
     show
         AlreadyServed,
         PubPackage,
+        PublishPolicy,
         RegistryProbe,
         RegistryUnavailable,
         askRegistry,
@@ -95,7 +96,7 @@ export 'src/publish_workspace.dart'
         workspacePublishOrder;
 export 'src/pubspec.dart' show manifestField;
 export 'src/release_tag.dart'
-    show pubTagRelease, releaseTag, releaseTagPattern, tagRelease;
+    show ReleaseTag, pubTagRelease, releaseTag, releaseTagPattern, tagRelease;
 export 'src/replace.dart' show replaceDirectory;
 export 'src/versions.dart'
     show

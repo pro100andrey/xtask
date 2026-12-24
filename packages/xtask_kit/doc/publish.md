@@ -46,7 +46,7 @@ before it the verb checks:
   a directory covers the files pub lists under it;
 - that the registry does not already serve the version, and could be asked;
 - where `tag:` is set, that the tag can be made as asked — the pattern has
-  `{{version}}` and names a tag git takes, `remote:` does not start with `-`,
+  `{{version}}` and names a tag git takes, the `remote` does not start with `-`,
   the changelog path stays inside the package (with `requireChangelog: false`
   too), a prerelease is not to be marked `latest` — and that no tag of that
   name is here at another commit. The remote itself is not asked before the
@@ -55,11 +55,14 @@ before it the verb checks:
 ## Publishing only what was bumped
 
 A task that publishes every package of a repository, where a release bumps
-only some, takes `alreadyServed: AlreadyServed.skip`:
+only some, takes `PublishPolicy(alreadyServed: AlreadyServed.skip)`:
 
 ```dart
 'publish-my-pkg': pubPublish(
-  const PubPackage('packages/my_pkg', alreadyServed: AlreadyServed.skip),
+  const PubPackage(
+    'packages/my_pkg',
+    policy: PublishPolicy(alreadyServed: AlreadyServed.skip),
+  ),
 ),
 ```
 
@@ -77,9 +80,9 @@ then every minute. The wait is one line, `waiting until … serves …`, and its
 end; a registry that cannot be asked is said once for each new reason. The
 registry is where pub uploads: the `publish_to:` URL, or `PUB_HOSTED_URL`, or
 pub.dev, asked through pub's API without a credential. A private registry that
-requires credentials takes a custom `probe:` (or `probeFor: pubGetProbe`, which
-resolves in a temporary scratch `PUB_CACHE` via `dart pub get --no-offline` using
-Dart's stored pub tokens).
+requires credentials takes `PublishPolicy(probe: pubGetProbe)`, which resolves
+in a temporary scratch `PUB_CACHE` via `dart pub get --no-offline` using Dart's
+stored pub tokens, or a probe of the project's own.
 
 The wait is there for what runs next: a package that depends on the version
 just uploaded resolves against the registry. Where nothing does,
@@ -89,19 +92,35 @@ packages published beside it needs a version the registry does not serve yet.
 
 ## The settings of a publish
 
-`pubPublish` takes its settings from `PubPackage`, `pubPublishWorkspace` from
-`WorkspacePublishOptions`:
+`pubPublish` takes a `PubPackage` — the package's directory, `policy:`,
+`waitUntilServed:` and `tag:` — and `pubPublishWorkspace` takes
+`WorkspacePublishOptions`: `policy:`, `tag:`, `waitForLeaves:` and
+`skipPrivate:`.
 
 | setting | default | what it does |
 | --- | --- | --- |
+| `policy` | `PublishPolicy()` | how a publish goes (the next table) |
+| `tag` | none | the `ReleaseTag` an uploaded version gets ([below](#tagging-what-went-out)) |
+| `waitUntilServed` | `true` | `PubPackage` only: wait for the registry before answering `0` |
+| `waitForLeaves` | `false` | workspace only: wait also for a package nothing later needs the new version of |
+| `skipPrivate` | `true` | workspace only: leave out a `publish_to: none` package rather than refuse it |
+
+One `PublishPolicy` serves one package, or every package of a workspace:
+
+| `PublishPolicy` | default | what it does |
+| --- | --- | --- |
 | `changelog` | `CHANGELOG.md` | the changelog, from the package's directory |
 | `requireChangelog` | `true` | refuse a version the changelog does not name |
-| `alreadyServed` | `PubPackage`: `refuse`; workspace: `skip` | what a version the registry already serves comes to |
+| `alreadyServed` | `pubPublish`: `refuse`; workspace: `skip` | what a version the registry already serves comes to |
+| `probe` | `askRegistry` | what asks the registry what it serves |
 | `waits` | `registryWaits` | the pauses before each look at the registry; the wait lasts their sum at most |
-| `waitUntilServed` | `true` | `PubPackage` only: wait for the registry before answering `0` |
-| `waitForLeaves` | `false` | workspace only: wait also for a package no later one depends on |
-| `skipPrivate` | `true` | workspace only: leave out a `publish_to: none` package rather than refuse it |
-| `tag` | none | the tag an uploaded version gets ([below](#tagging-what-went-out)) |
+| `pause` | the clock | what waits out each pause, for a test |
+
+A `ReleaseTag`:
+
+| `ReleaseTag` | default | what it does |
+| --- | --- | --- |
+| `pattern` | `releaseTagPattern` | the tag's name, `{{name}}` and `{{version}}` in it |
 | `remote` | `origin` | where the tag is pushed |
 | `prerelease` | from the version: `true` for `1.2.0-dev.1` | marks the GitHub release as a prerelease |
 | `latest` | left to GitHub | marks the GitHub release as the latest, or not |
@@ -166,8 +185,12 @@ where `packages:` is set. `checkPubReady` is the same as a function, and
 `pubPublishWorkspace` (and `publishWorkspace`, configured via
 `WorkspacePublishOptions`) publishes several packages, each after those of the
 list it has under `dependencies:` (`workspacePublishOrder`). A version the
-registry already serves is skipped unless `alreadyServed:` says otherwise, and
-a package another depends on is waited for until the registry serves it.
+registry already serves is skipped unless the policy's `alreadyServed` says
+otherwise, and a package is waited for until the registry serves it where
+another of the list needs that new version: one whose constraint a version
+served already satisfies resolves without it (`needsUnserved`). The first
+failure stops the run, so nothing that depends on the failed package is
+uploaded.
 
 Every manifest is read before the first upload, and nothing is uploaded, with
 `2`, for an empty list, a directory outside the repository or without a
@@ -180,10 +203,9 @@ uploaded and what was not.
 'publish-ws': pubPublishWorkspace(
   packages: const ['packages/core', 'packages/cli'],
   options: const WorkspacePublishOptions(
-    tag: releaseTagPattern,
-    alreadyServed: AlreadyServed.skip,
+    policy: PublishPolicy(probe: pubGetProbe),
+    tag: ReleaseTag(),
   ),
-  probeFor: pubGetProbe,
 ),
 ```
 
@@ -192,19 +214,19 @@ refused with `2`; leave `packages:` unset to pass package directories after `--`
 
 ## Tagging what went out
 
-`tag:` names the tag a version gets once it is uploaded, `{{name}}` and
-`{{version}}` in it, as pub.dev's publishing from GitHub Actions names them:
-`releaseTagPattern`, `{{name}}-v{{version}}`, where a repository publishes
-several packages on their own, or `v{{version}}` where it has one. `remote:`,
-`prerelease:`, and `latest:` on `PubPackage` (or `WorkspacePublishOptions`)
-customize the push target and GitHub release flags.
+`tag:` takes a `ReleaseTag`, the tag a version gets once it is uploaded. Its
+`pattern` has `{{name}}` and `{{version}}` in it, as pub.dev's publishing from
+GitHub Actions names them: `releaseTagPattern`, `{{name}}-v{{version}}`, the
+default, where a repository publishes several packages on their own, or
+`v{{version}}` where it has one. `remote`, `prerelease` and `latest` are the
+push target and the GitHub release flags.
 
 ```dart
 'publish-my-pkg': pubPublish(
   const PubPackage(
     'packages/my_pkg',
-    alreadyServed: AlreadyServed.skip,
-    tag: releaseTagPattern,
+    policy: PublishPolicy(alreadyServed: AlreadyServed.skip),
+    tag: ReleaseTag(),
   ),
 ),
 'tag-release': pubTagRelease(),
@@ -216,8 +238,8 @@ moved by the time the registry serves the version, and pushed to `remote` (`orig
 default); with `gh` on the PATH the tag gets a GitHub release too, titled the
 same, its notes the changelog's entry for the version passed via `--notes-file
 -` on stdin (unless `requireChangelog: false`). `pubTagRelease` and
-`tagRelease` also accept `prerelease:` and `latest:` overrides, and fail before
-tagging if both resolve true. Only a version this publish uploaded is tagged:
+`tagRelease` take the same `tag:`, and fail before tagging if `prerelease` and
+`latest` both resolve true. Only a version this publish uploaded is tagged:
 one the registry served already may have gone out from an older commit. A tag
 that cannot be made, or a `gh release create` failure after the tag was pushed,
 is a `4` (`ExitCode.continuationFailed`), as the upload / pushed tag stands. A
@@ -229,8 +251,8 @@ its arguments are the package and the commit it went out from (HEAD where
 none is given), the version and the notes being that commit's. Run again, it
 makes only what is missing; a tag already at another commit, here or on the
 remote, is a refusal, since a tag is not moved under whoever fetched it.
-Where the publish has a `tag:` other than `releaseTagPattern`, give
-`pubTagRelease` the same as `pattern:`, and the same `remote:`.
+Where the publish has a `tag:` other than `const ReleaseTag()`, give
+`pubTagRelease` the same.
 
 ```yaml
 version: 1

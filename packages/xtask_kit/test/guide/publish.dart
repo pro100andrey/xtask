@@ -1,7 +1,5 @@
 // The examples in `doc/publish.md`. The engine's `docs_test.dart` holds the
 // page to the lines between the markers.
-// The page writes a default out where it is what the text is about.
-// ignore_for_file: avoid_redundant_argument_values
 import 'dart:io';
 
 import 'package:xtask/xtask.dart';
@@ -19,7 +17,10 @@ Future<void> onePackage(List<String> args) async {
 final onlyBumped = <String, Verb>{
   // --- example
   'publish-my-pkg': pubPublish(
-    const PubPackage('packages/my_pkg', alreadyServed: AlreadyServed.skip),
+    const PubPackage(
+      'packages/my_pkg',
+      policy: PublishPolicy(alreadyServed: AlreadyServed.skip),
+    ),
   ),
   // --- end
 };
@@ -42,10 +43,9 @@ final workspace = <String, Verb>{
   'publish-ws': pubPublishWorkspace(
     packages: const ['packages/core', 'packages/cli'],
     options: const WorkspacePublishOptions(
-      tag: releaseTagPattern,
-      alreadyServed: AlreadyServed.skip,
+      policy: PublishPolicy(probe: pubGetProbe),
+      tag: ReleaseTag(),
     ),
-    probeFor: pubGetProbe,
   ),
   // --- end
 };
@@ -55,8 +55,8 @@ final tagged = <String, Verb>{
   'publish-my-pkg': pubPublish(
     const PubPackage(
       'packages/my_pkg',
-      alreadyServed: AlreadyServed.skip,
-      tag: releaseTagPattern,
+      policy: PublishPolicy(alreadyServed: AlreadyServed.skip),
+      tag: ReleaseTag(),
     ),
   ),
   'tag-release': pubTagRelease(),

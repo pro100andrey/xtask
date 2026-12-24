@@ -11,62 +11,38 @@ import 'changelog.dart';
 import 'paths.dart';
 import 'publish.dart';
 import 'pubspec.dart';
+import 'release_tag.dart';
 
 /// Options configuring [publishWorkspace] and [pubPublishWorkspace].
 final class WorkspacePublishOptions {
   const WorkspacePublishOptions({
-    this.changelog = 'CHANGELOG.md',
-    this.requireChangelog = true,
-    this.waits = registryWaits,
-    this.alreadyServed = AlreadyServed.skip,
+    this.policy = const PublishPolicy(),
+    this.tag,
     this.waitForLeaves = false,
     this.skipPrivate = true,
-    this.tag,
-    this.remote = 'origin',
-    this.prerelease,
-    this.latest,
   });
 
-  /// Relative changelog filename inside each package directory.
-  final String changelog;
+  /// How each package's publish goes. A version already served is skipped
+  /// unless its [PublishPolicy.alreadyServed] says otherwise.
+  final PublishPolicy policy;
 
-  /// Whether each package's [changelog] must exist and name its version.
-  final bool requireChangelog;
+  /// The tag each package uploaded gets ([PubPackage.tag]); null for none.
+  final ReleaseTag? tag;
 
-  /// Pauses between registry polls after uploading a package.
-  final List<Duration> waits;
-
-  /// Behavior when the registry already serves a package's version.
-  final AlreadyServed alreadyServed;
-
-  /// Whether leaf packages (not depended on by later packages) also wait
-  /// until the registry serves their newly uploaded version.
+  /// Whether a package nothing later needs the new version of also waits
+  /// until the registry serves it.
   final bool waitForLeaves;
 
   /// Whether packages declaring `publish_to: none` are omitted rather than
   /// refused.
   final bool skipPrivate;
-
-  /// Optional git tag pattern (`releaseTagPattern`, e.g.
-  /// `{{name}}-v{{version}}`).
-  final String? tag;
-
-  /// Git remote used when pushing [tag], defaulting to `origin`.
-  final String remote;
-
-  /// Optional GitHub release `--prerelease` override forwarded when [tag] is
-  /// set.
-  final bool? prerelease;
-
-  /// Optional GitHub release `--latest` / `--latest=false` override forwarded
-  /// when [tag] is set.
-  final bool? latest;
 }
 
 typedef _WorkspacePackage = ({
   String directory,
   String name,
   Set<String> dependencies,
+  String manifest,
 });
 
 /// Computes a deterministic topological publish order for [directories] under
@@ -111,8 +87,10 @@ List<_WorkspacePackage> _orderedWorkspace(
       throw FormatException('no pubspec.yaml in `$rawDir`');
     }
     final PackageManifest manifest;
+    final String text;
     try {
-      manifest = PackageManifest.read(pubspecFile.readAsStringSync());
+      text = pubspecFile.readAsStringSync();
+      manifest = PackageManifest.read(text);
     } on FileSystemException catch (error) {
       throw FormatException(
         'cannot read `$rawDir/pubspec.yaml`: '
@@ -169,7 +147,12 @@ List<_WorkspacePackage> _orderedWorkspace(
       }
     }
     byName[name] = nodes.length;
-    nodes.add((directory: normalized, name: name, dependencies: deps));
+    nodes.add((
+      directory: normalized,
+      name: name,
+      dependencies: deps,
+      manifest: text,
+    ));
   }
 
   if (nodes.isEmpty) {
@@ -221,26 +204,24 @@ List<_WorkspacePackage> _orderedWorkspace(
 /// Publishes every package in [directories] in dependency order under
 /// [options].
 ///
-/// Any package depended on by a later publishable package waits until the
-/// registry serves it ([PubPackage.waitUntilServed] = true) so downstream
-/// uploads resolve cleanly; leaves wait only if
-/// [WorkspacePublishOptions.waitForLeaves] is true.
+/// A package is waited for until the registry serves it where another of
+/// [directories] needs the version uploaded ([needsUnserved]): one whose
+/// constraint a served version satisfies resolves without it. With
+/// [WorkspacePublishOptions.waitForLeaves] every package uploaded is waited
+/// for. The first failure stops the run, so nothing that depends on the
+/// failed package is uploaded.
 Future<int> publishWorkspace(
   VerbContext context,
   Iterable<String> directories, {
   WorkspacePublishOptions options = const WorkspacePublishOptions(),
-  RegistryProbe probe = askRegistry,
-  RegistryProbe Function(VerbContext)? probeFor,
-  Future<void> Function(Duration delay)? pause,
 }) async {
   final targets = directories.toList();
   if (targets.isEmpty) {
     context.log('no packages specified to publish');
     return ExitCode.invalidFile;
   }
-  final normalizedChangelog = changelogPath(options.changelog);
-  if (normalizedChangelog == null) {
-    context.log(changelogPathRefusal(options.changelog));
+  if (changelogPath(options.policy.changelog) == null) {
+    context.log(changelogPathRefusal(options.policy.changelog));
     return ExitCode.invalidFile;
   }
 
@@ -265,17 +246,6 @@ Future<int> publishWorkspace(
     return ExitCode.success;
   }
 
-  final namesInOrder = {for (final pkg in ordered) pkg.name};
-  final dependedOn = <String>{};
-  for (final pkg in ordered) {
-    for (final dep in pkg.dependencies) {
-      if (dep != pkg.name && namesInOrder.contains(dep)) {
-        dependedOn.add(dep);
-      }
-    }
-  }
-
-  final activeProbe = probeFor?.call(context) ?? probe;
   final uploadedPackages = <String>[];
   for (var i = 0; i < ordered.length; i++) {
     final pkg = ordered[i];
@@ -288,24 +258,12 @@ Future<int> publishWorkspace(
       }
       return ExitCode.taskFailed;
     }
-    final waitUntilServed =
-        options.waitForLeaves || dependedOn.contains(pkg.name);
     final outcome = await publishToPubWithOutcome(
       context,
-      PubPackage(
-        pkg.directory,
-        changelog: normalizedChangelog,
-        requireChangelog: options.requireChangelog,
-        waits: options.waits,
-        alreadyServed: options.alreadyServed,
-        waitUntilServed: waitUntilServed,
-        tag: options.tag,
-        remote: options.remote,
-        prerelease: options.prerelease,
-        latest: options.latest,
-      ),
-      probe: activeProbe,
-      pause: pause,
+      PubPackage(pkg.directory, policy: options.policy, tag: options.tag),
+      unsaid: AlreadyServed.skip,
+      needed: (served) =>
+          options.waitForLeaves || _needed(pkg, ordered, served),
     );
     if (outcome.uploaded) {
       uploadedPackages.add(pkg.name);
@@ -332,13 +290,32 @@ Future<int> publishWorkspace(
   return ExitCode.success;
 }
 
+/// Whether another of [all] needs a version of [package] beyond [served].
+/// Anything that cannot be read — a constraint, a version — is a wait, which
+/// costs minutes, where guessing wrong costs a broken release.
+bool _needed(
+  _WorkspacePackage package,
+  List<_WorkspacePackage> all,
+  Set<String> served,
+) {
+  try {
+    return needsUnserved(
+      package.name,
+      manifests: [
+        for (final other in all)
+          if (other.name != package.name) other.manifest,
+      ],
+      served: served,
+    );
+  } on Object {
+    return true;
+  }
+}
+
 /// `do:` verb publishing multiple workspace packages in topological order.
 Verb pubPublishWorkspace({
   Iterable<String>? packages,
   WorkspacePublishOptions options = const WorkspacePublishOptions(),
-  RegistryProbe probe = askRegistry,
-  RegistryProbe Function(VerbContext)? probeFor,
-  Future<void> Function(Duration delay)? pause,
 }) => (context) async {
   if (packages != null && context.args.isNotEmpty) {
     context.log(
@@ -356,8 +333,5 @@ Verb pubPublishWorkspace({
     context,
     packages ?? context.args,
     options: options,
-    probe: probe,
-    probeFor: probeFor,
-    pause: pause,
   );
 };

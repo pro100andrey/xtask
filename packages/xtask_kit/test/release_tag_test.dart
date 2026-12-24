@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_kit/xtask_kit.dart';
 
+import 'publish_fakes.dart';
+
 /// What `dart pub publish --dry-run` prints for the demo package.
 const _listing = '''
 Publishing demo 1.2.0 to https://pub.dev:
@@ -387,7 +389,9 @@ See #issue-12 for details.
           await tagRelease(
             context(),
             'packages/demo',
-            remote: '--upload-pack=x',
+            tag: const ReleaseTag(
+              remote: '--upload-pack=x',
+            ),
           ),
           ExitCode.invalidFile,
         );
@@ -396,7 +400,13 @@ See #issue-12 for details.
           ExitCode.invalidFile,
         );
         expect(
-          await tagRelease(context(), 'packages/demo', pattern: '-{{version}}'),
+          await tagRelease(
+            context(),
+            'packages/demo',
+            tag: const ReleaseTag(
+              pattern: '-{{version}}',
+            ),
+          ),
           ExitCode.invalidFile,
         );
         expect(
@@ -413,7 +423,13 @@ See #issue-12 for details.
       () async {
         commit('1.2.0-dev.1');
         expect(
-          await tagRelease(context(), 'packages/demo', latest: false),
+          await tagRelease(
+            context(),
+            'packages/demo',
+            tag: const ReleaseTag(
+              latest: false,
+            ),
+          ),
           ExitCode.success,
         );
         expect(gh.last, containsAllInOrder(['--prerelease', '--latest=false']));
@@ -485,9 +501,14 @@ See #issue-12 for details.
       git(['init', '-q', '--bare'], directory: upstream.path);
       git(['remote', 'add', 'upstream', upstream.path]);
 
-      final code = await pubTagRelease(remote: 'upstream')(
-        context(args: ['packages/demo']),
-      );
+      final code =
+          await pubTagRelease(
+            tag: const ReleaseTag(
+              remote: 'upstream',
+            ),
+          )(
+            context(args: ['packages/demo']),
+          );
 
       expect(code, ExitCode.success, reason: said.join('\n'));
       expect(
@@ -500,9 +521,11 @@ See #issue-12 for details.
     group('a publish naming a tag', () {
       const package = PubPackage(
         'packages/demo',
-        waits: [Duration.zero],
-        alreadyServed: AlreadyServed.skip,
-        tag: releaseTagPattern,
+        policy: PublishPolicy(
+          waits: [Duration.zero],
+          alreadyServed: AlreadyServed.skip,
+        ),
+        tag: ReleaseTag(),
       );
 
       test('tags the version it uploaded, at HEAD', () async {
@@ -514,10 +537,12 @@ See #issue-12 for details.
         ];
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async =>
-              answers.length > 1 ? answers.removeAt(0) : answers.first,
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async =>
+                answers.length > 1 ? answers.removeAt(0) : answers.first,
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.success, reason: said.join('\n'));
         expect(there('demo-v1.2.0'), sha);
@@ -534,15 +559,17 @@ See #issue-12 for details.
         var looks = 0;
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async {
-            if (++looks < 3) {
-              return const {};
-            }
-            commit('1.3.0');
-            return const {'1.2.0'};
-          },
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async {
+              if (++looks < 3) {
+                return const {};
+              }
+              commit('1.3.0');
+              return const {'1.2.0'};
+            },
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.success, reason: said.join('\n'));
         expect(there('demo-v1.2.0'), sha);
@@ -553,21 +580,37 @@ See #issue-12 for details.
         (
           'a tag pattern without the version',
           '1.2.0',
-          const PubPackage('packages/demo', tag: 'v1'),
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v1',
+            ),
+          ),
           ExitCode.invalidFile,
           '{{version}}',
         ),
         (
           'a tag git would not take',
           '1.2.0',
-          const PubPackage('packages/demo', tag: 'v {{version}}'),
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v {{version}}',
+            ),
+          ),
           ExitCode.invalidFile,
           'v 1.2.0',
         ),
         (
           'a remote that reads as an option',
           '1.2.0',
-          const PubPackage('packages/demo', tag: 'v{{version}}', remote: '-x'),
+          const PubPackage(
+            'packages/demo',
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+              remote: '-x',
+            ),
+          ),
           ExitCode.invalidFile,
           '-x',
         ),
@@ -576,8 +619,10 @@ See #issue-12 for details.
           '1.2.0-rc.1',
           const PubPackage(
             'packages/demo',
-            tag: 'v{{version}}',
-            latest: true,
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+              latest: true,
+            ),
           ),
           ExitCode.invalidFile,
           'latest',
@@ -587,9 +632,13 @@ See #issue-12 for details.
           '1.2.0',
           const PubPackage(
             'packages/demo',
-            tag: 'v{{version}}',
-            requireChangelog: false,
-            changelog: '../CHANGELOG.md',
+            policy: PublishPolicy(
+              requireChangelog: false,
+              changelog: '../CHANGELOG.md',
+            ),
+            tag: ReleaseTag(
+              pattern: 'v{{version}}',
+            ),
           ),
           ExitCode.invalidFile,
           '../CHANGELOG.md',
@@ -600,9 +649,11 @@ See #issue-12 for details.
           expect(
             await publishToPub(
               context(),
-              refused,
-              probe: (_, _) async => const {},
-              pause: (_) async {},
+              faked(
+                refused,
+                probe: (_, _, _) async => const {},
+                pause: (_) async {},
+              ),
             ),
             code,
             reason: said.join('\n'),
@@ -619,9 +670,11 @@ See #issue-12 for details.
         expect(
           await publishToPub(
             context(),
-            package,
-            probe: (_, _) async => const {},
-            pause: (_) async {},
+            faked(
+              package,
+              probe: (_, _, _) async => const {},
+              pause: (_) async {},
+            ),
           ),
           ExitCode.taskFailed,
           reason: said.join('\n'),
@@ -647,17 +700,22 @@ See #issue-12 for details.
             isInterrupted: () => stopped,
             interrupted: stop.future,
           ),
-          const PubPackage(
-            'packages/demo',
-            waits: [Duration.zero],
-            tag: releaseTagPattern,
-            remote: 'upstream',
+          faked(
+            const PubPackage(
+              'packages/demo',
+              policy: PublishPolicy(
+                waits: [Duration.zero],
+              ),
+              tag: ReleaseTag(
+                remote: 'upstream',
+              ),
+            ),
+            probe: (_, _, _) async => const {},
+            pause: (_) async {
+              stopped = true;
+              stop.complete();
+            },
           ),
-          probe: (_, _) async => const {},
-          pause: (_) async {
-            stopped = true;
-            stop.complete();
-          },
         );
         expect(code, ExitCode.taskFailed, reason: said.join('\n'));
         expect(said.last, contains('demo 1.2.0 is uploaded'));
@@ -670,9 +728,11 @@ See #issue-12 for details.
         commit('1.2.0');
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async => {'1.2.0'},
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async => {'1.2.0'},
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.success);
         expect(here('demo-v1.2.0'), isNull);
@@ -689,10 +749,12 @@ See #issue-12 for details.
         ];
         final code = await publishToPub(
           context(),
-          package,
-          probe: (_, _) async =>
-              answers.length > 1 ? answers.removeAt(0) : answers.first,
-          pause: (_) async {},
+          faked(
+            package,
+            probe: (_, _, _) async =>
+                answers.length > 1 ? answers.removeAt(0) : answers.first,
+            pause: (_) async {},
+          ),
         );
         expect(code, ExitCode.continuationFailed, reason: said.join('\n'));
         expect(said.last, contains('make it with pubTagRelease'));
@@ -760,20 +822,22 @@ See #issue-12 for details.
             var callCount = 0;
             final code = await publishToPub(
               ctx,
-              package,
-              probe: (_, _) async {
-                callCount++;
-                if (callCount < 3) {
-                  return const {};
-                }
-                isStopped = true;
-                stop.complete();
-                if (throwsOnProbe) {
-                  throw const RegistryUnavailable('timed out');
-                }
-                return const {'1.2.0'};
-              },
-              pause: (_) async {},
+              faked(
+                package,
+                probe: (_, _, _) async {
+                  callCount++;
+                  if (callCount < 3) {
+                    return const {};
+                  }
+                  isStopped = true;
+                  stop.complete();
+                  if (throwsOnProbe) {
+                    throw const RegistryUnavailable('timed out');
+                  }
+                  return const {'1.2.0'};
+                },
+                pause: (_) async {},
+              ),
             );
             expect(callCount, 3, reason: 'post-upload probe triggered stop');
             expect(code, ExitCode.taskFailed, reason: 'throws=$throwsOnProbe');
@@ -827,8 +891,10 @@ See #issue-12 for details.
             await tagRelease(
               context(),
               'packages/demo',
-              prerelease: true,
-              latest: true,
+              tag: const ReleaseTag(
+                prerelease: true,
+                latest: true,
+              ),
             ),
             ExitCode.invalidFile,
           );
