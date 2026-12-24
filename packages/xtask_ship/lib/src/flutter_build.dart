@@ -9,11 +9,6 @@ import 'package:xtask/xtask.dart';
 import '_internal.dart';
 import 'secret.dart';
 
-/// An Android product flavor is a Gradle identifier and an Apple one names an
-/// Xcode scheme; this is what every platform takes, so one `flavor` builds
-/// all of them.
-final _flavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]*$');
-
 final _controlPattern = RegExp(r'[\x00\r\n]');
 
 /// What to pass to `flutter build`, the same for every platform.
@@ -76,11 +71,8 @@ final class FlutterBuildOptions {
     bool isPath(String value) =>
         value.trim().isNotEmpty && !value.contains(_controlPattern);
 
-    if (flavor case final name? when !_flavorPattern.hasMatch(name)) {
-      refuse(
-        'invalid flavor `$name`: expected an identifier starting with a letter '
-        'and containing only `[A-Za-z0-9_]`',
-      );
+    if (flavor case final name?) {
+      validateFlavorName(name, label: 'flavor');
     }
     if (obfuscate && (splitDebugInfo?.trim().isEmpty ?? true)) {
       refuse(
@@ -138,6 +130,29 @@ final class FlutterBuildOptions {
     if (target case final path?) ...['--target', path],
     if (withExtraArgs) ...extraArgs,
   ];
+}
+
+/// Throws a [ShipException] with [ExitCode.invalidFile] unless [name] can be
+/// a flavor, or the Xcode scheme that stands in for one.
+///
+/// It is an argument of a command and a directory of the build output, so only
+/// what would break either is refused: a hyphen or a space is an ordinary part
+/// of a scheme name.
+void validateFlavorName(String name, {required String label}) {
+  if (name.isEmpty ||
+      name.trim() != name ||
+      name == '.' ||
+      name.startsWith('-') ||
+      name.contains('/') ||
+      name.contains(r'\') ||
+      name.contains('..') ||
+      name.contains(_controlPattern)) {
+    throw ShipException(
+      'invalid $label `$name`: expected a single-line name without surrounding '
+      r'spaces, `/`, `\` or `..`, not starting with `-`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
 }
 
 /// The directory of the Flutter project at [projectDir], which must exist

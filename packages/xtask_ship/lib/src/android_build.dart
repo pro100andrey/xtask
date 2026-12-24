@@ -19,6 +19,8 @@ import 'zip.dart';
 export 'android_signing.dart'
     show androidKeyPropertiesPathEnvVar, gradleKeyPropertiesProjectEnvVar;
 
+final _gradleFlavorPattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]*$');
+
 /// Standard Android NDK ABI directory names recognized by Google Play Console
 /// when uploading native debug symbols.
 const androidSupportedAbis = <String>{
@@ -128,6 +130,7 @@ Future<AndroidBuildResult> buildAndroidBundle(
     );
   }
   effective.validate();
+  _requireGradleFlavor(effectiveFlavor);
 
   final projectDir = resolveFlutterProject(context, app.projectDir);
   final effectiveVersion = await resolveRequestedVersion(
@@ -310,6 +313,7 @@ Future<AndroidBuildResult> buildAndroidApk(
   validateAndroidPackageName(app.packageName);
   final effective = options.withDefaultFlavor(app.flavor)..validate();
   final effectiveFlavor = effective.flavor;
+  _requireGradleFlavor(effectiveFlavor);
   final projectDir = resolveFlutterProject(context, app.projectDir);
   final effectiveVersion = await resolveRequestedVersion(
     context,
@@ -651,6 +655,18 @@ Future<void> verifyAndroidArtifact(
       resolvedPath,
       fallbackToJarsigner: fallbackToJarsigner,
       host: host,
+    );
+  }
+}
+
+/// Gradle puts a product flavor into its task and source set names, so it must
+/// be an identifier: less than the other platforms take.
+void _requireGradleFlavor(String? flavor) {
+  if (flavor != null && !_gradleFlavorPattern.hasMatch(flavor)) {
+    throw ShipException(
+      'invalid Android flavor `$flavor`: expected an identifier starting with '
+      'a letter and containing only `[A-Za-z0-9_]`',
+      exitCode: ExitCode.invalidFile,
     );
   }
 }

@@ -74,7 +74,9 @@ passwords open the keystore, so a wrong password fails in a second rather than
 at the end of a Gradle build.
 
 Flavor, entry point, dart defines and obfuscation go in `options:` (see
-[build options](../README.md#build-options)).
+[build options](../README.md#build-options)). A flavor here is a Gradle one, so
+it must be a letter followed by letters, digits and `_`, or the run refuses
+with `2`.
 
 The version name and code come from `pubspec.yaml`, or from `version:` and
 `buildNumber:`. Google Play refuses a version code it has seen, so on CI give

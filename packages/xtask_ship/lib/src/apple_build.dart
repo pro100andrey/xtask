@@ -160,6 +160,11 @@ Future<int> buildIosIpa(
     }
 
     final flutter = options.withDefaultFlavor(app.flavor)..validate();
+    if (useXcodebuild) {
+      if (app.scheme case final scheme?) {
+        validateFlavorName(scheme, label: 'Xcode scheme');
+      }
+    }
     final projectDirectory = resolveFlutterProject(context, app.projectDir);
     final effectiveVersion = (await resolveRequestedVersion(
       context,
@@ -245,7 +250,7 @@ Future<int> buildIosIpa(
         );
       }
 
-      final scheme = _validateScheme(app.scheme) ?? flutter.flavor ?? 'Runner';
+      final scheme = app.scheme ?? flutter.flavor ?? 'Runner';
       final workspace =
           _nonEmptyOrNull(app.workspace) ?? 'ios/Runner.xcworkspace';
       if (workspace.startsWith('-') ||
@@ -2125,28 +2130,6 @@ Directory _locateMacosAppBundle(
     );
   }
   return apps.first;
-}
-
-String? _validateScheme(String? scheme) {
-  final trimmed = _nonEmptyOrNull(scheme);
-  if (trimmed == null) {
-    return null;
-  }
-  if (trimmed == '.' ||
-      trimmed == '..' ||
-      trimmed.contains('/') ||
-      trimmed.contains(r'\') ||
-      trimmed.contains('..') ||
-      trimmed.contains('\x00') ||
-      trimmed.contains('\r') ||
-      trimmed.contains('\n') ||
-      trimmed.startsWith('-')) {
-    throw ShipException(
-      'invalid Apple scheme `$scheme`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  return trimmed;
 }
 
 Map<String, String> _resolveNestedEntitlementsMap(

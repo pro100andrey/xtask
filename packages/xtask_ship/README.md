@@ -187,8 +187,9 @@ with `2` before anything is built:
   `dartDefineFromFile` or `target`; a `target` starting with `-`;
 - a dart define whose key is blank or holds `=`, or a key or value with a line
   break or NUL byte;
-- a `flavor` that is not a letter followed by letters, digits and `_`, the
-  same rule on every platform.
+- a `flavor` that is blank, padded with spaces, more than one line, starting
+  with `-`, or holding `/`, `\` or `..`; an Android build also needs a Gradle
+  identifier: a letter followed by letters, digits and `_`.
 
 `flavor` left out means the `flavor` of the `AndroidApp` or `AppleApp`.
 `extraArgs` are appended as written and unchecked, after the rest, so a repeat

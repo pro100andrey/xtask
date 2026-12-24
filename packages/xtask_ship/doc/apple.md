@@ -72,13 +72,15 @@ The version comes from `pubspec.yaml`, or from `version:`; the build number
 from there too, or from `buildNumber:` — `EnvBuildNumber('GITHUB_RUN_NUMBER')`
 gives every CI run a new one, which App Store Connect requires. Flavor, entry
 point, dart defines and obfuscation go in `options:` (see
-[build options](../README.md#build-options)) and are passed to `flutter`.
+[build options](../README.md#build-options)) and are passed to `flutter`. A
+flavor names an Xcode scheme, so `prod-free` will do.
 
 With `useXcodebuild: true` it runs `xcodebuild archive` and `-exportArchive`
 instead, for a project whose signing `flutter build ipa` does not handle.
 It first runs `flutter build ios --config-only` with the version and the
 options, so that the archive is built with them. Flutter looks for an Xcode scheme named after the flavor, or `Runner`
-without one. `options.extraArgs` go to `xcodebuild archive` in this mode, not
+without one; `AppleApp.scheme` names another, held to the same rule as a
+flavor. `options.extraArgs` go to `xcodebuild archive` in this mode, not
 to `flutter`.
 `signingStyle: 'automatic'` lets Xcode manage the profiles, using the API key.
 With manual signing the archive step passes `DEVELOPMENT_TEAM` when

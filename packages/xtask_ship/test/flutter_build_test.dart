@@ -211,8 +211,11 @@ void main() {
     'blank target': const FlutterBuildOptions(target: ''),
     'empty flavor': const FlutterBuildOptions(flavor: ''),
     'padded flavor': const FlutterBuildOptions(flavor: ' prod'),
-    'hyphen in flavor': const FlutterBuildOptions(flavor: 'prod-free'),
-    'path as flavor': const FlutterBuildOptions(flavor: '../evil'),
+    'flag as flavor': const FlutterBuildOptions(flavor: '-x'),
+    'path as flavor': const FlutterBuildOptions(flavor: '../x'),
+    'separator in flavor': const FlutterBuildOptions(flavor: r'a\b'),
+    'dot as flavor': const FlutterBuildOptions(flavor: '.'),
+    'line break in flavor': const FlutterBuildOptions(flavor: 'a\nb'),
   };
 
   group('refused alike, before anything is looked for or started', () {
@@ -227,16 +230,99 @@ void main() {
     }
   });
 
-  test('flavors are identifiers', () {
-    for (final ok in ['prod', 'prodFree', 'staging_2', 'A']) {
-      FlutterBuildOptions(flavor: ok).validate();
+  group('a hyphenated flavor', () {
+    const options = FlutterBuildOptions(flavor: 'prod-free');
+
+    for (final platform in ['apple', 'windows']) {
+      test('is built by $platform', () async {
+        expect(await platforms[platform]!(options), ExitCode.taskFailed);
+        expect(started.single, containsAllInOrder(['--flavor', 'prod-free']));
+      });
     }
-    for (final bad in ['1prod', '_leading', 'bad flavor']) {
+
+    test('is built by macOS', () async {
       expect(
-        () => FlutterBuildOptions(flavor: bad).validate(),
-        throwsA(isA<ShipException>()),
-        reason: bad,
+        await buildMacosMasPkg(
+          context(),
+          _macos,
+          outputPkgPath: 'o.pkg',
+          installerIdentity: 'Installer: A',
+          options: options,
+          host: _mac,
+        ),
+        ExitCode.taskFailed,
       );
+      expect(started.single, containsAllInOrder(['--flavor', 'prod-free']));
+    });
+
+    test('names the Xcode scheme of an xcodebuild build', () async {
+      expect(
+        await buildIosIpa(
+          context(),
+          _ios,
+          options: options,
+          useXcodebuild: true,
+          host: _mac,
+        ),
+        ExitCode.taskFailed,
+      );
+      expect(started.single, containsAllInOrder(['--flavor', 'prod-free']));
+    });
+
+    for (final (name, build) in [
+      (
+        'bundle',
+        (VerbContext context) => buildAndroidBundle(
+          context,
+          _android,
+          buildNumber: const GitCommitCountBuildNumber(),
+          options: options,
+          host: _mac,
+        ),
+      ),
+      (
+        'APK',
+        (VerbContext context) => buildAndroidApk(
+          context,
+          _android,
+          buildNumber: const GitCommitCountBuildNumber(),
+          options: options,
+          host: _mac,
+        ),
+      ),
+    ]) {
+      test('is no Gradle name, so an Android $name is refused before anything '
+          'is looked for or started', () async {
+        File(
+          p.join(root.path, 'pubspec.yaml'),
+        ).writeAsStringSync('name: a\nversion: 1.0.0\n');
+        expect(await code(() => build(context())), ExitCode.invalidFile);
+        expect(started, isEmpty);
+        expect(looked, isEmpty);
+      });
+    }
+  });
+
+  group('an Xcode scheme is held to the rule of a flavor:', () {
+    for (final scheme in ['', ' Prod', 'Prod ', '-x', '../x', 'a\nb']) {
+      test('refuses `${Uri.encodeComponent(scheme)}`', () async {
+        final app = AppleApp(
+          bundleId: 'com.example.app',
+          teamId: 'TEAM123456',
+          platform: ApplePlatform.ios,
+          scheme: scheme,
+        );
+        expect(
+          await buildIosIpa(
+            context(),
+            app,
+            useXcodebuild: true,
+            host: _mac,
+          ),
+          ExitCode.invalidFile,
+        );
+        expect(started, isEmpty);
+      });
     }
   });
 

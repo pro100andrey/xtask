@@ -33,7 +33,8 @@ server that fails is retried twice before the signing fails.
 `AppxManifest.xml` from an `MsixConfig`, packages the build with `MakeAppx`
 (or with the `msix` package, `packagingTool: MsixPackagingTool.dartMsix`),
 and checks the result. What to ask of `flutter build` goes in `options:` (see
-[build options](../README.md#build-options)). With a `flavor` the build is
+[build options](../README.md#build-options)). A `flavor` such as `prod-free`
+is taken as written. With a `flavor` the build is
 packed from `build/windows/<arch>/<flavor>/runner/Release`; the flavor reaches
 CMake as `FLUTTER_APP_FLAVOR`, which the default Windows project ignores.
 
