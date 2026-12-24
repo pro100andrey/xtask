@@ -23,10 +23,10 @@ workspace:
   - packages/xtask_ship/example
 
 dependencies:
-  xtask: ^0.6.0
+  xtask: ^0.7.0
   # For the publish verb `bin/xtask.dart` registers; resolved from the
   # workspace member, never from pub.
-  xtask_kit: ^0.3.0
+  xtask_kit: ^0.4.0
 
 dev_dependencies:
   # `analysis_options.yaml` is here, and is read for every member below it, so

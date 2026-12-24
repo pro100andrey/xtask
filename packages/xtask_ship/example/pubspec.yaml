@@ -9,5 +9,5 @@ environment:
 resolution: workspace
 
 dependencies:
-  xtask: ^0.6.0
+  xtask: ^0.7.0
   xtask_ship: ^0.1.0
