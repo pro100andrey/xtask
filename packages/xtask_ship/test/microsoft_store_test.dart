@@ -127,6 +127,30 @@ void main() {
     interrupted: interrupted,
   );
 
+  /// A file that does exist, beside the repository, and the relative path
+  /// that climbs to it: nothing but the containment check can refuse it.
+  ({File file, String path}) outsideRoot(String name) {
+    final outside = Directory.systemTemp.createTempSync(
+      'xtask_ship_msstore_out_',
+    );
+    addTearDown(() => outside.deleteSync(recursive: true));
+    final file = File(p.join(outside.path, name))..writeAsBytesSync([1]);
+    return (file: file, path: p.relative(file.path, from: root.path));
+  }
+
+  Matcher refusedAsOutside(String label) => throwsA(
+    isA<ShipException>()
+        .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+        .having(
+          (e) => e.message,
+          'message',
+          allOf(
+            startsWith('invalid $label '),
+            contains('outside the repository'),
+          ),
+        ),
+  );
+
   File writeSampleMsix(String name) {
     final file = File(p.join(root.path, name));
     ZipWriter.writeFile(file, [
@@ -1314,6 +1338,41 @@ void main() {
     );
   });
 
+  group('a path that leaves the repository is refused', () {
+    test('Microsoft Store package', () async {
+      final outside = outsideRoot('app.msix');
+      var requests = 0;
+
+      await expectLater(
+        uploadToMicrosoftStore(
+          makeContext(),
+          target: const MicrosoftStoreTarget(
+            applicationId: '9APP',
+            auth: testAuth,
+          ),
+          packagePath: outside.path,
+          transport: (req) async {
+            requests++;
+            return ShipHttpResponse(statusCode: 500);
+          },
+          sleep: (_) async {},
+        ),
+        refusedAsOutside('Microsoft Store package'),
+      );
+      expect(requests, 0);
+    });
+
+    test('msstore inputPath', () async {
+      final outside = outsideRoot('app.msix');
+      final ctx = makeContext(tools: {'msstore': '/usr/bin/msstore'});
+
+      await expectLater(
+        msstoreCliUpload(ctx, inputPath: outside.path),
+        refusedAsOutside('msstore inputPath'),
+      );
+    });
+  });
+
   group('uploadToMicrosoftStore failure handling', () {
     File writeVersionedMsix(String version) {
       final file = File(p.join(root.path, 'app.msix'));
@@ -1642,9 +1701,9 @@ void main() {
       },
     );
 
-    test('reads AppxMetadata/AppxBundleManifest.xml in .msixbundle inside '
-        '.msixupload and returns exit 4 without deleting on post-5xx '
-        'CertificationFailed', () async {
+    test('reads the version from AppxMetadata/AppxBundleManifest.xml in a '
+        '.msixbundle inside .msixupload, not from a comment, and refuses one '
+        'the submission already holds', () async {
       final bundleBytes = ZipWriter.writeBytes([
         ZipEntry(
           name: 'AppxMetadata/AppxBundleManifest.xml',
@@ -1662,6 +1721,31 @@ void main() {
         ..writeAsBytesSync(
           ZipWriter.writeBytes([
             ZipEntry(name: 'app.msixbundle', bytes: bundleBytes),
+          ]),
+        );
+      final store = fakeStore(
+        packages: [_storePackage(fileName: 'old.msix', version: '1.2.3.0')],
+      );
+
+      final result = await upload(uploadZip, store.transport);
+
+      expect(result, isA<ShipException>());
+      final error = result! as ShipException;
+      expect(error.exitCode, ExitCode.invalidFile);
+      expect(error.message, contains('1.2.3.0'));
+      expect(store.calls.where((c) => c.startsWith('PUT ')), isEmpty);
+      expect(store.calls, contains(deleteCall));
+    });
+
+    test('returns exit 4 without deleting on post-5xx CertificationFailed '
+        'for a .msixupload', () async {
+      final uploadZip = File(p.join(root.path, 'app.msixupload'))
+        ..writeAsBytesSync(
+          ZipWriter.writeBytes([
+            ZipEntry(
+              name: 'app.msix',
+              bytes: writeSampleMsix('app.msix').readAsBytesSync(),
+            ),
           ]),
         );
       var deleted = false;

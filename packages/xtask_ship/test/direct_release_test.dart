@@ -926,39 +926,99 @@ void main() {
       );
     });
 
-    test('returns exit 4 on interruption right after gh release create exit 0 '
-        'and refuses ../ asset traversal', () async {
+    test(
+      'returns exit 4 on interruption right after gh release create exit 0',
+      () async {
+        File(p.join(root.path, 'app.exe')).writeAsBytesSync([1]);
+        var interrupted = false;
+        final ctx = makeContext(
+          tools: {'gh': '/usr/bin/gh'},
+          isInterrupted: () => interrupted,
+          onCapture: (call) async {
+            if (call.argv[2] == 'view') {
+              return (exitCode: 1, stdout: '', stderr: 'release not found');
+            }
+            if (call.argv[2] == 'create') {
+              interrupted = true;
+              return (exitCode: ExitCode.success, stdout: '', stderr: '');
+            }
+            return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          },
+        );
+        expect(
+          await shipDirectRelease(
+            ctx,
+            const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
+          ),
+          ExitCode.continuationFailed,
+        );
+      },
+    );
+
+    test('an interruption while gh release create fails says the release may '
+        'exist, and uploads nothing', () async {
       File(p.join(root.path, 'app.exe')).writeAsBytesSync([1]);
       var interrupted = false;
+      final subcommands = <String>[];
       final ctx = makeContext(
         tools: {'gh': '/usr/bin/gh'},
         isInterrupted: () => interrupted,
         onCapture: (call) async {
+          subcommands.add(call.argv[2]);
           if (call.argv[2] == 'view') {
             return (exitCode: 1, stdout: '', stderr: 'release not found');
           }
-          if (call.argv[2] == 'create') {
-            interrupted = true;
-            return (exitCode: ExitCode.success, stdout: '', stderr: '');
-          }
-          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+          interrupted = true;
+          return (exitCode: 130, stdout: '', stderr: '');
         },
       );
+
       expect(
         await shipDirectRelease(
           ctx,
           const DirectReleaseConfig(tag: 'v1.0.0', assets: ['app.exe']),
         ),
-        ExitCode.continuationFailed,
+        ExitCode.taskFailed,
+      );
+      expect(subcommands, ['view', 'create']);
+      expect(logs.join('\n'), contains('may or may not have been created'));
+    });
+
+    test('refuses an asset that exists outside the repository, before gh is '
+        'run', () async {
+      final outside = Directory.systemTemp.createTempSync(
+        'xtask_ship_direct_rel_out_',
+      );
+      addTearDown(() => outside.deleteSync(recursive: true));
+      final secret = File(p.join(outside.path, 'secret.exe'))
+        ..writeAsBytesSync([1]);
+      var ran = 0;
+      final ctx = makeContext(
+        tools: {'gh': '/usr/bin/gh'},
+        onCapture: (call) async {
+          ran++;
+          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+        },
       );
 
       expect(
         await shipDirectRelease(
-          makeContext(tools: {'gh': '/usr/bin/gh'}),
-          const DirectReleaseConfig(tag: 'v1.0.0', assets: ['../secret.exe']),
+          ctx,
+          DirectReleaseConfig(
+            tag: 'v1.0.0',
+            assets: [p.relative(secret.path, from: root.path)],
+          ),
         ),
         ExitCode.invalidFile,
       );
+      expect(
+        logs.join('\n'),
+        allOf(
+          contains('invalid direct release asset '),
+          contains('outside the repository'),
+        ),
+      );
+      expect(ran, 0);
     });
   });
 }

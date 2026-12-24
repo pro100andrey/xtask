@@ -119,6 +119,30 @@ void main() {
         },
   );
 
+  /// A file that does exist, beside the repository, and the relative path
+  /// that climbs to it: nothing but the containment check can refuse it.
+  ({File file, String path}) outsideRoot(String name) {
+    final outside = Directory.systemTemp.createTempSync(
+      'xtask_ship_win_build_out_',
+    );
+    addTearDown(() => outside.deleteSync(recursive: true));
+    final file = File(p.join(outside.path, name))..writeAsBytesSync([1]);
+    return (file: file, path: p.relative(file.path, from: root.path));
+  }
+
+  Matcher refusedAsOutside(String label) => throwsA(
+    isA<ShipException>()
+        .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+        .having(
+          (e) => e.message,
+          'message',
+          allOf(
+            startsWith('invalid $label '),
+            contains('outside the repository'),
+          ),
+        ),
+  );
+
   File writeFakeMsix(
     String relativePath,
     String manifestXml, {
@@ -1536,60 +1560,202 @@ void main() {
     });
   });
 
-  group('audit regressions', () {
-    test('rejects relative traversal, leading-dash WiX -ext, and newline '
-        'in Inno/WiX defines', () async {
-      await expectLater(
-        verifyWindowsArtifact(makeContext(), '../escape.msix', host: winHost),
-        throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.invalidFile,
-          ),
-        ),
+  group('a path that leaves the repository is refused', () {
+    const version = AppVersion(versionName: '1.5.0', buildNumber: 12);
+
+    VerbContext toolsContext(List<_CapturedCall> calls) => makeContext(
+      tools: {
+        'MakeAppx.exe': r'C:\Kits\MakeAppx.exe',
+        'ISCC.exe': r'C:\Inno\ISCC.exe',
+        'wix': r'C:\WiX\wix.exe',
+      },
+      onCapture: (call) async {
+        calls.add(call);
+        return (exitCode: ExitCode.success, stdout: '', stderr: '');
+      },
+    );
+
+    // Everything else the package needs, so that only the path is at fault.
+    Directory bundleWithExecutable(String parent) {
+      File(p.join(root.path, 'Assets', 'StoreLogo.png'))
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([0x89, 0x50, 0x4e, 0x47]);
+      final bundle = Directory(p.join(parent, 'prebuilt'))..createSync();
+      File(p.join(bundle.path, 'my_app.exe')).writeAsBytesSync([0x4d, 0x5a]);
+      return bundle;
+    }
+
+    test('artifact to verify', () async {
+      final outside = outsideRoot('app.msix');
+      writeFakeMsix(
+        outside.file.path,
+        generateAppxManifestXml(baseStoreConfig, version),
       );
 
-      final iss = File(p.join(root.path, 'setup.iss'))..writeAsStringSync('');
       await expectLater(
-        buildWindowsInstaller(
-          makeContext(tools: {'ISCC.exe': r'C:\Inno\ISCC.exe'}),
-          installer: InnoSetupConfig(
-            scriptPath: iss.path,
-            outputPath: p.join(root.path, 'out.exe'),
-            defines: const {'FOO': 'bar\nbaz'},
-          ),
-          host: winHost,
-        ),
-        throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.invalidFile,
-          ),
-        ),
-      );
-
-      final wxs = File(p.join(root.path, 'product.wxs'))
-        ..writeAsStringSync('<Wix />');
-      await expectLater(
-        buildWindowsInstaller(
-          makeContext(tools: {'wix': r'C:\WiX\wix.exe'}),
-          installer: WixInstallerConfig(
-            sourcePaths: [wxs.path],
-            outputPath: p.join(root.path, 'out.msi'),
-            extensions: const ['-evil'],
-          ),
-          host: winHost,
-        ),
-        throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.invalidFile,
-          ),
-        ),
+        verifyWindowsArtifact(makeContext(), outside.path, host: winHost),
+        refusedAsOutside('Windows artifact'),
       );
     });
+
+    test('MSIX outputPath', () async {
+      final outside = outsideRoot('app.msix');
+      final bundle = bundleWithExecutable(root.path);
+      final calls = <_CapturedCall>[];
+
+      await expectLater(
+        buildWindowsMsix(
+          toolsContext(calls),
+          config: baseStoreConfig,
+          outputPath: outside.path,
+          version: version,
+          bundleDir: bundle.path,
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        refusedAsOutside('MSIX outputPath'),
+      );
+      expect(calls, isEmpty);
+    });
+
+    test('MSIX bundleDir', () async {
+      final outside = outsideRoot('marker');
+      final bundle = bundleWithExecutable(outside.file.parent.path);
+      final calls = <_CapturedCall>[];
+
+      await expectLater(
+        buildWindowsMsix(
+          toolsContext(calls),
+          config: baseStoreConfig,
+          outputPath: p.join(root.path, 'app.msix'),
+          version: version,
+          bundleDir: p.relative(bundle.path, from: root.path),
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        refusedAsOutside('MSIX bundleDir'),
+      );
+      expect(calls, isEmpty);
+    });
+
+    for (final (name, label, installer) in [
+      (
+        'installer outputPath',
+        'installer outputPath',
+        (String inside, String outside) =>
+            InnoSetupConfig(scriptPath: inside, outputPath: outside),
+      ),
+      (
+        'Inno Setup scriptPath',
+        'Inno Setup scriptPath',
+        (String inside, String outside) =>
+            InnoSetupConfig(scriptPath: outside, outputPath: 'out.exe'),
+      ),
+      (
+        'Inno Setup outputDir',
+        'Inno Setup outputDir',
+        (String inside, String outside) => InnoSetupConfig(
+          scriptPath: inside,
+          outputPath: 'out.exe',
+          outputDir: p.dirname(outside),
+        ),
+      ),
+      (
+        'WiX source file',
+        'WiX source file',
+        (String inside, String outside) => WixInstallerConfig(
+          sourcePaths: [outside],
+          outputPath: 'out.msi',
+        ),
+      ),
+    ]) {
+      test(name, () async {
+        final inside = File(p.join(root.path, 'setup.iss'))
+          ..writeAsStringSync('');
+        final outside = outsideRoot('outside.exe');
+        final calls = <_CapturedCall>[];
+
+        await expectLater(
+          buildWindowsInstaller(
+            toolsContext(calls),
+            installer: installer(inside.path, outside.path),
+            host: winHost,
+            kitsRoot: kitsRoot,
+          ),
+          refusedAsOutside(label),
+        );
+        expect(calls, isEmpty);
+      });
+    }
+
+    test('binary to sign before packaging', () async {
+      final inside = File(p.join(root.path, 'setup.iss'))
+        ..writeAsStringSync('');
+      final outside = outsideRoot('app.exe');
+      final calls = <_CapturedCall>[];
+
+      await expectLater(
+        buildWindowsInstaller(
+          toolsContext(calls),
+          installer: InnoSetupConfig(
+            scriptPath: inside.path,
+            outputPath: 'out.exe',
+          ),
+          binariesToSign: [outside.path],
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        refusedAsOutside('binary to sign'),
+      );
+      expect(calls, isEmpty);
+    });
+  });
+
+  group('audit regressions', () {
+    test(
+      'rejects leading-dash WiX -ext and newline in Inno/WiX defines',
+      () async {
+        final iss = File(p.join(root.path, 'setup.iss'))..writeAsStringSync('');
+        await expectLater(
+          buildWindowsInstaller(
+            makeContext(tools: {'ISCC.exe': r'C:\Inno\ISCC.exe'}),
+            installer: InnoSetupConfig(
+              scriptPath: iss.path,
+              outputPath: p.join(root.path, 'out.exe'),
+              defines: const {'FOO': 'bar\nbaz'},
+            ),
+            host: winHost,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+
+        final wxs = File(p.join(root.path, 'product.wxs'))
+          ..writeAsStringSync('<Wix />');
+        await expectLater(
+          buildWindowsInstaller(
+            makeContext(tools: {'wix': r'C:\WiX\wix.exe'}),
+            installer: WixInstallerConfig(
+              sourcePaths: [wxs.path],
+              outputPath: p.join(root.path, 'out.msi'),
+              extensions: const ['-evil'],
+            ),
+            host: winHost,
+          ),
+          throwsA(
+            isA<ShipException>().having(
+              (e) => e.exitCode,
+              'exitCode',
+              ExitCode.invalidFile,
+            ),
+          ),
+        );
+      },
+    );
   });
 }

@@ -40,6 +40,30 @@ void main() {
     }
   });
 
+  /// A file that does exist, beside the repository, and the relative path
+  /// that climbs to it: nothing but the containment check can refuse it.
+  ({File file, String path}) outsideRoot(String name) {
+    final outside = Directory.systemTemp.createTempSync(
+      'xtask_ship_win_sign_out_',
+    );
+    addTearDown(() => outside.deleteSync(recursive: true));
+    final file = File(p.join(outside.path, name))..writeAsBytesSync([1]);
+    return (file: file, path: p.relative(file.path, from: root.path));
+  }
+
+  Matcher refusedAsOutside(String label) => throwsA(
+    isA<ShipException>()
+        .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+        .having(
+          (e) => e.message,
+          'message',
+          allOf(
+            startsWith('invalid $label '),
+            contains('outside the repository'),
+          ),
+        ),
+  );
+
   VerbContext makeContext({
     Map<String, String> env = const {},
     Map<String, String?> tools = const {},
@@ -1018,48 +1042,85 @@ void main() {
     });
   });
 
-  group('audit regressions', () {
-    test('warns when PfxSigner(ephemeralCertStore: false) passes /p on argv '
-        'and rejects ../ escape', () async {
-      final pfx = File(p.join(root.path, 'app.pfx'))
-        ..writeAsBytesSync([1, 2, 3]);
-      final exe = File(p.join(root.path, 'app.exe'))
-        ..writeAsBytesSync([4, 5, 6]);
-      final ctx = makeContext(
-        env: const {'PFX_PASS': 'supersecret'},
+  group('a path that leaves the repository is refused', () {
+    late List<_CapturedCall> calls;
+
+    VerbContext signtoolContext() {
+      calls = <_CapturedCall>[];
+      return makeContext(
         tools: const {'signtool.exe': r'C:\WinSDK\signtool.exe'},
-        onCapture: (_) => Future.value((exitCode: 0, stdout: '', stderr: '')),
+        onCapture: (call) async {
+          calls.add(call);
+          return (exitCode: ExitCode.success, stdout: '', stderr: '');
+        },
       );
-      await withWindowsSigning(
-        ctx,
-        PfxSigner(
-          pfx: FileSecret(pfx.path, refuseGitTracked: false),
-          password: const EnvSecret('PFX_PASS'),
-          ephemeralCertStore: false,
-        ),
-        (session) => signWindowsBinary(
-          ctx,
-          exe.path,
-          session: session,
-          host: winHost,
-        ),
-        host: winHost,
-      );
-      expect(
-        logs.any((l) => l.contains('ephemeralCertStore: false')),
-        isTrue,
-      );
+    }
+
+    test('file to sign', () async {
+      final outside = outsideRoot('app.exe');
 
       await expectLater(
-        verifyWindowsSignature(ctx, '../escape.exe', host: winHost),
-        throwsA(
-          isA<ShipException>().having(
-            (e) => e.exitCode,
-            'exitCode',
-            ExitCode.invalidFile,
-          ),
+        signWindowsBinary(
+          signtoolContext(),
+          outside.path,
+          signer: const StoreThumbprintSigner(thumbprint: sampleThumbprint),
+          host: winHost,
+          kitsRoot: kitsRoot,
         ),
+        refusedAsOutside('file to sign'),
       );
+      expect(calls, isEmpty);
     });
+
+    test('file to verify', () async {
+      final outside = outsideRoot('app.exe');
+
+      await expectLater(
+        verifyWindowsSignature(
+          signtoolContext(),
+          outside.path,
+          host: winHost,
+          kitsRoot: kitsRoot,
+        ),
+        refusedAsOutside('file to verify'),
+      );
+      expect(calls, isEmpty);
+    });
+  });
+
+  group('audit regressions', () {
+    test(
+      'warns when PfxSigner(ephemeralCertStore: false) passes /p on argv',
+      () async {
+        final pfx = File(p.join(root.path, 'app.pfx'))
+          ..writeAsBytesSync([1, 2, 3]);
+        final exe = File(p.join(root.path, 'app.exe'))
+          ..writeAsBytesSync([4, 5, 6]);
+        final ctx = makeContext(
+          env: const {'PFX_PASS': 'supersecret'},
+          tools: const {'signtool.exe': r'C:\WinSDK\signtool.exe'},
+          onCapture: (_) => Future.value((exitCode: 0, stdout: '', stderr: '')),
+        );
+        await withWindowsSigning(
+          ctx,
+          PfxSigner(
+            pfx: FileSecret(pfx.path, refuseGitTracked: false),
+            password: const EnvSecret('PFX_PASS'),
+            ephemeralCertStore: false,
+          ),
+          (session) => signWindowsBinary(
+            ctx,
+            exe.path,
+            session: session,
+            host: winHost,
+          ),
+          host: winHost,
+        );
+        expect(
+          logs.any((l) => l.contains('ephemeralCertStore: false')),
+          isTrue,
+        );
+      },
+    );
   });
 }

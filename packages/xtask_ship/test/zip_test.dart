@@ -1184,5 +1184,46 @@ void main() {
       expect(reader.readEntry('arm64-v8a/a.so')!.bytes, f1.readAsBytesSync());
       expect(reader.readEntry('armeabi-v7a/b.so')!.bytes, f2.readAsBytesSync());
     });
+
+    Directory scratch() {
+      final dir = Directory.systemTemp.createTempSync('xtask_zip_streamed_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      return dir;
+    }
+
+    Matcher zipError(String reason) => throwsA(
+      isA<ZipException>().having((e) => e.message, 'message', contains(reason)),
+    );
+
+    test('writeStreamedFiles refuses a source that is a symbolic link', () {
+      final tmp = scratch();
+      final target = File(p.join(tmp.path, 'id_rsa'))
+        ..writeAsStringSync('not for the archive');
+      final link = Link(p.join(tmp.path, 'a.so'))..createSync(target.path);
+      final out = File(p.join(tmp.path, 'symbols.zip'));
+
+      expect(
+        () => ZipWriter.writeStreamedFiles(out, [
+          (name: 'a.so', file: File(link.path), lastModified: null),
+        ]),
+        zipError('symbolic link'),
+      );
+      expect(out.existsSync(), isFalse);
+    }, testOn: '!windows');
+
+    test('writeStreamedFiles leaves a source alone when the output is that '
+        'file', () {
+      final tmp = scratch();
+      final source = File(p.join(tmp.path, 'a.so'))
+        ..writeAsStringSync('keep me');
+
+      expect(
+        () => ZipWriter.writeStreamedFiles(File(source.path), [
+          (name: 'a.so', file: source, lastModified: null),
+        ]),
+        zipError('must not overwrite source'),
+      );
+      expect(source.readAsStringSync(), 'keep me');
+    });
   });
 }

@@ -515,6 +515,98 @@ void main() {
     );
   });
 
+  group('rs256Verify key bounds', () {
+    // Signatures of `openssl dgst -sha256 -sign` over this message, so each
+    // one is genuine and only the key itself is left to refuse.
+    final message = Uint8List.fromList(utf8.encode('rs256Verify bounds'));
+    Uint8List bytesFromHex(String hex) => Uint8List.fromList([
+      for (var i = 0; i < hex.length; i += 2)
+        int.parse(hex.substring(i, i + 2), radix: 16),
+    ]);
+
+    test('refuses a genuine signature of a 2047-bit key', () {
+      final modulus = BigInt.parse(
+        '74b73ec8f4176f4921319c4254f8f84229d9b99d7110cfb8c61aee3ebddd966e'
+        '5c7a6f8d7a88486bc1e7687a7fe7daff33602487335d490d8d3737d1f53b1e61'
+        '7811fa02abe2940709e28dea69a0912f3606da3b8e5cef87469fefd667f351b8'
+        '86ef51569a14d6966b75610210441fd21f4fac095d3b5815abd77484ffb5bcf7'
+        '2ad12abbe6afb69d8c766c8d1b4af148d7885675e35d99bf240abad3f647d89b'
+        '45a185040275dbb6529b44cbc4eb58680ab5a0574e0a5e95c077e3d77dea94e0'
+        '62e546633489f07b2f29ada33c1bc5b638e1043bf533818b93c843d1990d5b33'
+        '4d0ba39c604bfdffda4e75e12913b78689c7157aab9beacdfa906589498c4789',
+        radix: 16,
+      );
+      final signature = bytesFromHex(
+        '3aaf36c1b40901ddaa511629fcfc4c89c35ef3486c306ba740610c5f2fc93d3f'
+        'f074de4b195e24f2e933a94ebc9e139c9db387a0714a6864d7d14dcc14a2ee04'
+        'a9660653e9654c5969ca512709d24256c4e6980947717de5ec4e2bd3dfc9fa34'
+        '5e1540dcb7b02634f933552288843ddc246588e332ec5042c17e21e738b86cf4'
+        'aac757a7e53555c56b7e3d630f50f2d5e41652af874357e964961180500292f0'
+        '4a0c1c2ca56f661fa1bc96e7ce4a58b07cd960c2bd2ab1f0c1cac1c74df1f865'
+        '94749b3fe16644e710ae5f334e7508614efc159746697c4d522e22929bad1cd5'
+        'c9b8829bfd7497a1b17a2e42db433c7745f2a1a2f8295c3b6eb67ad2270687d7',
+      );
+
+      expect(modulus.bitLength, 2047);
+      expect(
+        rs256Verify(
+          modulus: modulus,
+          publicExponent: BigInt.from(65537),
+          message: message,
+          signature: signature,
+        ),
+        isFalse,
+      );
+    });
+
+    test('refuses an exponent not below the modulus, though the signature '
+        'satisfies it', () {
+      final modulus = BigInt.parse(
+        'e1ad9fd7b3d3bfb04f3739820789b95518f05e38430764281cc13b416462362c'
+        '4e565c8f76be35acde63209508fad66da34af761d813a3b94a9e87d595863da3'
+        '544c3ea800a82d3f05b21af6ef6c6b59005d9d7b8b6d3d12e2f8dfd8db208eb9'
+        'fe066e50ebcbe6dc99e13a9c516231e828804a7e8f4ae6ba4141347407c9b610'
+        '9732d92026dd732987a659de554bf551e258b6645e880d2e5007335ae98b8367'
+        'bbd718ae75a485d91a2e58222cdf2274eb379606a06b8605e6ab9f3d65dde2bf'
+        'b91d540ebe5f71696d6f0038c964747d8492b933e4308c7e058895672efd45d1'
+        '5519b0fc2cd0068d78e025cde0880df6c3d6368c22beed906bcefb876f405fd5',
+        radix: 16,
+      );
+      final signature = bytesFromHex(
+        '5224ad1807a7728733c49363cff30765f88f82db7513e3f5bbe45864b8e896d9'
+        'a9075e72ace941ae80f104702f35b4c972b820b20b1cbaffb918ac5cd8207133'
+        'f3529b0671b7c5ae7cf5158bd906bd956fab280bcd5f673431505fbca0dd5540'
+        '664270b24e3795c83ffa1e98eda97ff0da78ef5b9eb6d56f2a772afc39036952'
+        '2a746c2af15f02c3181b79014361d551a0e730da32c04c8a2cffa2be636d87fa'
+        '059e0d748cc41a2825a0abd1faca40a956fa827add913c310e240dc40a73100f'
+        'bc0dca3568253b118d1376b99c3e50633485471204a978a31ec4d35bbf76d7e5'
+        '0638b839966881d869b0912714e0433c127514a40408b962c3e498f885261309',
+      );
+      // 65537 + 2(p-1)(q-1): odd, and it opens the signature as 65537 does.
+      final largeExponent = BigInt.parse(
+        '1c35b3faf67a77f609e6e73040f1372aa31e0bc70860ec85039827682c8c46c5'
+        '89cacb91eed7c6b59bcc6412a11f5acdb4695eec3b0274772953d0fab2b0c7b4'
+        '6a8987d5001505a7e0b6435edded8d6b200bb3af716da7a25c5f1bfb1b6411d7'
+        '3fc0cdca1d797cdb933c27538a2c463d0510094fd1e95cd74828268e80f936c1'
+        'd6bedae3ef17309110ca40c7569f95c0f8cd343bb1228028b89d7c40f762b554'
+        'f358748f7b4896445fbd445e8ee9191e5154229aad583dc34a685e0578a4e289'
+        '4bf5cce94193fd45b8ad376cedbb6b85cc7ed0f5922253120ca00f970e80bb06'
+        '36031b88fb53053a7d3c7489df0896b3fe78e74bc6b3581785aaaf77b88341dc'
+        '1',
+        radix: 16,
+      );
+
+      bool verify(BigInt exponent) => rs256Verify(
+        modulus: modulus,
+        publicExponent: exponent,
+        message: message,
+        signature: signature,
+      );
+      expect(verify(BigInt.from(65537)), isTrue);
+      expect(verify(largeExponent), isFalse);
+    });
+  });
+
   group('ASN.1 DER / PEM strictness & JWT building', () {
     test('rejects malformed DER encodings and mismatched JWT alg', () {
       // Indefinite length

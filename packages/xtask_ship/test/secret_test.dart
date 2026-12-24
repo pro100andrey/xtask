@@ -837,6 +837,46 @@ void main() {
     });
   });
 
+  group('secret file size limit', () {
+    const limit = 16 * 1024 * 1024;
+
+    File sized(int length) {
+      final file = File(p.join(root.path, 'big.key'));
+      file.openSync(mode: FileMode.write)
+        ..truncateSync(length)
+        ..closeSync();
+      return file;
+    }
+
+    final sources = <String, SecretSource Function(String path)>{
+      'FileSecret': (path) => FileSecret(path, refuseGitTracked: false),
+      'a rawFilePath secret': (path) => InlineSecret(
+        path,
+        encoding: SecretEncoding.rawFilePath,
+        refuseGitTracked: false,
+      ),
+    };
+
+    for (final MapEntry(key: name, value: source) in sources.entries) {
+      test('$name takes 16 MiB and refuses a byte more', () async {
+        expect(
+          await resolveSecretBytes(makeContext(), source(sized(limit).path)),
+          hasLength(limit),
+        );
+        await expectLater(
+          resolveSecretBytes(makeContext(), source(sized(limit + 1).path)),
+          throwsA(
+            isA<SecretException>().having(
+              (e) => e.message,
+              'message',
+              contains('exceeds maximum size'),
+            ),
+          ),
+        );
+      });
+    }
+  });
+
   group('audit regressions', () {
     test('checks rawFilePath against git tracking, checks macOS icase, and '
         'checks tracked files in parent/sibling git repo', () async {
