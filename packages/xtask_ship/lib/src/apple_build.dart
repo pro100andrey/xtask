@@ -311,10 +311,11 @@ Future<int> buildIosIpa(
 
       final effectiveTeamId = session?.teamId ?? app.teamId;
 
-      var authKeyPath = session?.p8KeyFile?.path;
-      var authKeyId = session?.ascKeyId;
-      var authKeyIssuerId = session?.ascIssuerId;
-      if (isAutomatic && authKeyPath == null && app.ascApiKey != null) {
+      String? authKeyPath;
+      String? authKeyId;
+      String? authKeyIssuerId;
+      // Only automatic signing has `xcodebuild` sign in to Apple.
+      if (isAutomatic && app.ascApiKey != null) {
         final resolvedKey = await resolveAscApiKey(
           context,
           app.ascApiKey!,
@@ -420,7 +421,6 @@ Future<int> buildIosIpa(
         context,
         signing,
         runBuild,
-        ascApiKey: app.ascApiKey,
         host: host,
         homeDirectory: homeDirectory,
         now: now,
@@ -797,7 +797,6 @@ Future<int> buildMacosMasPkg(
         context,
         signing,
         runBuild,
-        ascApiKey: app.ascApiKey,
         host: host,
         homeDirectory: homeDirectory,
         now: now,
@@ -1092,7 +1091,6 @@ Future<int> buildMacosDmg(
         context,
         signing,
         runBuild,
-        ascApiKey: app.ascApiKey,
         host: host,
         homeDirectory: homeDirectory,
         now: now,

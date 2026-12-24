@@ -11,7 +11,6 @@ import 'package:xtask/xtask.dart';
 
 import '_internal.dart';
 import 'apple_config.dart';
-import 'asc_auth.dart';
 import 'crypto.dart';
 import 'platform.dart';
 import 'plist.dart';
@@ -286,9 +285,6 @@ final class AppleSigningSession {
     required List<String> installedProfilePaths,
     required List<ProvisioningProfileInfo> profiles,
     this.teamId,
-    this.p8KeyFile,
-    this.ascKeyId,
-    this.ascIssuerId,
     this.signingIdentity,
     this.installerIdentity,
   }) : installedProfilePaths = List.unmodifiable(installedProfilePaths),
@@ -307,15 +303,6 @@ final class AppleSigningSession {
   /// Decoded metadata for each provisioning profile configured in this session.
   final List<ProvisioningProfileInfo> profiles;
 
-  /// Optional scratch `.p8` file materialized when `ascApiKey` was supplied.
-  final File? p8KeyFile;
-
-  /// App Store Connect API Key ID paired with [p8KeyFile], if any.
-  final String? ascKeyId;
-
-  /// App Store Connect API Issuer ID paired with [p8KeyFile], if any.
-  final String? ascIssuerId;
-
   /// Optional code signing identity from [AppleSigningConfig.signingIdentity].
   final String? signingIdentity;
 
@@ -330,9 +317,8 @@ final class AppleSigningSession {
 }
 
 /// Sets up an ephemeral macOS signing keychain, imports certificates and
-/// provisioning profiles, optionally materializes an App Store Connect `.p8`
-/// key, runs [body], and tears everything down in `finally`, whatever [body]
-/// did.
+/// provisioning profiles, runs [body], and tears everything down in `finally`,
+/// whatever [body] did.
 ///
 /// Note: macOS `security` takes keychain and `.p12` passwords on `argv` and
 /// mutates the user-global keychain search list, so overlapping runs under the
@@ -346,13 +332,16 @@ final class AppleSigningSession {
 /// - deletes the ephemeral keychain;
 /// - removes ONLY provisioning profile files newly created by this session
 ///   (pre-existing developer profiles are never overwritten or deleted);
-/// - deletes the temporary scratch directory holding `.p12`, WWDR certs, and
-///   `.p8` files.
+/// - deletes the temporary scratch directory holding the `.p12` and WWDR
+///   certificates.
+///
+/// A keychain command that fails or runs out of time is logged as a warning
+/// naming the command to run by hand; it does not replace what [body] returned
+/// or threw.
 Future<T> withAppleSigning<T>(
   VerbContext context,
   AppleSigningConfig config,
   Future<T> Function(AppleSigningSession session) body, {
-  AscApiKey? ascApiKey,
   ShipHost? host,
   Directory? homeDirectory,
   DateTime Function()? now,
@@ -440,26 +429,6 @@ Future<T> withAppleSigning<T>(
           host: effectiveHost,
         ),
       );
-    }
-
-    File? p8KeyFile;
-    String? ascKeyId;
-    String? ascIssuerId;
-    if (ascApiKey != null) {
-      final resolvedKey = await resolveAscApiKey(
-        context,
-        ascApiKey,
-        host: effectiveHost,
-      );
-      emitCiMask(context, resolvedKey.privateKeyPem, host: effectiveHost);
-      secretsToRedact.add(resolvedKey.privateKeyPem);
-      p8KeyFile = await resolvedKey.materializeP8(
-        context,
-        scratchDir,
-        host: effectiveHost,
-      );
-      ascKeyId = resolvedKey.keyId;
-      ascIssuerId = resolvedKey.issuerId;
     }
 
     // Profiles are checked before anything changes, for the same reason.
@@ -680,9 +649,6 @@ Future<T> withAppleSigning<T>(
         teamId: resolvedTeamId,
         installedProfilePaths: newlyInstalledProfiles,
         profiles: profiles,
-        p8KeyFile: p8KeyFile,
-        ascKeyId: ascKeyId,
-        ascIssuerId: ascIssuerId,
         signingIdentity: config.signingIdentity,
         installerIdentity: config.installerIdentity,
       );
@@ -692,34 +658,47 @@ Future<T> withAppleSigning<T>(
       // Unconditional teardown: every cleanup step runs independently even on
       // exceptions or Ctrl-C / SIGTERM interruption (using runTeardownCommand
       // so interrupted VerbContext short-circuits cannot leak the keychain).
-      if (searchListModified && originalKeychains != null) {
+      // A keychain left behind stays first in the developer's search list, so
+      // a command that did not go through is named for them to run.
+      Future<void> teardown(List<String> argv, String consequence) async {
+        String failure;
         try {
-          await runTeardownCommand(
+          final result = await runTeardownCommand(
             context,
-            [
-              'security',
-              'list-keychains',
-              '-d',
-              'user',
-              '-s',
-              ...originalKeychains,
-            ],
+            argv,
             interruptTeardown: interruptTeardown,
           );
-        } on Object {
-          // Best-effort restore of user keychain search list.
+          if (result == null || result.exitCode == ExitCode.success) {
+            return;
+          }
+          final detail = result.stderr.trim();
+          failure =
+              'exit ${result.exitCode}${detail.isEmpty ? '' : ': $detail'}';
+        } on Object catch (error) {
+          failure = '$error';
         }
+        context.log(
+          'warning: $consequence (${redactSecrets(failure, secretsToRedact)}); '
+          'run `${argv.map(_shellQuote).join(' ')}` by hand',
+        );
+      }
+
+      if (searchListModified && originalKeychains != null) {
+        await teardown([
+          'security',
+          'list-keychains',
+          '-d',
+          'user',
+          '-s',
+          ...originalKeychains,
+        ], 'the user keychain search list was not restored');
       }
       if (keychainCreated || File(keychainPath).existsSync()) {
-        try {
-          await runTeardownCommand(
-            context,
-            ['security', 'delete-keychain', keychainPath],
-            interruptTeardown: interruptTeardown,
-          );
-        } on Object {
-          // Best-effort deletion of ephemeral keychain.
-        }
+        await teardown([
+          'security',
+          'delete-keychain',
+          keychainPath,
+        ], 'the temporary signing keychain was not deleted');
       }
       for (final installedPath in newlyInstalledProfiles) {
         try {
@@ -734,6 +713,13 @@ Future<T> withAppleSigning<T>(
     }
   }, prefix: 'xtask_apple_sign_');
 });
+
+/// [argument] as a POSIX shell takes it literally.
+String _shellQuote(String argument) => _plainShellWord.hasMatch(argument)
+    ? argument
+    : "'${argument.replaceAll("'", r"'\''")}'";
+
+final _plainShellWord = RegExp(r'^[A-Za-z0-9_@%+=:,./-]+$');
 
 /// Parses the output of `security list-keychains -d user` into a list of
 /// unquoted keychain file paths.

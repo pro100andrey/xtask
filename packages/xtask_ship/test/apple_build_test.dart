@@ -2236,6 +2236,77 @@ void main() {
       });
     });
 
+    group('the App Store Connect key in a signed iOS build', () {
+      const signing = AppleSigningConfig(
+        certificateP12: InlineSecret('p12'),
+        certificatePassword: InlineSecret('secret-pw'),
+        provisioningProfiles: [InlineSecret('profile')],
+      );
+
+      Future<Captured> security(
+        List<String> argv, {
+        String? workingDirectory,
+        Duration? timeout,
+        String? stdin,
+      }) async => (
+        exitCode: 0,
+        stdout: argv.contains('cms') ? _profilePlistXml() : '',
+        stderr: '',
+      );
+
+      Future<int> build(VerbContext context, {bool automatic = false}) =>
+          buildIosIpa(
+            context,
+            const AppleApp(
+              bundleId: 'com.example.app',
+              teamId: 'TEAM123456',
+              platform: ApplePlatform.ios,
+              ascApiKey: AscApiKey.env(),
+              signing: signing,
+            ),
+            useXcodebuild: automatic,
+            signingStyle: automatic ? 'automatic' : null,
+            host: ShipHost.fake(isMacOS: true),
+            homeDirectory: fakeHome,
+            now: () => DateTime.utc(2026, 12, 2),
+          );
+
+      test('is not asked for when nothing uses it', () async {
+        final logs = <String>[];
+        final code = await build(
+          makeContext(logs: logs, onCapture: security),
+        );
+        expect(code, ExitCode.success, reason: logs.join('\n'));
+      });
+
+      test('reaches xcodebuild when the signing is automatic', () async {
+        final commands = <_RecordedCmd>[];
+        final code = await build(
+          makeContext(
+            commands: commands,
+            onCapture: security,
+            env: const {
+              'ASC_KEY_ID': 'KEY1234567',
+              'ASC_ISSUER_ID': 'issuer-uuid-1',
+              'ASC_KEY_P8_BASE64':
+                  'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tClRFU1QKLS0tLS1FTkQgUF'
+                  'JJVkFURSBLRVktLS0tLQ==',
+            },
+          ),
+          automatic: true,
+        );
+        expect(code, ExitCode.success);
+        final xcode = commands.where((c) => c.argv.first == 'xcodebuild');
+        expect(xcode, hasLength(2));
+        for (final command in xcode) {
+          expect(
+            command.argv,
+            containsAllInOrder(['-authenticationKeyID', 'KEY1234567']),
+          );
+        }
+      });
+    });
+
     test('verifyAppleArtifact rejects multiple .app bundles in .ipa/.zip and '
         'validates .zip structure before ditto', () async {
       const plistXml =

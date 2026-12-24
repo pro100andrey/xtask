@@ -7,7 +7,6 @@ import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_config.dart';
 import 'package:xtask_ship/src/apple_signing.dart';
-import 'package:xtask_ship/src/asc_auth.dart';
 import 'package:xtask_ship/src/platform.dart';
 import 'package:xtask_ship/src/secret.dart';
 
@@ -556,8 +555,8 @@ void main() {
     });
 
     test('creates ephemeral keychain, imports p12+WWDR, installs profiles to '
-        'Xcode 16+ & legacy dirs preserving pre-existing profiles, writes '
-        'p8, masks secrets, and cleans up completely', () async {
+        'Xcode 16+ & legacy dirs preserving pre-existing profiles, masks '
+        'secrets, and cleans up completely', () async {
       const profileUuid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
       final legacyDir = Directory(
         p.join(
@@ -618,18 +617,7 @@ void main() {
         signingIdentity: 'Apple Distribution: Example Inc (TEAM123456)',
         installerIdentity: '3rd Party Mac Developer Installer: Example Inc',
       );
-      const apiKey = AscApiKey(
-        keyId: InlineSecret('2X9R4HXF34'),
-        issuerId: InlineSecret('issuer-uuid-1'),
-        privateKey: InlineSecret(
-          '-----BEGIN PRIVATE KEY-----\n'
-          'SECRET_LINE_ABC\n'
-          '-----END PRIVATE KEY-----',
-        ),
-      );
-
       late String capturedKeychainPath;
-      late String capturedP8Path;
       late String scratchDirPath;
 
       final value = await withAppleSigning(
@@ -638,15 +626,12 @@ void main() {
         (session) async {
           capturedKeychainPath = session.keychainPath;
           scratchDirPath = p.dirname(session.keychainPath);
-          capturedP8Path = session.p8KeyFile!.path;
 
           expect(session.teamId, 'TEAM123456');
           expect(session.signingIdentity, config.signingIdentity);
           expect(session.installerIdentity, config.installerIdentity);
           expect(session.profiles, hasLength(1));
           expect(session.profiles.single.uuid, profileUuid);
-          expect(session.p8KeyFile!.existsSync(), isTrue);
-          expect(p.basename(capturedP8Path), 'AuthKey_2X9R4HXF34.p8');
 
           // Only Xcode 16+ path was newly created; legacy file pre-existed.
           expect(session.installedProfilePaths, [xcode16ExpectedPath]);
@@ -661,7 +646,6 @@ void main() {
           );
           return 42;
         },
-        ascApiKey: apiKey,
         host: ShipHost.fake(isMacOS: true),
         homeDirectory: fakeHome,
         now: () => DateTime.utc(2026, 12, 2),
@@ -681,15 +665,13 @@ void main() {
         'PRE-EXISTING-DEV-PROFILE',
       );
       expect(Directory(scratchDirPath).existsSync(), isFalse);
-      expect(File(capturedP8Path).existsSync(), isFalse);
 
-      // CI masks emitted for p12 password, .p8 key, and ephemeral keychain.
+      // CI masks emitted for the p12 password and the ephemeral keychain.
       expect(logs, contains('::add-mask::p12-secret-password'));
-      expect(logs, contains('::add-mask::SECRET_LINE_ABC'));
       final maskCount = logs
           .where((line) => line.startsWith('::add-mask::'))
           .length;
-      expect(maskCount, greaterThanOrEqualTo(3));
+      expect(maskCount, greaterThanOrEqualTo(2));
 
       // Verify security command order and flags:
       final securityCmds = commands
@@ -1026,6 +1008,74 @@ void main() {
         '/Users/ci/Library/Keychains/login.keychain-db',
       ]);
       expect(midCallTeardowns[1].take(2), ['security', 'delete-keychain']);
+    });
+
+    group('a teardown command that does not go through', () {
+      const config = AppleSigningConfig(
+        certificateP12: InlineSecret('p12'),
+        certificatePassword: InlineSecret('p12-secret-password'),
+      );
+      const loginKeychain = "/Users/o'neil/Library/My Keys/login.keychain-db";
+
+      Future<(int, List<String>, String)> run(
+        Future<Captured> Function(List<String> argv) teardown,
+      ) async {
+        final logs = <String>[];
+        var bodyDone = false;
+        late String keychainPath;
+        final ctx = makeContext(
+          logs: logs,
+          onCapture: (argv, {workingDirectory, env, stdin}) async {
+            if (bodyDone) {
+              return teardown(argv);
+            }
+            if (argv[1] == 'list-keychains' && !argv.contains('-s')) {
+              return (exitCode: 0, stdout: '"$loginKeychain"\n', stderr: '');
+            }
+            return (exitCode: 0, stdout: '', stderr: '');
+          },
+        );
+        final value = await withAppleSigning(ctx, config, (session) async {
+          keychainPath = session.keychainPath;
+          bodyDone = true;
+          return 7;
+        }, host: ShipHost.fake(isMacOS: true));
+        final warnings = logs.where((l) => l.startsWith('warning:')).toList();
+        return (value, warnings, keychainPath);
+      }
+
+      void expectCommands(List<String> warnings, String keychainPath) {
+        expect(warnings, hasLength(2));
+        expect(
+          warnings[0],
+          contains(
+            'security list-keychains -d user -s '
+            r"'/Users/o'\''neil/Library/My Keys/login.keychain-db'",
+          ),
+        );
+        expect(
+          warnings[1],
+          contains('security delete-keychain $keychainPath'),
+        );
+      }
+
+      test('warns with the command to run by hand when it fails', () async {
+        final (value, warnings, keychainPath) = await run(
+          (argv) async => (exitCode: 1, stdout: '', stderr: 'denied'),
+        );
+        expect(value, 7);
+        expectCommands(warnings, keychainPath);
+        expect(warnings[0], contains('denied'));
+        expect(warnings.join(), isNot(contains('p12-secret-password')));
+      });
+
+      test('warns the same way when it throws', () async {
+        final (value, warnings, keychainPath) = await run(
+          (argv) => throw TimeoutException('security did not answer'),
+        );
+        expect(value, 7);
+        expectCommands(warnings, keychainPath);
+      });
     });
 
     test(

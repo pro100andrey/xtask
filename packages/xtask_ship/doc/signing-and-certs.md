@@ -57,7 +57,9 @@ itself.
   profiles into both the Xcode 16 and the older profile directories. A profile
   that has expired refuses the build with `2`. Afterwards it restores the
   search list it found, deletes the keychain, and removes only the profiles it
-  installed — after Ctrl-C too, so a shared Mac is left as it was.
+  installed — after Ctrl-C too, so a shared Mac is left as it was. If the
+  search list cannot be restored or the keychain cannot be deleted, a warning
+  gives the `security` command to run by hand; the build's result stands.
 - **`withAndroidSigning`** writes the keystore into the scratch directory,
   checks with `keytool` that the alias and passwords open it, and hands the
   build the environment variables your Gradle file reads (see
