@@ -101,19 +101,8 @@ below.
 
 ## Google Play
 
-`googlePlayUpload` publishes an `.aab` to one track:
-
-```dart
-const playTarget = GooglePlayTarget(
-  packageName: 'com.example.myapp',
-  auth: ServiceAccountPlayAuth.env(),
-  track: PlayTrack.beta,
-  status: PlayReleaseStatus.inProgress,
-  userFraction: 0.1,
-  releaseNotes: ChangelogReleaseNotes(),
-  mappingFile: 'build/app/outputs/mapping/release/mapping.txt',
-);
-```
+`googlePlayUpload` publishes an `.aab` to one track, as a `GooglePlayTarget`
+says. The [example](#example) makes a staged rollout on the beta track.
 
 - **`track`** is `internal` (the default), `alpha`, `beta`, `production`, or
   `PlayTrack.custom('…')` for a closed testing track of your own or a
@@ -172,20 +161,55 @@ on the track in Play Console before running again. A callback given as
 
 ## Example
 
+`bin/xtask.dart`:
+
 ```dart
-'build-aab': androidBuildBundle(
-  androidApp,
-  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-  options: const FlutterBuildOptions(
-    obfuscate: true,
-    splitDebugInfo: 'build/symbols',
-  ),
-),
-'ship-android': googlePlayUpload(
-  target: playTarget,
-  bundlePath: 'build/app/outputs/bundle/release/app-release.aab',
-),
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const androidApp = AndroidApp(
+  packageName: 'com.example.myapp',
+  keystore: AndroidKeystoreConfig.env(),
+);
+
+/// Every CI run gets a version code of its own.
+const buildNumber = EnvBuildNumber('GITHUB_RUN_NUMBER');
+
+const playTarget = GooglePlayTarget(
+  packageName: 'com.example.myapp',
+  auth: ServiceAccountPlayAuth.env(),
+  track: PlayTrack.beta,
+  status: PlayReleaseStatus.inProgress,
+  userFraction: 0.1,
+  releaseNotes: ChangelogReleaseNotes(),
+  mappingFile: 'build/app/outputs/mapping/release/mapping.txt',
+);
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'build-aab': androidBuildBundle(
+        androidApp,
+        buildNumber: buildNumber,
+        options: const FlutterBuildOptions(
+          obfuscate: true,
+          splitDebugInfo: 'build/symbols',
+        ),
+      ),
+      'build-apk': androidBuildApk(androidApp, buildNumber: buildNumber),
+      'ship-android': googlePlayUpload(
+        target: playTarget,
+        bundlePath: 'build/app/outputs/bundle/release/app-release.aab',
+      ),
+    },
+  );
+}
 ```
+
+`xtask.yaml`:
 
 ```yaml
 version: 1
@@ -201,8 +225,88 @@ tasks:
     desc: build a signed release Android App Bundle
     do: build-aab
 
+  build-apk:
+    desc: build a signed release APK
+    do: build-apk
+
   ship-android:
     desc: publish the bundle to the Google Play beta track
     needs: [build-aab]
     do: ship-android
 ```
+
+`GITHUB_RUN_NUMBER` is set by GitHub Actions. On another machine set it to a
+number larger than the last version code, or give another `buildNumber:`.
+
+## Settings
+
+A relative path is read from the repository root and may not lead out of it,
+through `..` or a link, or the verb refuses with `2`; an absolute path may be
+anywhere.
+
+### `AndroidApp` and `AndroidKeystoreConfig`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `packageName` | The application ID, checked to be well formed. | required |
+| `projectDir` | The Flutter or Android project, inside the repository. | `.` |
+| `keystore` | The key the build signs with; without it Gradle signs as its files say. | none |
+| `flavor` | The Gradle flavor to build, unless `options:` names one. | none |
+| `AndroidKeystoreConfig.env(keystore:, storePassword:, keyAlias:, keyPassword:)` | The variables the key is read from. | those in [the table above](#the-upload-keystore) |
+| `keystoreEncoding` | How the keystore variable is encoded. | `SecretEncoding.base64` |
+| `storePathEnv`, `storePasswordEnv`, `keyAliasEnv`, `keyPasswordEnv` | The variables Gradle is given. | `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` |
+| `writeScratchKeyProperties` | Also writes a `key.properties` into the scratch directory. | `false` |
+| `keystoreFileName` | The name of the keystore file in the scratch directory. | `release.keystore` |
+
+### `androidBuildBundle` and `androidBuildApk`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `version` | The version to build, instead of the one in `pubspec.yaml`. | from `pubspec.yaml` |
+| `buildNumber` | Where the version code comes from. | from `pubspec.yaml` |
+| `options` | What is asked of `flutter build`, see [build options](../README.md#build-options). | none |
+| `useGradle` | Bundle only: builds with `gradlew` instead of `flutter`. | `false` |
+| `splitPerAbi` | APK only: one APK per ABI. | `false` |
+| `verifyKeystore` | Opens the keystore with `keytool` before the build. | `true` |
+| `verifyArtifact` | Inspects the built file. | `true` |
+| `verifySignature` | Checks the signature of the built file. | `false` |
+| `fallbackToJarsigner` | Checks an APK with `jarsigner` when `apksigner` is not found. | `false` |
+| `outputPath` | Where the build leaves the artifact, when it is not where it is looked for. Nothing is copied there. | looked for under the build directory |
+
+### `googlePlayUpload`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `bundlePath` | The `.aab` to upload; without it, the verb's one command-line argument. | none |
+| `version` | The version the release notes are looked up for. | from `pubspec.yaml` |
+| `onCommitted` | Called after a commit; its failure answers `4`. | none |
+
+A `GooglePlayTarget` needs `packageName` and `auth`. The rest is above, under
+[Google Play](#google-play), with these defaults:
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `track` | The track of the release. | `PlayTrack.internal` |
+| `status` | The status of the release. | `PlayReleaseStatus.completed` |
+| `userFraction` | The share of users of a staged rollout, between 0 and 1. | none |
+| `inAppUpdatePriority` | The in-app update priority Google Play gives the app, 0 to 5. | not sent |
+| `releaseNotes` | Where the "What's new" text comes from. | none |
+| `releaseName` | The name of the release, at most 50 characters. | not sent |
+| `mappingFile` | The R8 `mapping.txt` to upload with the bundle. | none |
+| `nativeDebugSymbols` | The zip of native debug symbols to upload with it. | none |
+| `validateOnly` | Has Google Play check the release, and commits nothing. | `false` |
+| `changesNotSentForReview` | Commits without sending the changes for review. | `false` |
+| `retryWithoutSendingForReview` | Commits that way when Google Play refuses to send for review. | `false` |
+| `cancelChangesInReview` | Lets the commit take changes already in review out of it. | `true` |
+
+## Exit codes
+
+| Code | Here | What to do |
+| --- | --- | --- |
+| `0` | The artifact is built, or the release committed (with `validateOnly`, checked). | With `sentForReview: false` in the log, press "Send for review" in Play Console. |
+| `1` | A build or a request failed, and no release was committed. | Fix the cause the message names and run again. |
+| `2` | Refused before anything ran: a setting, a secret, a file or the release notes. | Fix what the message names. |
+| `3` | `flutter`, `keytool`, `jarsigner` or `apksigner` is not found. | Install it, or put it on `PATH`. |
+| `4` | `googlePlayUpload` only: the release was committed, or may have been. | Do not run again yet. Look for the version code on the track in Play Console; if it is not there, run again. A failure of `onCommitted` leaves only your own step to redo. |
+
+The build verbs never answer `4`: they can be run again.

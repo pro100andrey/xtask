@@ -5,6 +5,28 @@ installer; they need Windows and the Windows SDK, and refuse with `2`
 anywhere else. Submitting to the Microsoft Store through its API and
 publishing a GitHub release work from any machine.
 
+## Before the first run
+
+| For | Needs |
+| --- | --- |
+| `windowsBuildMsix`, `windowsBuildInstaller` | Windows, the Windows SDK (`signtool`, `MakeAppx`) and Flutter. |
+| An installer | [Inno Setup](https://jrsoftware.org/isinfo.php) (`ISCC.exe`), or [WiX](https://docs.firegiant.com/wix/using-wix/) (`dotnet tool install --global wix`). |
+| Signing | A certificate, see below. |
+| `microsoftStoreUpload` | A Partner Center account, see [Microsoft Store](#microsoft-store). |
+| `microsoftStoreCliUpload` | [`msstore`](https://aka.ms/msstore-cli), and a project set up with `msstore reconfigure`. |
+| `directReleaseUpload` | [`gh`](https://cli.github.com), and `GH_TOKEN` with write access to the repository. |
+
+For a `PfxSigner`, store the `.pfx` base64-encoded and its password as the CI
+secrets the [example](#example) reads, `WINDOWS_PFX_BASE64` and
+`WINDOWS_PFX_PASSWORD`.
+
+For an `AzureTrustedSigner` (Microsoft now calls the service
+[Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations)),
+you need an account with an identity validation and a certificate profile, the
+role **Artifact Signing Certificate Profile Signer** for whoever signs, and the
+dlib of the `Microsoft.ArtifactSigning.Client` package on the build machine.
+`endpoint` is the one of the region of the account.
+
 ## Signing
 
 Every signing verb takes a `WindowsSigner`:
@@ -15,13 +37,6 @@ Every signing verb takes a `WindowsSigner`:
 | `AzureTrustedSigner` | Azure Trusted Signing, through Microsoft's signing dlib (`dlibPath`). The dlib signs in to Azure the way the Azure SDK does: environment variables such as `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or a managed identity. |
 | `StoreThumbprintSigner` | A certificate already installed on the machine, by its SHA-1 thumbprint. |
 | `CustomSignCommand` | A command you build yourself, for a hardware token or a cloud key the others do not cover. |
-
-```dart
-const signer = PfxSigner(
-  pfx: EnvSecret('WINDOWS_PFX_BASE64', encoding: SecretEncoding.base64),
-  password: EnvSecret('WINDOWS_PFX_PASSWORD'),
-);
-```
 
 `signtool` is found on `PATH` or in the Windows SDK. Every signature is
 timestamped, so it stays valid after the certificate expires; a timestamp
@@ -37,17 +52,6 @@ and checks the result. What to ask of `flutter build` goes in `options:` (see
 is taken as written. With a `flavor` the build is
 packed from `build/windows/<arch>/<flavor>/runner/Release`; the flavor reaches
 CMake as `FLUTTER_APP_FLAVOR`, which the default Windows project ignores.
-
-```dart
-const msixConfig = MsixConfig(
-  identityName: 'Example.MyApp',
-  publisher: 'CN=00000000-0000-0000-0000-000000000000',
-  displayName: 'My App',
-  publisherDisplayName: 'Example',
-  executable: 'myapp.exe',
-  logoPath: r'Assets\StoreLogo.png',
-);
-```
 
 `msix:create` cannot express all of `MsixConfig`, so with `dartMsix` the verb
 refuses with `2`, before anything is built:
@@ -91,7 +95,7 @@ has to end in `.exe`.
 
 ## Microsoft Store
 
-### Before the first run
+### The account
 
 The Store's submission API signs in as an application in your Microsoft Entra
 ID (formerly Azure AD) tenant.
@@ -157,16 +161,6 @@ been committed.
 CLI, from any machine, and is not limited to Windows: a `.dmg`, an
 `.AppImage` or an `.apk` go the same way.
 
-```dart
-'release-github': directReleaseUpload(
-  const DirectReleaseConfig(
-    tag: 'v2.3.4',
-    assets: ['dist/MyApp-setup.exe', 'dist/MyApp.dmg'],
-    releaseNotes: ChangelogReleaseNotes(),
-  ),
-),
-```
-
 It writes a `SHA256SUMS.txt` of the assets and attaches it too. `gh` reads
 `#` in an asset path as the start of a label and `*`, `?`, `[` (and `\` on
 POSIX hosts) as a pattern, so upload paths with those characters refuse with
@@ -177,23 +171,105 @@ exists, the assets are added to it, replacing ones of the same name
 access to the repository in `GH_TOKEN`.
 
 If the release was created and uploading an asset failed, the run answers
-`4`: the release exists, and running again uploads the rest to it.
+`4`: the release exists, and running again uploads to it. With `clobber:
+false`, first delete the assets that did arrive.
+
+Replacing an asset deletes the old one before the new one is uploaded, so an
+upload that fails can leave the release without it
+([`gh release upload`](https://cli.github.com/manual/gh_release_upload)); run
+again.
 
 ## Example
 
+`bin/xtask.dart`. The installer script, the `.wxs` file, the logo and the
+certificate accounts are yours.
+
 ```dart
-'build-msix': windowsBuildMsix(
-  config: msixConfig,
-  outputPath: 'build/MyApp.msix',
-),
-'ship-windows': microsoftStoreUpload(
-  target: const MicrosoftStoreTarget(
-    applicationId: '9NBLGGH4R315',
-    releaseNotes: ChangelogReleaseNotes(),
-  ),
-  packagePath: 'build/MyApp.msix',
-),
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const pfxSigner = PfxSigner(
+  pfx: EnvSecret('WINDOWS_PFX_BASE64', encoding: SecretEncoding.base64),
+  password: EnvSecret('WINDOWS_PFX_PASSWORD'),
+);
+
+const azureSigner = AzureTrustedSigner(
+  endpoint: 'https://weu.codesigning.azure.net',
+  codeSigningAccountName: 'example-signing',
+  certificateProfileName: 'example-public',
+  dlibPath: r'C:\signing\bin\x64\Azure.CodeSigning.Dlib.dll',
+);
+
+const msixConfig = MsixConfig(
+  identityName: 'Example.MyApp',
+  publisher: 'CN=00000000-0000-0000-0000-000000000000',
+  displayName: 'My App',
+  publisherDisplayName: 'Example',
+  executable: 'myapp.exe',
+  logoPath: r'Assets\StoreLogo.png',
+);
+
+const innoSetup = InnoSetupConfig(
+  scriptPath: 'installer/myapp.iss',
+  outputPath: 'dist/MyApp-setup.exe',
+  defines: {'AppVersion': '2.3.4'},
+);
+
+const wixInstaller = WixInstallerConfig(
+  sourcePaths: ['installer/myapp.wxs'],
+  outputPath: 'dist/MyApp.msi',
+);
+
+const storeTarget = MicrosoftStoreTarget(
+  applicationId: '9NBLGGH4R315',
+  releaseNotes: ChangelogReleaseNotes(),
+);
+
+const githubRelease = DirectReleaseConfig(
+  tag: 'v2.3.4',
+  assets: ['dist/MyApp-setup.exe', 'dist/MyApp.msi'],
+  releaseNotes: ChangelogReleaseNotes(),
+);
+
+/// What the installers carry, built by `flutter build windows` before them.
+const appExe = 'build/windows/x64/runner/Release/myapp.exe';
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'build-msix': windowsBuildMsix(
+        config: msixConfig,
+        outputPath: 'build/MyApp.msix',
+        buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
+      ),
+      'build-setup': windowsBuildInstaller(
+        installer: innoSetup,
+        signer: pfxSigner,
+        binariesToSign: [appExe],
+      ),
+      'build-msi': windowsBuildInstaller(
+        installer: wixInstaller,
+        signer: azureSigner,
+        binariesToSign: [appExe],
+      ),
+      'ship-store': microsoftStoreUpload(
+        target: storeTarget,
+        packagePath: 'build/MyApp.msix',
+      ),
+      'ship-store-cli': microsoftStoreCliUpload(
+        inputPath: 'build/MyApp.msix',
+        appId: '9NBLGGH4R315',
+      ),
+      'release-github': directReleaseUpload(githubRelease),
+    },
+  );
+}
 ```
+
+`xtask.yaml`:
 
 ```yaml
 version: 1
@@ -201,7 +277,9 @@ version: 1
 secret-env:
   - WINDOWS_PFX_BASE64
   - WINDOWS_PFX_PASSWORD
+  - AZURE_CLIENT_SECRET
   - MS_STORE_CLIENT_SECRET
+  - GH_TOKEN
 
 tasks:
   build-msix:
@@ -209,12 +287,167 @@ tasks:
     platforms: [windows]
     do: build-msix
 
-  ship-windows:
-    desc: submit the MSIX to the Microsoft Store
+  build-setup:
+    desc: build a signed Inno Setup installer
+    platforms: [windows]
     needs: [build-msix]
-    do: ship-windows
+    do: build-setup
+
+  build-msi:
+    desc: build a signed MSI
+    platforms: [windows]
+    needs: [build-msix]
+    do: build-msi
+
+  ship-store:
+    desc: submit the MSIX through the submission API
+    needs: [build-msix]
+    do: ship-store
+
+  ship-store-cli:
+    desc: submit the MSIX with msstore
+    needs: [build-msix]
+    do: ship-store-cli
 
   release-github:
     desc: publish the installers and SHA256SUMS.txt to a GitHub release
+    needs: [build-setup, build-msi]
     do: release-github
 ```
+
+`ship-store` and `ship-store-cli` are two ways to the same submission: keep
+one. The installers need the app built, which `build-msix` does; a project with
+no MSIX runs `flutter build windows --release` in a task of its own.
+
+## Settings
+
+A relative path is read from the repository root and may not lead out of it,
+through `..` or a link, or the verb refuses with `2`; an absolute path may be
+anywhere.
+
+### Signers
+
+| Setting | Signer | What it does | Default |
+| --- | --- | --- | --- |
+| `pfx`, `password` | `PfxSigner` | The certificate and its password. | required |
+| `ephemeralCertStore` | `PfxSigner` | Signs by thumbprint from the certificate store; `false` passes the password to `signtool`. | `true` |
+| `endpoint`, `codeSigningAccountName`, `certificateProfileName` | `AzureTrustedSigner` | The account and certificate profile that sign. | required |
+| `dlibPath` | `AzureTrustedSigner` | The signing dlib. | required |
+| `thumbprint` | `StoreThumbprintSigner` | The SHA-1 thumbprint of an installed certificate. | required |
+| `storeName` | `StoreThumbprintSigner` | The certificate store it is in. | `signtool`'s default |
+| the function | `CustomSignCommand` | Builds the command that signs one file. | required |
+| `timestampUrl` | the first three | The timestamp server. | `http://timestamp.digicert.com`, `http://timestamp.acs.microsoft.com` for Azure |
+| `digestAlgorithm` | the first three | The digest of the signature. | `SHA256` |
+
+### `windowsBuildMsix`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `config` | The `MsixConfig`, below. | required |
+| `outputPath` | The `.msix` to write. | required |
+| `version`, `buildNumber` | The version of the package. | from `pubspec.yaml` |
+| `projectDir` | The Flutter project. | `.` |
+| `bundleDir` | A built application to pack, instead of the build output. | the build output |
+| `runFlutterBuild` | Runs `flutter build windows` first. | `true` without `bundleDir` |
+| `packagingTool` | `MakeAppx`, or the `msix` package. | `MsixPackagingTool.makeAppx` |
+| `signer` | Signs a package that is not for the Store. | none |
+| `verify` | Inspects the package afterwards. | `true` |
+| `options` | What is asked of `flutter build`, see [build options](../README.md#build-options). | none |
+
+| `MsixConfig` | What it does | Default |
+| --- | --- | --- |
+| `identityName`, `publisher` | The identity of the package. | required |
+| `displayName`, `publisherDisplayName` | The names shown to users. | required |
+| `executable` | The `.exe` the package starts. | required |
+| `architecture` | The architecture of the package. | `x64` |
+| `forMicrosoftStore` | A Store package: version ending in `.0`, not signed. | `true` |
+| `logoPath` | The logo, relative to the project. | `Assets\StoreLogo.png` |
+| `description` | The description in the manifest. | none |
+| `capabilities` | The capabilities the manifest declares. | `['runFullTrust']` |
+| `minOsVersion` | The oldest Windows the package installs on. | `10.0.17763.0` |
+| `maxOsVersionTested` | The newest Windows the manifest says it was tested on. | `10.0.22621.0` |
+
+### `windowsBuildInstaller`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `installer` | An `InnoSetupConfig` or a `WixInstallerConfig`. | required |
+| `signer` | Signs the listed executables and the installer. | none, unsigned |
+| `binariesToSign` | Executables signed before the installer is compiled. | none |
+| `verifySignature` | Checks the installer's signature. | `true` with a `signer` |
+
+| Setting | Of | What it does | Default |
+| --- | --- | --- | --- |
+| `outputPath` | both | The installer to write. | required |
+| `defines` | both | Preprocessor variables of the script or sources. | none |
+| `scriptPath` | `InnoSetupConfig` | The `.iss` script. | required |
+| `outputDir` | `InnoSetupConfig` | May only be the directory of `outputPath`. | that directory |
+| `isccPath` | `InnoSetupConfig` | `ISCC.exe`, when it is not on `PATH`. | from `PATH` |
+| `sourcePaths` | `WixInstallerConfig` | The `.wxs` files. | required |
+| `extensions` | `WixInstallerConfig` | WiX extensions. | none |
+| `architecture` | `WixInstallerConfig` | `x86`, `x64` or `arm64`. | `x64` |
+| `wixPath` | `WixInstallerConfig` | `wix`, when it is not on `PATH`. | from `PATH` |
+
+### `microsoftStoreUpload`
+
+The verb takes the `target`, `packagePath`, and `version`, the one the release
+notes are looked up for (from `pubspec.yaml`).
+
+| `MicrosoftStoreTarget` | What it does | Default |
+| --- | --- | --- |
+| `applicationId` | The Store ID of the app. | required |
+| `auth` | The application that signs in. | `MicrosoftStoreAuth.env()` |
+| `publishMode` | When a certified submission is published. | `immediate` |
+| `targetPublishDate` | The date, for `specificDate`. | none |
+| `gradualRolloutPercentage` | The share of users that get it first. | everyone |
+| `deletePendingSubmission` | Deletes a pending submission instead of refusing. | `false` |
+| `deleteOldPackages` | Removes the packages of the previous submission. | `true` |
+| `releaseNotes` | The "What's new" text. | none |
+| `waitForCertification` | Waits until the submission is certified. | `false` |
+| `waits` | The pauses between the status checks. | `defaultMicrosoftStoreWaits` |
+
+### `microsoftStoreCliUpload`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `inputPath` | The package or project, or an `https://` URL. | required |
+| `appId` | The Store ID of the app. | `msstore`'s own |
+| `flightId` | The flight to publish to. | none |
+| `packageRolloutPercentage` | The share of users that get it first, 1 to 100. | everyone |
+| `noCommit` | Leaves the submission uncommitted. | `false` |
+| `extraArgs` | Arguments added to `msstore publish`. | none |
+
+### `directReleaseUpload`
+
+| `DirectReleaseConfig` | What it does | Default |
+| --- | --- | --- |
+| `tag` | The tag of the release. | required |
+| `assets` | The files to attach. | required |
+| `title` | The title of a release the run creates. | the tag |
+| `releaseNotes` | The text of a release the run creates. | empty |
+| `version` | The version those notes are looked up for. | the tag without its `v` |
+| `generateChecksums` | Attaches a list of SHA-256 sums. | `true` |
+| `checksumFileName` | The name of that list. | `SHA256SUMS.txt` |
+| `prerelease` | Creates the release as a prerelease. | `false` |
+| `draft` | Creates it as a draft. | `false` |
+| `latest` | Marks it, or not, as the latest release. | GitHub decides |
+| `clobber` | Replaces assets of the same name. | `true` |
+| `repository` | `OWNER/REPO` or `HOST/OWNER/REPO`. | the one `gh` finds |
+| `target` | The branch or commit a missing tag is created at. | the default branch |
+
+The title, the notes, `prerelease`, `draft`, `latest` and `target` are of a
+release the run creates; an existing release only gets the assets.
+
+## Exit codes
+
+| Code | Here | What to do |
+| --- | --- | --- |
+| `0` | The package is built, submitted, or attached to the release. | |
+| `1` | A step failed; no submission was committed. | Fix the cause the message names and run again. |
+| `2` | Refused before it started: not Windows, a setting, a secret, a file, a pending submission, a version the Store has. | Fix what the message names. |
+| `3` | `signtool`, `MakeAppx`, `ISCC.exe`, `wix`, `msstore` or `gh` is not found. | Install it, or give its path. |
+| `4` | `microsoftStoreUpload`: the submission was committed, or may have been, and what followed failed or timed out. | Do not run again. Open the submission in Partner Center. With `deletePendingSubmission: true` a second run would delete it. |
+| `4` | `microsoftStoreCliUpload`: stopped while `msstore publish` was committing. | Check Partner Center before running again. |
+| `4` | `directReleaseUpload`: the release was created and the assets are not all there. | Run again: it uploads to the release it made. |
+
+The build verbs never answer `4`: they can be run again.

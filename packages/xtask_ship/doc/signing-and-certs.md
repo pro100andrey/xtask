@@ -5,6 +5,90 @@ its password, a keystore, an API key. This page is about how those reach the
 verb, what is done with them, and how the certificates themselves can be kept
 in a git repository instead of on one person's machine.
 
+## Before the first run
+
+The certificate verbs, `certsSync`, `certsCheck` and `appleDevicesRegister`,
+run on any machine. They need:
+
+- **For the vault** (`certsSync`, `certsCheck`): `git`, an empty private
+  repository, and a passphrase, long and random, stored as the CI secret
+  `VAULT_PASSPHRASE`. Without it nothing in the vault can be read, so keep a
+  copy of your own. Access of the CI to the repository is below.
+- **An App Store Connect API key** for `appleDevicesRegister`, for
+  `certsSync` with `readonly: false`, and optionally for `certsCheck`: see
+  [apple.md](apple.md#an-app-store-connect-api-key).
+- **`openssl`** where `certsSync` creates certificates.
+
+A new vault is empty: run `certsSync` with `readonly: false` once, as
+`certs-fill` in the [example](#example) does. A readonly run fails on a vault
+with nothing in it.
+
+### Access of a CI to the vault
+
+A `GitVaultConfig` reaches a private repository with a token over HTTPS, or
+with a key over SSH:
+
+```dart
+import 'dart:io';
+
+import 'package:xtask_ship/xtask_ship.dart';
+
+/// Over HTTPS, with an access token.
+const httpsVault = GitVaultConfig(
+  repositoryUrl: 'https://github.com/example/signing-vault.git',
+  gitToken: EnvSecret('VAULT_GIT_TOKEN'),
+);
+
+/// Over SSH, with a private key and the host keys of the server.
+final sshVault = GitVaultConfig(
+  repositoryUrl: 'git@github.com:example/signing-vault.git',
+  sshPrivateKey: const EnvSecret(
+    'VAULT_SSH_KEY_BASE64',
+    encoding: SecretEncoding.base64,
+  ),
+  // An absolute path: `ssh` does not run in the repository.
+  sshKnownHostsPath: Platform.environment['VAULT_KNOWN_HOSTS'],
+);
+```
+
+**HTTPS.** On GitHub, make a
+[fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+for the vault repository only, with **Contents** read-only, or read and write
+for the job that fills the vault, and store it as `VAULT_GIT_TOKEN`. The
+`GITHUB_TOKEN` of a workflow
+[cannot reach another repository](https://docs.github.com/en/actions/concepts/security/github_token).
+`git` gets the token from a helper through the environment, never in the
+address or on a command line, and the machine's credential helpers are turned
+off for the run. Use an `https://` address: over `http://` the token travels
+unencrypted, and the verb does not refuse such an address. A server that wants
+a user name other than `x-access-token` gets it from `gitUsername`.
+
+**SSH.** Make a key without a passphrase (`ssh-keygen -t ed25519 -N '' -f
+vault_key`), add the public half to the vault repository as a
+[deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys),
+with write access only for the job that fills the vault, and store the private
+half base64-encoded as `VAULT_SSH_KEY_BASE64`. It is written to the scratch
+directory for the run.
+
+`sshKnownHostsPath` names a `known_hosts` file with the server's host keys;
+with it `ssh` connects only to a server whose key is known. Give an absolute
+path, as `ssh` runs outside the repository. Without it `ssh` uses the
+`known_hosts` files and settings of the machine: it cannot ask, so a server
+they do not list fails the clone, and a machine set to accept any key accepts
+an impostor's. For GitHub, write the line from
+[its published host keys](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
+into the file before the task, and put the file's path in `VAULT_KNOWN_HOSTS`:
+
+```shell
+echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+  > "$RUNNER_TEMP/known_hosts"
+export VAULT_KNOWN_HOSTS="$RUNNER_TEMP/known_hosts"
+```
+
+A deploy key opens one repository and does not expire: remove it when it is no
+longer used. A token limited to one repository opens no more, and expires,
+which the CI has to be ready for.
+
 ## Secrets
 
 A verb never takes a secret as a string. It takes a `SecretSource`, which
@@ -84,7 +168,8 @@ machine that builds gets the same ones and nobody's laptop is the only copy.
 
 Beside each entry the vault keeps a small metadata file — what the entry is,
 which bundle identifier it belongs to, when it expires — which is what lets
-`certsCheck` report expiries.
+`certsCheck` report expiries. It is encrypted like every other file, so
+`certsCheck` needs the passphrase.
 
 ### How the files are encrypted
 
@@ -147,25 +232,9 @@ the object lives, and nowhere else.
 
 ## `certsSync`
 
-```dart
-final certSync = CertSyncConfig.git(
-  gitVault: const GitVaultConfig(
-    repositoryUrl: 'git@github.com:example/signing-vault.git',
-    branch: 'main',
-  ),
-  passphrase: const EnvSecret('VAULT_PASSPHRASE'),
-  readonly: true,
-  appleTargets: const [
-    AppleCertSyncTarget(
-      bundleId: 'com.example.myapp',
-      certificateType: AppleCertificateType.distribution,
-      profileType: AppleProfileType.iosAppStore,
-      profileName: 'com.example.myapp AppStore',
-      teamId: 'ABCDE12345',
-    ),
-  ],
-);
-```
+`certsSync` takes a `CertSyncConfig`: the vault, its passphrase, and one
+`AppleCertSyncTarget` per certificate and profile the app needs, as under
+[Sync, then build](#sync-then-build).
 
 By default (`readonly: true`) it only reads: it clones the vault, checks that
 every target has a certificate and a profile, that neither has expired, and
@@ -355,6 +424,68 @@ Every UDID is checked before App Store Connect is called; a device already
 registered is skipped, and one registered but disabled is reported. If some
 devices were registered and a later one failed, it answers `4`.
 
+## Example
+
+Filling the vault, checking it and registering test devices. Building from it
+is under [Sync, then build](#sync-then-build). `devices.txt` is in the
+repository root, one device per line, a UDID and a name separated by a comma or
+a tab.
+
+```dart
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const vault = GitVaultConfig(
+  repositoryUrl: 'git@github.com:example/signing-vault.git',
+);
+const passphrase = EnvSecret('VAULT_PASSPHRASE');
+const apiKey = AscApiKey.env();
+
+const appStore = AppleCertSyncTarget(
+  bundleId: 'com.example.myapp',
+  certificateType: AppleCertificateType.distribution,
+  profileType: AppleProfileType.iosAppStore,
+  profileName: 'com.example.myapp AppStore',
+  teamId: 'ABCDE12345',
+);
+
+/// Creates what is missing or expired. Run it by hand, not on every build.
+final certFill = CertSyncConfig.git(
+  gitVault: vault,
+  passphrase: passphrase,
+  readonly: false,
+  ascApiKey: apiKey,
+  appleTargets: [appStore],
+);
+
+final certCheck = CertCheckConfig.git(
+  gitVault: vault,
+  passphrase: passphrase,
+  ascApiKey: apiKey,
+  appleTargets: [appStore],
+);
+
+const testDevices = AppleDevicesRegisterConfig(
+  ascApiKey: apiKey,
+  devicesFile: 'devices.txt',
+);
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'certs-fill': certsSync(certFill),
+      'certs-check': certsCheck(certCheck),
+      'devices-register': appleDevicesRegister(testDevices),
+    },
+  );
+}
+```
+
+`xtask.yaml`:
+
 ```yaml
 version: 1
 
@@ -363,15 +494,80 @@ secret-env:
   - ASC_KEY_P8_BASE64
 
 tasks:
+  certs-fill:
+    desc: create missing or expired certificates and profiles in the vault
+    do: certs-fill
+
   certs-check:
     desc: report signing certificates and profiles that expire within 30 days
     do: certs-check
-
-  certs-sync:
-    desc: fetch the signing certificates and profiles a build needs
-    do: certs-sync
 
   devices-register:
     desc: register the test devices in devices.txt with Apple
     do: devices-register
 ```
+
+With one of the two vaults of [access of a CI](#access-of-a-ci-to-the-vault),
+add `VAULT_GIT_TOKEN` or `VAULT_SSH_KEY_BASE64` to `secret-env:`.
+
+## Settings
+
+### `GitVaultConfig`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `repositoryUrl` | The vault repository: HTTPS without credentials, SSH, or a local path. | required |
+| `branch` | The branch the vault is on. | `main` |
+| `gitToken` | The HTTPS access token. | none |
+| `gitUsername` | The user name sent with the token. | `x-access-token` |
+| `sshPrivateKey` | The SSH private key. | none |
+| `sshKnownHostsPath` | The `known_hosts` file that decides which server is trusted. | the machine's |
+| `authorName`, `authorEmail` | The author of the vault's commits. | `xtask-ship`, `xtask-ship@users.noreply.github.com` |
+| `shallowClone` | Clones the last commit only. | `true` |
+
+### `CertSyncConfig` and `CertCheckConfig`
+
+| Setting | Of | What it does | Default |
+| --- | --- | --- | --- |
+| `gitVault` | both | The repository, with `.git(...)`. | required |
+| `passphrase` | both | The passphrase of the vault. | required |
+| `appleTargets` | both | The certificates and profiles the app needs. | none |
+| `ascApiKey` | both | The API key to repair with, or to check Apple's side too. | none |
+| `warnBeforeExpiry` | both | How early an expiry is reported; `certsSync` only logs it. | 30 days |
+| `readonly` | sync | Changes nothing at Apple or in the vault. | `true` |
+| `exportDirectory` | sync | Where the decrypted files go: inside the repository, the system temporary directory or `RUNNER_TEMP`. | nothing is exported |
+| `p12ExportPassword` | sync | The password of a new `.p12`. | generated, kept in the vault |
+| `commitMessage` | sync | The message of the vault commits. | `chore(certs): sync Apple certificates and provisioning profiles` |
+| `auditWholeTeam` | check | Checks everything the team has at Apple. | `false` |
+| `platform` | check | Only entries of `apple`, `android` or `windows`. | all |
+
+| `AppleCertSyncTarget` | What it does | Default |
+| --- | --- | --- |
+| `bundleId` | The bundle identifier of the profile. | required |
+| `certificateType` | The kind of certificate. | required |
+| `profileType` | The kind of profile. | required |
+| `profileName` | The name of the profile at Apple. | required |
+| `teamId` | The team the certificate has to be of. | not checked against one |
+| `commonName`, `email` | The name and e-mail in the request for a new certificate. | `xtask_ship` and the certificate type, no e-mail |
+
+### `AppleDevicesRegisterConfig`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `ascApiKey` | The API key. | required |
+| `devicesFile` | The file of devices, in the repository or the temporary directory; without it, the verb's one command-line argument. | none |
+| `devices` | Devices listed in code, as `AppleDeviceEntry`. | none |
+| `defaultPlatform` | The platform of a line that names none. | `AppleDevicePlatform.ios` |
+
+## Exit codes
+
+| Code | Here | What to do |
+| --- | --- | --- |
+| `0` | The vault has what is asked, nothing expires soon, or the devices are registered. | |
+| `1` | `certsCheck`: something expired, expires soon or is missing. `certsSync` readonly: something is missing or expired. Or `git` or Apple failed with nothing changed. | For what the vault lacks, run `certsSync` with `readonly: false`. Otherwise fix the cause and run again. |
+| `2` | Refused: a setting, a secret, a wrong passphrase, a file that does not decrypt. | Fix what the message names. |
+| `3` | `git` or `openssl` is not found. | Install it and run again. |
+| `4` | `certsSync`: App Store Connect or the vault was changed, and a later step failed. | Read the message. Where it names a certificate or profile to remove by hand, do that, after looking in the vault where it says to. Then run again. |
+| `4` | `appleDevicesRegister`: some devices were registered, and a later one failed. | Run again: registered devices are skipped. |
+
+`certsCheck` never answers `4`.

@@ -55,13 +55,72 @@ void main() {
     );
   });
 
-  test('the "Sync, then build" example is the code that is tested', () {
-    final source = File('test/guide/sync_then_build.dart').readAsStringSync();
-    final example = source.split('// --- example\n').last;
-    expect(
-      File('doc/signing-and-certs.md').readAsStringSync(),
-      contains('```dart\n$example```'),
-    );
+  /// The code of the examples: the files of `test/guide/`, below their marker,
+  /// and `example/`. `dart analyze` checks all of them against the package.
+  final examples = [
+    for (final file
+        in Directory('test/guide').listSync().whereType<File>().toList()
+          ..sort((a, b) => a.path.compareTo(b.path)))
+      file.readAsStringSync().split('// --- example\n').last,
+    File('example/bin/xtask.dart').readAsStringSync(),
+  ];
+
+  List<String> dartBlocks(File page) => RegExp(
+    r'^```dart\n(.*?)^```',
+    multiLine: true,
+    dotAll: true,
+  ).allMatches(page.readAsStringSync()).map((match) => match[1]!).toList();
+
+  test('every Dart block of the pages is code that is analyzed', () {
+    for (final page in pages) {
+      for (final block in dartBlocks(page)) {
+        expect(examples, contains(block), reason: page.path);
+      }
+    }
+  });
+
+  test('every file of test/guide is on a page', () {
+    final shown = pages.expand(dartBlocks).toSet();
+    for (final example in examples) {
+      expect(shown, contains(example));
+    }
+  });
+
+  test("what a page's xtask.yaml runs, its Dart registers", () {
+    for (final page in pages) {
+      final content = page.readAsStringSync();
+      final code = dartBlocks(page).join();
+      for (final match in RegExp(
+        r'^    do: (\S+)$',
+        multiLine: true,
+      ).allMatches(content)) {
+        expect(code, contains("'${match[1]}':"), reason: page.path);
+      }
+    }
+  });
+
+  test('every verb has an example in Dart', () {
+    final code = pages.expand(dartBlocks).join();
+    for (final verb in [
+      'appleBuildIpa',
+      'appleBuildMacosPkg',
+      'appleBuildMacosArchive',
+      'appleNotarize',
+      'appStoreUpload',
+      'androidBuildBundle',
+      'androidBuildApk',
+      'googlePlayUpload',
+      'windowsBuildMsix',
+      'windowsBuildInstaller',
+      'microsoftStoreUpload',
+      'microsoftStoreCliUpload',
+      'directReleaseUpload',
+      'certsSync',
+      'certsCheck',
+      'appleDevicesRegister',
+    ]) {
+      expect(code, contains('$verb('), reason: verb);
+    }
   });
 
   test("the README's quick start is the code in example/", () {

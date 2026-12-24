@@ -28,56 +28,6 @@ the verb runs and put on disk only inside the task's scratch directory.
 | `directReleaseUpload` | Release assets and a `SHA256SUMS.txt` published to a GitHub release with `gh`. | [doc/windows.md](doc/windows.md#github-releases) |
 | `certsSync`, `certsCheck`, `appleDevicesRegister` | Signing certificates and profiles kept in an encrypted git repository, checked for expiry, and test devices registered with Apple. | [doc/signing-and-certs.md](doc/signing-and-certs.md) |
 
-## As functions
-
-Behind each verb is a plain function, for a verb of your own that does several
-steps or uses what a step returns:
-
-| Verb | Function | Returns |
-| --- | --- | --- |
-| `appleBuildIpa` | `buildIosIpa` | |
-| `appleBuildMacosPkg` | `buildMacosMasPkg` | the `.pkg` file |
-| `appleBuildMacosArchive` | `buildMacosArchive` | the `.dmg` or `.zip` file |
-| `appleNotarize` | `notarizeMacos` | |
-| `appStoreUpload` | `uploadToAppStore` | `AscBuild?` |
-| `androidBuildBundle`, `androidBuildApk` | `buildAndroidBundle`, `buildAndroidApk` | `AndroidBuildResult` |
-| `googlePlayUpload` | `uploadToGooglePlay` | `GooglePlayUploadResult` |
-| `windowsBuildMsix` | `buildWindowsMsix` | the `.msix` file |
-| `windowsBuildInstaller` | `buildWindowsInstaller` | the installer file |
-| `microsoftStoreUpload` | `uploadToMicrosoftStore` | `MicrosoftStoreUploadResult` |
-| `microsoftStoreCliUpload` | `uploadWithMsstoreCli` | |
-| `directReleaseUpload` | `uploadDirectRelease` | `DirectReleaseResult` |
-| `certsSync` | `syncCertificates` | |
-| `certsCheck` | `checkCertificates` | `CertAuditReport` |
-| `appleDevicesRegister` | `registerAppleDevices` | `List<AscDevice>` |
-
-A function reports failure by throwing a `ShipException`, which carries the exit
-code a verb answers with:
-
-```dart
-import 'package:xtask/xtask.dart';
-import 'package:xtask_ship/xtask_ship.dart';
-
-Verb uploadAndReport(GooglePlayTarget target, String bundlePath) =>
-    (context) async {
-      try {
-        final result = await uploadToGooglePlay(
-          context,
-          target: target,
-          bundlePath: bundlePath,
-        );
-        context.log('version code ${result.versionCode} is uploaded');
-        return ExitCode.success;
-      } on ShipException catch (error) {
-        context.log(error.message);
-        return error.exitCode;
-      }
-    };
-```
-
-`shipVerb` does that catching for you, and refuses command-line arguments the
-verb does not take.
-
 ## Quick start
 
 A Flutter app published to Google Play, which needs no Mac: the Android verbs
@@ -161,6 +111,56 @@ The same files are in [example/](example/README.md). For the other platforms, se
 verbs](https://github.com/pro100andrey/xtask/blob/main/packages/xtask/doc/dart-verbs.md) is `bin/xtask.dart`,
 a verb of your own and the installed `xtask` command.
 
+## As functions
+
+Behind each verb is a plain function, for a verb of your own that does several
+steps or uses what a step returns:
+
+| Verb | Function | Returns |
+| --- | --- | --- |
+| `appleBuildIpa` | `buildIosIpa` | |
+| `appleBuildMacosPkg` | `buildMacosMasPkg` | the `.pkg` file |
+| `appleBuildMacosArchive` | `buildMacosArchive` | the `.dmg` or `.zip` file |
+| `appleNotarize` | `notarizeMacos` | |
+| `appStoreUpload` | `uploadToAppStore` | `AscBuild?` |
+| `androidBuildBundle`, `androidBuildApk` | `buildAndroidBundle`, `buildAndroidApk` | `AndroidBuildResult` |
+| `googlePlayUpload` | `uploadToGooglePlay` | `GooglePlayUploadResult` |
+| `windowsBuildMsix` | `buildWindowsMsix` | the `.msix` file |
+| `windowsBuildInstaller` | `buildWindowsInstaller` | the installer file |
+| `microsoftStoreUpload` | `uploadToMicrosoftStore` | `MicrosoftStoreUploadResult` |
+| `microsoftStoreCliUpload` | `uploadWithMsstoreCli` | |
+| `directReleaseUpload` | `uploadDirectRelease` | `DirectReleaseResult` |
+| `certsSync` | `syncCertificates` | |
+| `certsCheck` | `checkCertificates` | `CertAuditReport` |
+| `appleDevicesRegister` | `registerAppleDevices` | `List<AscDevice>` |
+
+A function reports failure by throwing a `ShipException`, which carries the exit
+code a verb answers with:
+
+```dart
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+Verb uploadAndReport(GooglePlayTarget target, String bundlePath) =>
+    (context) async {
+      try {
+        final result = await uploadToGooglePlay(
+          context,
+          target: target,
+          bundlePath: bundlePath,
+        );
+        context.log('version code ${result.versionCode} is uploaded');
+        return ExitCode.success;
+      } on ShipException catch (error) {
+        context.log(error.message);
+        return error.exitCode;
+      }
+    };
+```
+
+`shipVerb` does that catching for you, and refuses command-line arguments the
+verb does not take.
+
 ## Versions and release notes
 
 The verbs read the version from `pubspec.yaml` (`version: 2.3.4+56`) unless
@@ -188,8 +188,11 @@ The build verbs of all three platforms take what to ask of `flutter build` as
 `options:`:
 
 ```dart
-'build-apk': androidBuildApk(
-  androidApp,
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+Verb buildProdApk(AndroidApp app) => androidBuildApk(
+  app,
   options: const FlutterBuildOptions(
     flavor: 'prod',
     target: 'lib/main_prod.dart',
@@ -197,7 +200,7 @@ The build verbs of all three platforms take what to ask of `flutter build` as
     obfuscate: true,
     splitDebugInfo: 'build/symbols',
   ),
-),
+);
 ```
 
 It holds `flavor`, `target`, `dartDefines`, `dartDefineFromFile`, `obfuscate`,
@@ -221,7 +224,7 @@ there: the build looks for its output by it.
 ## Exit codes
 
 The verbs answer with `xtask`'s five codes, and the last one matters most
-here: an upload cannot be taken back.
+here: a store upload cannot be taken back.
 
 | Code | Means | For example |
 | --- | --- | --- |
@@ -229,7 +232,7 @@ here: an upload cannot be taken back.
 | `1` | A step failed and nothing irreversible had happened. Re-running is safe. | a build error, a store API refusing the request, a failed signature check |
 | `2` | Refused before anything ran. The configuration or the machine is wrong. | a missing secret, a secret file tracked by git, an expired profile, release notes over the store's limit, a package version the Microsoft Store already has, an Apple verb on Linux |
 | `3` | A tool the verb needs is not installed. | `xcrun`, `keytool`, `signtool`, `gh`, `git`, `openssl` |
-| `4` | The irreversible step happened and something after it failed, or nobody can tell whether it happened. **Check the store before re-running.** | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
+| `4` | The irreversible step happened and something after it failed, or nobody can tell whether it happened. **Read the message before re-running**: the guides say per verb what is left, and whether a second run finishes the job. | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
 
 ## Status
 

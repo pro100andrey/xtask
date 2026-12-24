@@ -7,6 +7,10 @@ any other machine the verb refuses with `2` before it starts.
 
 ## Before the first run
 
+You need a membership of the Apple Developer Program, a Mac with Xcode 15.4 or
+later, and for anything uploaded an app record in App Store Connect with the
+app's bundle identifier.
+
 ### An App Store Connect API key
 
 Uploading, TestFlight, App Store releases, notarization with a key, and the
@@ -26,34 +30,24 @@ certificate verbs all sign in with one API key.
 
 ### The signing certificate and profile
 
-`AppleSigningConfig` takes the distribution certificate as a `.p12` with its
-password, and the provisioning profiles. Export the certificate from Keychain
-Access (**My Certificates**, right-click, **Export**), download the profile
-from the developer portal, and store both base64-encoded. Or let `certsSync`
-keep them and export them for the build, see
+`AppleSigningConfig` takes a certificate as a `.p12` with its password, and
+the provisioning profiles. Export a certificate from Keychain Access (**My
+Certificates**, right-click, **Export**), download the profile from the
+developer portal, and store both base64-encoded. Or let `certsSync` keep them
+and export them for the build, see
 [signing-and-certs.md](signing-and-certs.md#sync-then-build).
 
-```dart
-const iosApp = AppleApp(
-  bundleId: 'com.example.myapp',
-  teamId: 'ABCDE12345',
-  platform: ApplePlatform.ios,
-  ascApiKey: AscApiKey.env(),
-  signing: AppleSigningConfig(
-    certificateP12: EnvSecret(
-      'APPLE_DIST_P12_BASE64',
-      encoding: SecretEncoding.base64,
-    ),
-    certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
-    provisioningProfiles: [
-      EnvSecret(
-        'APPLE_PROVISIONING_PROFILE_BASE64',
-        encoding: SecretEncoding.base64,
-      ),
-    ],
-  ),
-);
-```
+The [example](#example) has one `AppleApp` per distribution:
+
+| For | Certificate | Secrets |
+| --- | --- | --- |
+| iOS, App Store and TestFlight | Apple Distribution, with an App Store provisioning profile | `APPLE_DIST_P12_BASE64`, `APPLE_DIST_P12_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` |
+| Mac App Store | Apple Distribution and Mac Installer Distribution | `APPLE_DIST_P12_*`, `APPLE_INSTALLER_P12_BASE64`, `APPLE_INSTALLER_P12_PASSWORD` |
+| A `.dmg` or `.zip` of your own | [Developer ID Application](https://developer.apple.com/help/account/certificates/create-developer-id-certificates), which the Account Holder creates | `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD` |
+
+The verbs take the signing identity as written in `signingIdentity` and
+`installerIdentity`; they do not read it from the `.p12`. `security
+find-identity -v` lists the identities of a Mac that has the certificates.
 
 `AppleApp.exportMethod` is the distribution the build is for:
 `appStoreConnect` (the default), `adHoc`, `development`, `enterprise`, or, on
@@ -156,11 +150,12 @@ which answers `4`.
   phased release if asked, and with `submitForReview: true` the submission
   for review. A version that was rejected is not renamed; a review submission
   already running for another version refuses with `1`.
-  - Run it again after a run that got as far as the submission and it picks
-    up where that stopped: a version already "Ready for Review" is reused, not
-    created a second time, and one already waiting for review or in review
-    with this build is reported as submitted and left alone. With a different
-    build it refuses and tells you which.
+  - A version that is already "Ready for Review" is reused, not created a
+    second time, and one already waiting for review or in review with this
+    build is reported as submitted and left alone; with another build the step
+    refuses and names it. `appStoreUpload` uploads before this step, and the
+    same build cannot be uploaded twice, so running the verb again does not
+    finish a run that stopped here: finish it in App Store Connect.
   - After the version is attached to the submission it waits (up to about two
     and a half minutes, `readyForReviewWaits`) for App Store Connect to call
     it "Ready for Review", then submits. If that does not happen in time it
@@ -205,30 +200,128 @@ with `2`). xtask never answers "no encryption" for you.
 
 ## Example
 
+`bin/xtask.dart`. Replace the team, the bundle identifier and the identities
+with your own; the beta group `Internal Testers` has to exist in App Store
+Connect.
+
 ```dart
-'build-dmg': appleBuildMacosArchive(
-  macApp,
-  outputPath: 'build/MyApp.dmg',
-  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-),
-'notarize-dmg': appleNotarize(
-  'build/MyApp.dmg',
-  const NotarizationOptions(ascApiKey: AscApiKey.env()),
-),
-'build-ipa': appleBuildIpa(
-  iosApp,
-  buildNumber: const EnvBuildNumber('GITHUB_RUN_NUMBER'),
-),
-'ship-ios': appStoreUpload(
-  iosApp,
-  artifactPath: 'build/ios/ipa/myapp.ipa',
-  testFlight: const TestFlightOptions(
-    betaGroups: ['Internal Testers'],
-    releaseNotes: ChangelogReleaseNotes(),
-    usesNonExemptEncryption: false,
+import 'dart:io';
+
+import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/xtask_ship.dart';
+
+const teamId = 'ABCDE12345';
+const bundleId = 'com.example.myapp';
+const apiKey = AscApiKey.env();
+
+/// Every CI run gets a build number of its own.
+const buildNumber = EnvBuildNumber('GITHUB_RUN_NUMBER');
+
+const iosApp = AppleApp(
+  bundleId: bundleId,
+  teamId: teamId,
+  platform: ApplePlatform.ios,
+  ascApiKey: apiKey,
+  signing: AppleSigningConfig(
+    certificateP12: EnvSecret(
+      'APPLE_DIST_P12_BASE64',
+      encoding: SecretEncoding.base64,
+    ),
+    certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
+    provisioningProfiles: [
+      EnvSecret(
+        'APPLE_PROVISIONING_PROFILE_BASE64',
+        encoding: SecretEncoding.base64,
+      ),
+    ],
   ),
-),
+);
+
+/// The macOS app as the Mac App Store takes it.
+const macStoreApp = AppleApp(
+  bundleId: bundleId,
+  teamId: teamId,
+  platform: ApplePlatform.macos,
+  ascApiKey: apiKey,
+  signing: AppleSigningConfig(
+    certificateP12: EnvSecret(
+      'APPLE_DIST_P12_BASE64',
+      encoding: SecretEncoding.base64,
+    ),
+    certificatePassword: EnvSecret('APPLE_DIST_P12_PASSWORD'),
+    signingIdentity: 'Apple Distribution: Example Inc (ABCDE12345)',
+    installerCertificateP12: EnvSecret(
+      'APPLE_INSTALLER_P12_BASE64',
+      encoding: SecretEncoding.base64,
+    ),
+    installerCertificatePassword: EnvSecret('APPLE_INSTALLER_P12_PASSWORD'),
+    installerIdentity:
+        '3rd Party Mac Developer Installer: Example Inc (ABCDE12345)',
+  ),
+);
+
+/// The macOS app as you distribute it yourself.
+const macDirectApp = AppleApp(
+  bundleId: bundleId,
+  teamId: teamId,
+  platform: ApplePlatform.macos,
+  exportMethod: AppleExportMethod.developerId,
+  signing: AppleSigningConfig(
+    certificateP12: EnvSecret(
+      'APPLE_DEVELOPER_ID_P12_BASE64',
+      encoding: SecretEncoding.base64,
+    ),
+    certificatePassword: EnvSecret('APPLE_DEVELOPER_ID_P12_PASSWORD'),
+    signingIdentity: 'Developer ID Application: Example Inc (ABCDE12345)',
+  ),
+);
+
+Future<void> main(List<String> args) async {
+  exitCode = await runXtask(
+    args,
+    verbs: {
+      'build-ipa': appleBuildIpa(iosApp, buildNumber: buildNumber),
+      'testflight': appStoreUpload(
+        iosApp,
+        artifactPath: 'build/ios/ipa/myapp.ipa',
+        buildNumber: buildNumber,
+        testFlight: const TestFlightOptions(
+          betaGroups: ['Internal Testers'],
+          releaseNotes: ChangelogReleaseNotes(),
+          usesNonExemptEncryption: false,
+        ),
+      ),
+      'release-ios': appStoreUpload(
+        iosApp,
+        artifactPath: 'build/ios/ipa/myapp.ipa',
+        buildNumber: buildNumber,
+        appStoreRelease: const AppStoreReleaseOptions(
+          releaseNotes: ChangelogReleaseNotes(),
+          submitForReview: true,
+          phasedRelease: true,
+          usesNonExemptEncryption: false,
+        ),
+      ),
+      'build-pkg': appleBuildMacosPkg(
+        macStoreApp,
+        outputPkgPath: 'build/MyApp.pkg',
+        buildNumber: buildNumber,
+      ),
+      'build-dmg': appleBuildMacosArchive(
+        macDirectApp,
+        outputPath: 'build/MyApp.dmg',
+        buildNumber: buildNumber,
+      ),
+      'notarize-dmg': appleNotarize(
+        'build/MyApp.dmg',
+        const NotarizationOptions(ascApiKey: apiKey),
+      ),
+    },
+  );
+}
 ```
+
+`xtask.yaml`:
 
 ```yaml
 version: 1
@@ -238,8 +331,34 @@ secret-env:
   - APPLE_DIST_P12_BASE64
   - APPLE_DIST_P12_PASSWORD
   - APPLE_PROVISIONING_PROFILE_BASE64
+  - APPLE_INSTALLER_P12_BASE64
+  - APPLE_INSTALLER_P12_PASSWORD
+  - APPLE_DEVELOPER_ID_P12_BASE64
+  - APPLE_DEVELOPER_ID_P12_PASSWORD
 
 tasks:
+  build-ipa:
+    desc: build a signed release iOS IPA
+    platforms: [macos]
+    do: build-ipa
+
+  testflight:
+    desc: upload the IPA and hand it to TestFlight testers
+    platforms: [macos]
+    needs: [build-ipa]
+    do: testflight
+
+  release-ios:
+    desc: upload the IPA and submit it for App Store review
+    platforms: [macos]
+    needs: [build-ipa]
+    do: release-ios
+
+  build-pkg:
+    desc: build and sign the macOS app for the Mac App Store
+    platforms: [macos]
+    do: build-pkg
+
   build-dmg:
     desc: build and sign the macOS app as a DMG
     platforms: [macos]
@@ -250,15 +369,134 @@ tasks:
     platforms: [macos]
     needs: [build-dmg]
     do: notarize-dmg
-
-  build-ipa:
-    desc: build a signed release iOS IPA
-    platforms: [macos]
-    do: build-ipa
-
-  ship-ios:
-    desc: upload the IPA and hand it to TestFlight testers
-    platforms: [macos]
-    needs: [build-ipa]
-    do: ship-ios
 ```
+
+`testflight` and `release-ios` each upload the build, so run one of them for a
+build number. To do both, give one `appStoreUpload` both `testFlight:` and
+`appStoreRelease:`. `GITHUB_RUN_NUMBER` is set by GitHub Actions; on another
+machine set it, or give another `buildNumber:`.
+
+## Settings
+
+A relative path is read from the repository root and may not lead out of it,
+through `..` or a link, or the verb refuses with `2`; an absolute path may be
+anywhere.
+
+### `AppleApp`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `bundleId` | The bundle identifier; an uploaded artifact must have it. | required |
+| `teamId` | The developer team the export is for. | required |
+| `platform` | `ApplePlatform.ios` or `ApplePlatform.macos`. | required |
+| `exportMethod` | The distribution the build is for. | `appStoreConnect` |
+| `ascApiKey` | The API key for uploads and automatic signing. | none |
+| `signing` | The certificates and profiles put in a temporary keychain. | none, the machine's own |
+| `projectDir` | The Flutter project, inside the repository. | `.` |
+| `appleId` | The app's numeric ID in App Store Connect. | looked up by `bundleId` |
+| `flavor` | The flavor to build, unless `options:` names one. | none |
+| `scheme` | The Xcode scheme of `XcodebuildArchive`. | the flavor, or `Runner` |
+| `workspace` | The `.xcworkspace` or `.xcodeproj` of `XcodebuildArchive`, inside `projectDir`. | `ios/Runner.xcworkspace` |
+
+`AscApiKey.env()` takes `keyId`, `issuerId` and `privateKey`, the names of the
+variables, and `privateKeyEncoding`, `SecretEncoding.base64` by default.
+
+### `AppleSigningConfig`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `certificateP12`, `certificatePassword` | The application certificate and its password. | required |
+| `installerCertificateP12`, `installerCertificatePassword` | The installer certificate of a `.pkg`. | none |
+| `provisioningProfiles` | Profiles installed for the build. | none |
+| `wwdrCertificates` | Apple intermediate certificates to import too. | none |
+| `signingIdentity`, `installerIdentity` | The identities `codesign` and `productbuild` sign with. | none |
+| `teamId` | The team, where it differs from `AppleApp.teamId`. | none |
+
+### Building
+
+| Setting | Verbs | What it does | Default |
+| --- | --- | --- | --- |
+| `version`, `buildNumber` | all builds | The version to build and where the build number comes from. | from `pubspec.yaml` |
+| `options` | all builds | What is asked of `flutter build`, see [build options](../README.md#build-options). | none |
+| `buildMethod` | `appleBuildIpa` | `flutter build ipa`, or `XcodebuildArchive`. | `FlutterIpaBuild()` |
+| `export` | `appleBuildIpa` | What `ExportOptions.plist` says, below. | `IosExportOptions()` |
+| `outputPkgPath` | `appleBuildMacosPkg` | The `.pkg` to write. | required |
+| `installerIdentity` | `appleBuildMacosPkg` | The identity that signs the `.pkg`. | `signing.installerIdentity` |
+| `outputPath` | `appleBuildMacosArchive` | The `.dmg` or `.zip` to write. | required |
+| `format` | `appleBuildMacosArchive` | `.dmg` or `.zip`. | by the extension of `outputPath` |
+| `volumeName` | `appleBuildMacosArchive` | The name of the mounted `.dmg`. | the app's name |
+| `includeApplicationsSymlink` | `appleBuildMacosArchive` | Puts a link to Applications in the `.dmg`. | `true` |
+| `sign` | macOS builds | How the `.app` is found and signed, below. | `MacosSignOptions()` |
+
+| `XcodebuildArchive` | What it does | Default |
+| --- | --- | --- |
+| `configuration` | The Xcode build configuration. | `Release` |
+| `archivePath` | Where the `.xcarchive` is kept. | the scratch directory, then removed |
+| `exportPath` | Where the `.ipa` is written. | `build/ios/ipa` of the project |
+| `extraArgs` | Arguments added to `xcodebuild archive`. | none |
+
+| `IosExportOptions` | What it does | Default |
+| --- | --- | --- |
+| `signingStyle` | Manual or automatic signing. | manual with `signing` or profiles, else automatic |
+| `provisioningProfiles` | The profile to use per bundle identifier. | from `signing` |
+| `stripSwiftSymbols`, `uploadSymbols` | The keys of that name in the plist. | `true` |
+| `manageAppVersionAndBuildNumber` | Lets Xcode change the version and build number. | `false` |
+
+| `MacosSignOptions` | What it does | Default |
+| --- | --- | --- |
+| `appBundlePath` | The `.app` to sign and pack. | found in the build output |
+| `skipBuild` | Packs what is already built. | `false` |
+| `signingIdentity` | The identity that signs the app. | `signing.signingIdentity` |
+| `entitlementsPath` | The entitlements of the app. | the ones it was built with |
+| `nestedEntitlements` | Entitlements of nested bundles, by path or name. | none |
+| `hardenedRuntime` | Signs with the hardened runtime. | `true` |
+
+### `appleNotarize`
+
+The verb takes the artifact, the `NotarizationOptions`, and `stapleTargetPath`,
+what to staple when it is not the artifact.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `ascApiKey` | The API key `notarytool` signs in with. | none |
+| `keychainProfile` | A `notarytool` profile of the machine, used without a key. | none |
+| `staple` | Staples the ticket and checks the staple. | `true` |
+| `assess` | Then asks Gatekeeper, with `spctl --assess`. | `false` |
+| `timeout` | The longest wait for the verdict. | 30 minutes |
+
+### `appStoreUpload`
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `artifactPath` | The `.ipa` or `.pkg` to upload. | required |
+| `version`, `buildNumber` | The version the artifact must have. | from `pubspec.yaml` |
+| `ascApiKey` | The API key, instead of the app's. | `AppleApp.ascApiKey` |
+| `testFlight` | What to do in TestFlight afterwards. | nothing |
+| `appStoreRelease` | The App Store release to prepare afterwards. | nothing |
+| `validateOnly` | Has `altool` check the artifact, and uploads nothing. | `false` |
+| `useUploadApp` | Uploads with `altool --upload-app`. | `false` |
+
+| `TestFlightOptions`, `AppStoreReleaseOptions` | What it does | Default |
+| --- | --- | --- |
+| `releaseNotes` | "What to Test", or "What's New". | none |
+| `usesNonExemptEncryption` | The [export compliance](#export-compliance) answer. | none |
+| `waitForProcessing` | Waits for the build to be processed. | `true` |
+| `waits` | The pauses between those checks. | `defaultAppleBuildProcessingWaits` |
+| `betaGroups` | TestFlight: the groups that get the build, by name or ID. | none |
+| `distributeExternal` | TestFlight: submits the build for Beta App Review. | `false` |
+| `submitForReview` | Release: submits the version for App Store review. | `false` |
+| `phasedRelease` | Release: rolls the version out over seven days. | `false` |
+| `readyForReviewWaits` | Release: the pauses while waiting for "Ready for Review". | `defaultReadyForReviewWaits` |
+
+## Exit codes
+
+| Code | Here | What to do |
+| --- | --- | --- |
+| `0` | The artifact is built, notarized, or uploaded and set up. | |
+| `1` | A step failed, with no upload to App Store Connect and no verdict of Accepted from the notary service. | Fix the cause the message names and run again. |
+| `2` | Refused before the work started: not a Mac, a setting, a secret, a file, an expired profile. | Fix what the message names. |
+| `3` | `flutter`, `xcrun` or another tool is not found. | Install it, or put it on `PATH`. |
+| `4` | `appStoreUpload`: the build is in App Store Connect, or may be, and a later step failed or did not run. | Do not run the verb again for this build. Check the build in App Store Connect and finish what the message names there. If the build is not there at all, run again. |
+| `4` | `appleNotarize`: Apple accepted the artifact, and stapling or the assessment failed. | Run `xcrun stapler staple` on the file, or run the verb again, which submits it once more. After a failed `spctl --assess`, find the reason first: the same file fails again. |
+
+The build verbs never answer `4`: they can be run again.
