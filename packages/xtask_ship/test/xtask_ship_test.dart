@@ -209,13 +209,13 @@ version: 2.3.4+56
       expect(info.identityName, 'Example.Demo');
       expect(info.version, '2.3.4.0');
 
-      // Store and audit an encrypted entry in CertVault with Aes256GcmCipher.
+      // Store and audit an encrypted entry in CertVault.
       final backend = MemoryVaultBackend();
       const passphrase = 'vault-passphrase';
       final vault = CertVault(
         backend: backend,
         passphrase: passphrase,
-        cipher: Aes256GcmCipher(iterations: 1000),
+        format: VaultFormat(iterations: 1000),
       );
       final entryPath = CertVault.appleP12Path('distribution', 'dist-key');
       final secretBytes = Uint8List.fromList(utf8.encode('p12-payload'));

@@ -135,13 +135,13 @@ export 'src/certs_verbs.dart'
         syncCertificates;
 export 'src/crypto.dart'
     show
-        Aes256GcmCipher,
         CryptoException,
         FastlaneMatchCipher,
         FastlaneMatchKdf,
         FastlaneMatchV2Cipher,
         JwtSigner,
-        VaultCipher;
+        VaultCipher,
+        VaultFormat;
 export 'src/direct_release.dart'
     show directReleaseUpload, generateSha256Sums, shipDirectRelease;
 export 'src/google_play.dart'

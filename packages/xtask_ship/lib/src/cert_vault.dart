@@ -1299,19 +1299,23 @@ Future<T> withGitVault<T>(
 final class CertVault {
   /// Creates a [CertVault] backed by [backend] and encrypted with [passphrase].
   ///
-  /// Defaults [cipher] to [Aes256GcmCipher]. When [fastlaneCompatCipher] is
+  /// [format] is how the files are encrypted. When [fastlaneCompatCipher] is
   /// omitted, [readFastlaneMatchEntry] automatically detects Fastlane `match`
   /// V2 (`match_encrypted_v2__` AES-256-GCM via [FastlaneMatchV2Cipher]) and
   /// otherwise tries Fastlane `match` V1 (`FastlaneMatchCipher.legacyV1()`
   /// `EVP_BytesToKey` MD5, then `PBKDF2-SHA256`, then `EVP_BytesToKey` SHA-256)
   /// with payload signature verification.
+  ///
+  /// What [readBytes] has decrypted and [writeBytes] has written stays in this
+  /// object, in memory only, and later reads are answered from there. A change
+  /// made to [backend] by anything else is not seen.
   CertVault({
     required this.backend,
     required String passphrase,
-    VaultCipher? cipher,
+    VaultFormat? format,
     this.fastlaneCompatCipher,
   }) : _passphrase = passphrase,
-       cipher = cipher ?? Aes256GcmCipher() {
+       format = format ?? VaultFormat() {
     if (passphrase.isEmpty) {
       throw const SecretException(
         'certificate vault passphrase must not be empty',
@@ -1325,13 +1329,16 @@ final class CertVault {
   /// Underlying encrypted storage backend.
   final VaultBackend backend;
 
-  /// Primary symmetric cipher used for [readBytes] and [writeBytes].
-  final VaultCipher cipher;
+  /// Encrypted format used by [readBytes] and [writeBytes].
+  final VaultFormat format;
 
   /// Optional explicit cipher used by [readFastlaneMatchEntry].
   final VaultCipher? fastlaneCompatCipher;
 
   final String _passphrase;
+  final _plaintext = <String, Uint8List>{};
+  Future<VaultKey?>? _existing;
+  Future<VaultKey>? _created;
 
   /// Deterministic vault path for an Apple X.509 certificate (`.cer`).
   static String appleCertPath(String type, String id) {
@@ -1422,16 +1429,33 @@ final class CertVault {
     return 'profiles/$safeType/${safePrefix}_$safeBundleId.$safeExt';
   }
 
+  /// Checks the passphrase against the vault before anything depends on it.
+  ///
+  /// A vault that holds nothing yet accepts any.
+  Future<void> verifyPassphrase() => _existingKey();
+
   /// Reads and decrypts the entry at [relativePath], returning `null` if
   /// absent.
   Future<Uint8List?> readBytes(String relativePath) async {
     final safe = validateVaultRelativePath(relativePath);
+    if (_plaintext[safe] case final known?) {
+      return Uint8List.fromList(known);
+    }
     final encrypted = await backend.readEncrypted(safe);
     if (encrypted == null) {
       return null;
     }
+    if (VaultFormat.fileVersion(encrypted) == 1) {
+      throw _formatOne(safe);
+    }
+    final key = await _existingKey();
     try {
-      return cipher.decrypt(encrypted, _passphrase);
+      if (key == null) {
+        throw const CryptoException('it is not an encrypted vault file');
+      }
+      final decrypted = key.open(encrypted, safe);
+      _plaintext[safe] = Uint8List.fromList(decrypted);
+      return decrypted;
     } on CryptoException catch (error) {
       throw ShipException(
         'failed to decrypt vault entry `$safe`: ${error.message}',
@@ -1441,10 +1465,64 @@ final class CertVault {
   }
 
   /// Encrypts [plaintext] and writes it to [relativePath].
+  ///
+  /// The first write into a vault that holds nothing yet writes its header.
   Future<void> writeBytes(String relativePath, Uint8List plaintext) async {
-    final safe = validateVaultRelativePath(relativePath);
-    final encrypted = cipher.encrypt(plaintext, _passphrase);
-    await backend.writeEncrypted(safe, encrypted);
+    final safe = _validateEntryPath(relativePath);
+    final copy = Uint8List.fromList(plaintext);
+    final key = await _existingKey() ?? await (_created ??= _createKey());
+    // A write that fails may have stored anything, so nothing stays known.
+    _plaintext.remove(safe);
+    await backend.writeEncrypted(safe, key.seal(copy, safe));
+    _plaintext[safe] = copy;
+  }
+
+  /// The key the vault's header gives, or `null` when the vault has neither a
+  /// header nor an encrypted file.
+  Future<VaultKey?> _existingKey() async {
+    final pending = _existing ??= _readKey();
+    final key = await pending;
+    if (key == null && identical(_existing, pending)) {
+      _existing = null;
+    }
+    return key;
+  }
+
+  Future<VaultKey?> _readKey() async {
+    final header = await backend.readEncrypted(VaultFormat.headerPath);
+    if (header != null) {
+      try {
+        return format.openKey(header, _passphrase);
+      } on CryptoException catch (error) {
+        throw ShipException(error.message, exitCode: ExitCode.invalidFile);
+      }
+    }
+    // A new header beside files of another key would leave the vault half
+    // readable.
+    for (final path in await backend.listPaths()) {
+      final data = await backend.readEncrypted(path);
+      switch (data == null ? null : VaultFormat.fileVersion(data)) {
+        case null:
+          continue;
+        case 1:
+          throw _formatOne(path);
+        default:
+          throw ShipException(
+            'certificate vault header `${VaultFormat.headerPath}` is missing '
+            'although `$path` is encrypted: restore the header from the '
+            "vault's git history",
+            exitCode: ExitCode.invalidFile,
+          );
+      }
+    }
+    return null;
+  }
+
+  Future<VaultKey> _createKey() async {
+    final (header, key) = format.createKey(_passphrase);
+    await backend.writeEncrypted(VaultFormat.headerPath, header);
+    _existing = Future.value(key);
+    return key;
   }
 
   /// Reads and parses sidecar [CertMetadata] for [entryPath], or `null` if
@@ -1514,9 +1592,11 @@ final class CertVault {
     String relativePath, {
     bool includeMetadata = true,
   }) async {
-    final safe = validateVaultRelativePath(relativePath);
+    final safe = _validateEntryPath(relativePath);
+    _plaintext.remove(safe);
     await backend.delete(safe);
     if (includeMetadata && !safe.endsWith(metadataSuffix)) {
+      _plaintext.remove(metadataPathFor(safe));
       await backend.delete(metadataPathFor(safe));
     }
   }
@@ -1653,7 +1733,7 @@ final class CertVault {
   @override
   String toString() =>
       'CertVault(backend: ${backend.runtimeType}, '
-      'cipher: ${cipher.runtimeType}, passphrase: <redacted>)';
+      'passphrase: <redacted>)';
 }
 
 // ---------------------------------------------------------------------------
@@ -1678,6 +1758,28 @@ String? _optionalString(Map<String, Object?> json, String field) {
   }
   return value;
 }
+
+String _validateEntryPath(String relativePath) {
+  final safe = validateVaultRelativePath(relativePath);
+  // A file system that ignores case would take the two for one file.
+  if (safe.toLowerCase() == VaultFormat.headerPath) {
+    throw ShipException(
+      'vault path `$relativePath` is the header of the vault and cannot hold '
+      'an entry',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return safe;
+}
+
+ShipException _formatOne(String path) => ShipException(
+  'vault entry `$path` is in vault format 1 (a salt in every file), which this '
+  'version of xtask_ship does not read, and nothing was converted. Decrypt the '
+  'vault with the xtask_ship revision that wrote it and write the files into '
+  'an empty vault branch, or point the vault at an empty branch and create new '
+  'certificates and profiles with `readonly: false`',
+  exitCode: ExitCode.invalidFile,
+);
 
 String _validateSegment(String value, String name) {
   final lower = value.toLowerCase();

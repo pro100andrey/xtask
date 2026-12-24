@@ -82,11 +82,68 @@ itself.
 keystores and `.pfx` files encrypted in a git repository, so that every
 machine that builds gets the same ones and nobody's laptop is the only copy.
 
-Each file is encrypted with AES-256-GCM under a key derived from one
-passphrase (PBKDF2-HMAC-SHA256, 210,000 iterations). Beside each file the vault
-keeps a small metadata file — what the entry is, which bundle identifier it
-belongs to, when it expires — which is what lets `certsCheck` report
-expiries without decrypting anything.
+Beside each entry the vault keeps a small metadata file — what the entry is,
+which bundle identifier it belongs to, when it expires — which is what lets
+`certsCheck` report expiries.
+
+### How the files are encrypted
+
+The vault has one header, `xtask_vault.header`, written by the first write into
+an empty vault:
+
+```text
+'XSHH'(4) || format version 2(1) || iterations(4, big-endian) || salt(32) || HMAC-SHA256(32)
+```
+
+PBKDF2-HMAC-SHA256 of the passphrase with that salt and count (210,000 for a
+new vault) gives the master key. It is derived once for a vault in a run,
+however many files are read. HKDF-SHA256 (RFC 5869) makes from it the key of
+the header's HMAC, which covers everything before it.
+
+Every other file, metadata included, is:
+
+```text
+'XSHP'(4) || format version 2(1) || 0(1) || salt(32) || ciphertext || tag(16)
+```
+
+The salt is 32 new random bytes at every write. HKDF makes the file's
+AES-256-GCM key and nonce from the master key and that salt, so a key and a
+nonce encrypt one message only. The additional authenticated data is the first
+38 bytes of the file followed by its path in the vault, UTF-8, with `/` between
+segments on every platform; a path with `\` in it is refused, not converted.
+The zero byte keeps git from taking a file for text and changing its line
+endings.
+
+Somebody who can write to the vault repository but does not know the passphrase
+cannot make the tool accept:
+
+- a file moved or copied to another path, or one changed in any byte;
+- a header with another salt, iteration count or format version. A count below
+  210,000 or above 10,000,000 is refused before any key is derived, and a
+  `VaultFormat` given fewer `iterations` accepts those;
+- a new header beside the old files: with the header gone and encrypted files
+  left, nothing is read or written.
+
+They can still delete entries, and put back what the vault held earlier: an
+older version of a file at the same path, or the whole vault as it was. So can
+they copy the header and files of another vault that has the same passphrase,
+another branch included. Protect the branch against that.
+
+A wrong passphrase is reported as such, before App Store Connect is changed. It
+cannot be told apart from a header whose salt or count was altered, and the
+message says so. Once the header is accepted, a file that does not decrypt is
+reported as altered, damaged or moved.
+
+A vault of format 1, which kept a salt in every file and no header, is refused
+and left as it is. Decrypt it with the `xtask_ship` revision that wrote it and
+write the files into an empty branch, or point the vault at an empty branch and
+let `certsSync` with `readonly: false` create new certificates and profiles.
+
+When two machines create a vault at the same time, the second push is refused
+as a concurrent one. Run it again: it reads the header that was pushed first.
+
+A `CertVault` keeps what it has decrypted or written in memory for as long as
+the object lives, and nowhere else.
 
 ### fastlane match
 

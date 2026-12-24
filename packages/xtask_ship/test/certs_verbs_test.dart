@@ -238,13 +238,13 @@ void main() {
 
   late Directory root;
   late List<String> logs;
-  late Aes256GcmCipher fastCipher;
+  late VaultFormat fastFormat;
   final fixedNow = DateTime.utc(2026, 12);
 
   setUp(() {
     root = Directory.systemTemp.createTempSync('xtask_ship_certs_verbs_');
     logs = [];
-    fastCipher = Aes256GcmCipher(iterations: 500);
+    fastFormat = VaultFormat(iterations: 500);
   });
 
   tearDown(() {
@@ -325,7 +325,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'vault-passphrase',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       final certPath = CertVault.appleCertPath('distribution', 'CERT1');
@@ -406,7 +406,7 @@ void main() {
             ),
           ],
           exportDirectory: 'build/certs_out',
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: (_) async {
           httpCalled = true;
@@ -482,7 +482,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -496,7 +496,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('vault-passphrase'),
           exportDirectory: '/etc/evil_export',
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -510,7 +510,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'vault-passphrase',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       final certPath = CertVault.appleCertPath('distribution', 'CERT1');
@@ -597,7 +597,7 @@ void main() {
             ),
           ],
           exportDirectory: 'build/multi_profiles',
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -625,7 +625,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'vault-passphrase',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       final certPath = CertVault.appleCertPath('distribution', 'CERT1');
@@ -684,7 +684,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -709,7 +709,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -732,7 +732,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -747,7 +747,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'vault-passphrase',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       // Seed an undated cert alongside a dated cert: the dated cert MUST win.
@@ -827,7 +827,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: targets,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -873,7 +873,7 @@ void main() {
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: targets,
           exportDirectory: externalExportDir,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isMacOS: true),
@@ -890,7 +890,7 @@ void main() {
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: targets,
           exportDirectory: externalExportDir,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isWindows: true),
@@ -915,7 +915,7 @@ void main() {
           passphrase: const InlineSecret('vault-passphrase'),
           appleTargets: targets,
           exportDirectory: runnerExportDir,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isMacOS: true),
@@ -963,7 +963,7 @@ void main() {
                 teamId: 'TEAM999',
               ),
             ],
-            cipher: fastCipher,
+            format: fastFormat,
           ),
           transport: checkedAsc((request) async {
             ascRequests.add(request);
@@ -1093,7 +1093,7 @@ void main() {
         final vault = CertVault(
           backend: backend,
           passphrase: 'admin-vault-pass',
-          cipher: fastCipher,
+          format: fastFormat,
         );
         final certPath = CertVault.appleCertPath('distribution', 'NEWCERT1');
         final keyPath = CertVault.appleKeyPath('distribution', 'NEWCERT1');
@@ -1148,7 +1148,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'repair-pass',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       // Seed expired cert and stale profile in vault.
@@ -1216,7 +1216,7 @@ void main() {
               teamId: _teamA,
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -1307,8 +1307,24 @@ void main() {
       expect(syncCode, ExitCode.success);
       expect(deletedProfiles, ['OLDPROF']);
       // Stale expired cert entry must have been removed from the vault.
-      expect(await vault.readBytes(oldCertPath), isNull);
-      expect(await vault.readMetadata(oldCertPath), isNull);
+      // A vault answers from what it has read and written, not what another
+      // sync did to the files since.
+      expect(
+        await CertVault(
+          backend: backend,
+          passphrase: 'vault-passphrase',
+          format: fastFormat,
+        ).readBytes(oldCertPath),
+        isNull,
+      );
+      expect(
+        await CertVault(
+          backend: backend,
+          passphrase: 'vault-passphrase',
+          format: fastFormat,
+        ).readMetadata(oldCertPath),
+        isNull,
+      );
 
       // Running certsCheck after repair must exit 0!
       final checkCode = await checkCertificates(
@@ -1316,7 +1332,7 @@ void main() {
         CertCheckConfig.backend(
           backend: backend,
           passphrase: const InlineSecret('repair-pass'),
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1330,7 +1346,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'reuse-pass',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       final certPath = CertVault.appleCertPath('distribution', 'KEEP_CERT');
@@ -1392,7 +1408,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           if (request.method != 'GET') {
@@ -1474,7 +1490,7 @@ void main() {
               profileName: 'AppStore 2',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -1601,7 +1617,7 @@ void main() {
               profileName: 'AppStore',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -1744,7 +1760,7 @@ void main() {
               profileName: 'AppStore',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -1782,7 +1798,7 @@ void main() {
               profileName: 'AppStore',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           if (request.uri.path.endsWith('/bundleIds')) {
@@ -1836,7 +1852,7 @@ void main() {
               profileName: 'AppStore Missing',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           if (request.method != 'GET') {
@@ -1903,7 +1919,7 @@ void main() {
               profileName: 'AdHoc Valid',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           if (request.method != 'GET') {
@@ -1957,7 +1973,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'live-exp-pass',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       // Vault metadata falsely claims cert is valid into 2028, while live ASC
@@ -2009,7 +2025,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -2125,7 +2141,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'pass-check',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       // Seed a live, unexpired cert whose referenced p12PassPath is missing!
@@ -2189,7 +2205,7 @@ void main() {
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -2299,7 +2315,7 @@ void main() {
     CertVault vaultOn(VaultBackend backend) => CertVault(
       backend: backend,
       passphrase: 'team-pass',
-      cipher: fastCipher,
+      format: fastFormat,
     );
 
     String certPathOf(String id) => CertVault.appleCertPath('distribution', id);
@@ -2384,7 +2400,7 @@ void main() {
         ascApiKey: asc == null ? null : _testAscKey,
         appleTargets: targets,
         exportDirectory: exportDirectory,
-        cipher: fastCipher,
+        format: fastFormat,
       ),
       transport: asc,
       jwtSigner: _FakeEs256Signer(),
@@ -2397,6 +2413,25 @@ void main() {
       expect(await vault.readBytes(keyPathOf(id)), [2], reason: id);
       expect(await vault.readMetadata(certPathOf(id)), isNotNull, reason: id);
     }
+
+    test('a wrong passphrase is refused before App Store Connect is '
+        'changed', () async {
+      final backend = MemoryVaultBackend();
+      // Nothing of Apple's is saved, so nothing has to be read before a
+      // certificate is created.
+      await CertVault(
+        backend: backend,
+        passphrase: 'another-pass',
+        format: fastFormat,
+      ).writeBytes('android/keystores/a/upload.jks', Uint8List.fromList([1]));
+      final mutations = <String>[];
+
+      final code = await sync(backend, [target()], asc: _fakeAsc(mutations));
+
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+      expect(logs.join('\n'), contains('wrong passphrase'));
+    });
 
     test('keeps the certificate and key of another team', () async {
       final backend = MemoryVaultBackend();
@@ -2461,7 +2496,7 @@ void main() {
       );
 
       expect(code, ExitCode.success);
-      expect(await vault.readBytes(keyPathOf('REVOKED')), isNull);
+      expect(await vaultOn(backend).readBytes(keyPathOf('REVOKED')), isNull);
     });
 
     test('refuses a teamId that is not the team of the API key before '
@@ -2635,7 +2670,7 @@ void main() {
 
       expect(code, ExitCode.success);
       expect(mutations, ['POST profiles']);
-      final saved = await vault.readMetadata(profilePath);
+      final saved = await vaultOn(backend).readMetadata(profilePath);
       expect(saved?.displayName, 'B AppStore');
     });
 
@@ -2678,7 +2713,7 @@ void main() {
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: [target()],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: _fakeAsc(mutations),
         jwtSigner: _FakeEs256Signer(),
@@ -2772,7 +2807,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'check-pass',
-        cipher: fastCipher,
+        format: fastFormat,
       );
       for (final MapEntry(key: id, value: teamId) in certs.entries) {
         await vault.writeMetadata(
@@ -2795,7 +2830,7 @@ void main() {
           backend: backend,
           passphrase: const InlineSecret('check-pass'),
           appleTargets: targets,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2857,7 +2892,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'check-pass',
-        cipher: fastCipher,
+        format: fastFormat,
       );
 
       await vault.writeMetadata(
@@ -2899,7 +2934,7 @@ void main() {
         CertCheckConfig.backend(
           backend: backend,
           passphrase: const InlineSecret('check-pass'),
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2927,7 +2962,7 @@ void main() {
         CertCheckConfig.backend(
           backend: backend,
           passphrase: const InlineSecret('check-pass'),
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         now: () => fixedNow,
         host: ShipHost.fake(isLinux: true),
@@ -2948,7 +2983,7 @@ void main() {
           passphrase: const InlineSecret('check-pass'),
           ascApiKey: _testAscKey,
           auditWholeTeam: true,
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           if (request.uri.path.endsWith('/certificates')) {
@@ -3063,7 +3098,7 @@ void main() {
               ),
             ],
             auditWholeTeam: wholeTeam,
-            cipher: fastCipher,
+            format: fastFormat,
           ),
           transport: checkedAsc(transport),
           jwtSigner: _FakeEs256Signer(),
@@ -3415,7 +3450,7 @@ udid,name,platform
           ),
         ],
         exportDirectory: exportDirectory,
-        cipher: fastCipher,
+        format: fastFormat,
       ),
       host: ShipHost.fake(isLinux: true),
     );
@@ -3487,7 +3522,7 @@ udid,name,platform
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -3529,7 +3564,7 @@ udid,name,platform
       final seededVault = CertVault(
         backend: rawBackend,
         passphrase: 'pw',
-        cipher: fastCipher,
+        format: fastFormat,
       );
       const certPath = 'apple/certs/distribution/C_VALID.cer';
       await seededVault.writeBytes(certPath, Uint8List.fromList([1, 2, 3]));
@@ -3574,7 +3609,7 @@ udid,name,platform
               profileName: 'AppStore com.example.app',
             ),
           ],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: checkedAsc((request) async {
           final path = request.uri.path;
@@ -3652,7 +3687,7 @@ udid,name,platform
         final vault = CertVault(
           backend: backend,
           passphrase: 'pw',
-          cipher: fastCipher,
+          format: fastFormat,
         );
         for (final (id, exp) in [
           ('OLD_1', DateTime.utc(2024)),
@@ -3692,7 +3727,7 @@ udid,name,platform
                 teamId: _teamA,
               ),
             ],
-            cipher: fastCipher,
+            format: fastFormat,
           ),
           transport: checkedAsc((request) async {
             final path = request.uri.path;
@@ -3815,7 +3850,7 @@ udid,name,platform
           readonly: false,
           ascApiKey: _testAscKey,
           appleTargets: const [target],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: unavailableAsc(),
         jwtSigner: _FakeEs256Signer(),
@@ -3834,7 +3869,7 @@ udid,name,platform
           passphrase: const InlineSecret('pw-vault'),
           ascApiKey: _testAscKey,
           appleTargets: const [target],
-          cipher: fastCipher,
+          format: fastFormat,
         ),
         transport: unavailableAsc(),
         jwtSigner: _FakeEs256Signer(),

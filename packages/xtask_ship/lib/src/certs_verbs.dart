@@ -106,7 +106,7 @@ final class CertSyncConfig {
     this.warnBeforeExpiry = const Duration(days: 30),
     this.exportDirectory,
     this.p12ExportPassword,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
@@ -122,7 +122,7 @@ final class CertSyncConfig {
     this.warnBeforeExpiry = const Duration(days: 30),
     this.exportDirectory,
     this.p12ExportPassword,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
@@ -138,7 +138,7 @@ final class CertSyncConfig {
     this.warnBeforeExpiry = const Duration(days: 30),
     this.exportDirectory,
     this.p12ExportPassword,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
     this.commitMessage =
         'chore(certs): sync Apple certificates and provisioning profiles',
@@ -178,8 +178,8 @@ final class CertSyncConfig {
   /// [generateSecurePassword] and stored encrypted alongside the `.p12` entry.
   final SecretSource? p12ExportPassword;
 
-  /// Optional custom [VaultCipher] (defaults to [Aes256GcmCipher]).
-  final VaultCipher? cipher;
+  /// Optional custom [VaultFormat] of the vault's files.
+  final VaultFormat? format;
 
   /// Optional custom Fastlane `match` compatibility cipher.
   final VaultCipher? fastlaneCompatCipher;
@@ -199,7 +199,7 @@ final class CertCheckConfig {
     this.appleTargets = const [],
     this.auditWholeTeam = false,
     this.platform,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
   });
 
@@ -212,7 +212,7 @@ final class CertCheckConfig {
     this.appleTargets = const [],
     this.auditWholeTeam = false,
     this.platform,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
   }) : vault = GitCertVaultSource(gitVault);
 
@@ -225,7 +225,7 @@ final class CertCheckConfig {
     this.appleTargets = const [],
     this.auditWholeTeam = false,
     this.platform,
-    this.cipher,
+    this.format,
     this.fastlaneCompatCipher,
   }) : vault = BackendCertVaultSource(backend);
 
@@ -261,8 +261,8 @@ final class CertCheckConfig {
   /// Optional platform filter (`apple`, `android`, or `windows`).
   final VaultPlatform? platform;
 
-  /// Optional custom [VaultCipher] (defaults to [Aes256GcmCipher]).
-  final VaultCipher? cipher;
+  /// Optional custom [VaultFormat] of the vault's files.
+  final VaultFormat? format;
 
   /// Optional custom Fastlane `match` compatibility cipher.
   final VaultCipher? fastlaneCompatCipher;
@@ -474,7 +474,7 @@ Future<int> syncCertificates(
         final vault = CertVault(
           backend: backend,
           passphrase: passphrase,
-          cipher: config.cipher,
+          format: config.format,
           fastlaneCompatCipher: config.fastlaneCompatCipher,
         );
 
@@ -494,6 +494,10 @@ Future<int> syncCertificates(
           context.log('no Apple targets configured; nothing to sync');
           return ExitCode.success;
         }
+
+        // Before App Store Connect is changed: a certificate that the vault
+        // then refuses to store would have to be revoked.
+        await vault.verifyPassphrase();
 
         return withAscClient<int>(
           context,
@@ -1493,7 +1497,7 @@ Future<int> checkCertificates(
         final vault = CertVault(
           backend: backend,
           passphrase: passphrase,
-          cipher: config.cipher,
+          format: config.format,
           fastlaneCompatCipher: config.fastlaneCompatCipher,
         );
         final report = await vault.auditExpirations(

@@ -359,93 +359,203 @@ void main() {
     });
   });
 
-  group('Aes256GcmCipher vault envelope', () {
-    test('round-trips empty and arbitrary payloads and validates envelope', () {
-      final cipher = Aes256GcmCipher(iterations: 1000, random: Random(42));
-      const passphrase = 'correct-horse-battery-staple';
+  group('HKDF-SHA256, RFC 5869 Appendix A', () {
+    Uint8List range(int from, int to) =>
+        Uint8List.fromList([for (var i = from; i <= to; i++) i]);
+    void check(
+      Uint8List ikm,
+      Uint8List salt,
+      Uint8List info,
+      String okm,
+    ) => expect(
+      _bytesToHex(
+        hkdfSha256(ikm: ikm, salt: salt, info: info, length: okm.length ~/ 2),
+      ),
+      okm,
+    );
+    final ikm22 = Uint8List(22)..fillRange(0, 22, 0x0b);
 
+    test('case 1: basic', () {
+      check(
+        ikm22,
+        range(0x00, 0x0c),
+        range(0xf0, 0xf9),
+        '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf'
+        '34007208d5b887185865',
+      );
+    });
+
+    test('case 2: longer inputs and outputs', () {
+      check(
+        range(0x00, 0x4f),
+        range(0x60, 0xaf),
+        range(0xb0, 0xff),
+        'b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c'
+        '59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71'
+        'cc30c58179ec3e87c14c01d5c1f3434f1d87',
+      );
+    });
+
+    test('case 3: no salt and no info', () {
+      check(
+        ikm22,
+        Uint8List(0),
+        Uint8List(0),
+        '8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d'
+        '9d201395faa4b61a96c8',
+      );
+    });
+
+    test('refuses a length HKDF cannot give', () {
+      for (final length in [0, 255 * 32 + 1]) {
+        expect(
+          () => hkdfSha256(
+            ikm: ikm22,
+            salt: Uint8List(0),
+            info: Uint8List(0),
+            length: length,
+          ),
+          throwsArgumentError,
+        );
+      }
+    });
+  });
+
+  group('VaultFormat', () {
+    const passphrase = 'SUPER_SECRET_PASSPHRASE_999';
+    final plaintext = Uint8List.fromList(utf8.encode('PRIVATE_KEY_MATERIAL'));
+    Matcher refused(String text) => throwsA(
+      isA<CryptoException>()
+          .having((e) => e.message, 'message', contains(text))
+          .having((e) => e.message, 'message', isNot(contains(passphrase))),
+    );
+
+    test('a file opens under the header of its vault and at its path', () {
+      final format = VaultFormat(iterations: 500, random: Random(42));
+      final (header, key) = format.createKey(passphrase);
+      final opened = format.openKey(header, passphrase);
       for (final data in <Uint8List>[
         Uint8List(0),
-        Uint8List.fromList(utf8.encode('hello xtask_ship')),
+        plaintext,
         Uint8List.fromList(List<int>.generate(4099, (i) => (i * 37) & 0xff)),
       ]) {
-        final sealed = cipher.encrypt(data, passphrase);
+        final sealed = key.seal(data, 'apple/a.cer');
         expect(ascii.decode(sealed.sublist(0, 4)), 'XSHP');
-        expect(sealed[4], Aes256GcmCipher.formatVersion);
-        expect(sealed.length, 53 + data.length);
-        expect(cipher.decrypt(sealed, passphrase), data);
+        expect(VaultFormat.fileVersion(sealed), VaultFormat.version);
+        // git takes a file without a NUL byte for text.
+        expect(sealed.take(8), contains(0));
+        expect(sealed.length, 54 + data.length);
+        expect(opened.open(sealed, 'apple/a.cer'), data);
       }
-
-      // Fresh random salt & nonce produce distinct ciphertexts.
-      final pt = Uint8List.fromList(utf8.encode('same input'));
-      final c1 = cipher.encrypt(pt, passphrase);
-      final c2 = cipher.encrypt(pt, passphrase);
-      expect(c1, isNot(equals(c2)));
-      expect(cipher.decrypt(c1, passphrase), pt);
-      expect(cipher.decrypt(c2, passphrase), pt);
+      expect(header, contains(0));
+      expect('$key', isNot(contains(passphrase)));
     });
 
-    test('round-trips with default 210,000 iterations', () {
-      final cipher = Aes256GcmCipher();
-      final pt = Uint8List.fromList(utf8.encode('production vault secret'));
-      final enc = cipher.encrypt(pt, 'vault-passphrase');
-      expect(cipher.decrypt(enc, 'vault-passphrase'), pt);
+    test('the default count is written into the header and read back', () {
+      final format = VaultFormat();
+      final (header, key) = format.createKey(passphrase);
+      expect(header.sublist(5, 9), [0, 0x03, 0x34, 0x50]);
+      final sealed = key.seal(plaintext, 'a');
+      expect(
+        VaultFormat().openKey(header, passphrase).open(sealed, 'a'),
+        plaintext,
+      );
     });
 
-    test('rejects wrong passphrase, tampered header, tampered tag without '
-        'leaking secrets', () {
-      final cipher = Aes256GcmCipher(iterations: 500, random: Random(7));
-      const passphrase = 'SUPER_SECRET_PASSPHRASE_999';
-      final pt = Uint8List.fromList(utf8.encode('PRIVATE_KEY_MATERIAL'));
-      final sealed = cipher.encrypt(pt, passphrase);
+    test('two writes of one file share neither salt nor ciphertext', () {
+      final (_, key) = VaultFormat(iterations: 1).createKey(passphrase);
+      final first = key.seal(plaintext, 'a');
+      final second = key.seal(plaintext, 'a');
+      expect(first.sublist(6, 38), isNot(second.sublist(6, 38)));
+      expect(first.sublist(38), isNot(second.sublist(38)));
+    });
 
-      // Wrong passphrase
-      try {
-        cipher.decrypt(sealed, 'WRONG_PASSPHRASE_888');
-        fail('expected CryptoException');
-      } on CryptoException catch (e) {
-        expect(e.toString(), isNot(contains(passphrase)));
-        expect(e.toString(), isNot(contains('WRONG_PASSPHRASE_888')));
-        expect(e.toString(), isNot(contains('PRIVATE_KEY_MATERIAL')));
+    test('a file altered or moved is refused, and the passphrase is not '
+        'blamed', () {
+      final (_, key) = VaultFormat(iterations: 1).createKey(passphrase);
+      final sealed = key.seal(plaintext, 'apple/a.cer');
+      expect(
+        () => key.open(sealed, 'apple/b.cer'),
+        refused('moved here from another path'),
+      );
+      for (final at in [6, 40, sealed.length - 1]) {
+        final altered = Uint8List.fromList(sealed)..[at] ^= 0x01;
+        expect(
+          () => key.open(altered, 'apple/a.cer'),
+          refused('passphrase is right'),
+        );
       }
+      expect(
+        () => key.open(sealed.sublist(0, 40), 'apple/a.cer'),
+        refused('not a whole file'),
+      );
+    });
 
-      // Tampered tag
-      final tamperedTag = Uint8List.fromList(sealed)
-        ..[sealed.length - 1] ^= 0x01;
+    test('a wrong passphrase and an altered header are refused', () {
+      final format = VaultFormat(iterations: 500, random: Random(7));
+      final (header, _) = format.createKey(passphrase);
       expect(
-        () => cipher.decrypt(tamperedTag, passphrase),
-        throwsA(isA<CryptoException>()),
+        () => format.openKey(header, 'WRONG_PASSPHRASE_888'),
+        refused('wrong passphrase'),
       );
+      // The count, the salt and the MAC.
+      for (final at in [8, 9, 40, 41, 72]) {
+        final altered = Uint8List.fromList(header)..[at] ^= 0x01;
+        expect(
+          () => format.openKey(altered, passphrase),
+          throwsA(isA<CryptoException>()),
+          reason: 'byte $at',
+        );
+      }
+    });
 
-      // Tampered ciphertext body
-      final tamperedBody = Uint8List.fromList(sealed)..[40] ^= 0x04;
-      expect(
-        () => cipher.decrypt(tamperedBody, passphrase),
-        throwsA(isA<CryptoException>()),
+    test('a header of another format or size, or asking for too few or too '
+        'many iterations, is refused before anything is derived', () {
+      var derivations = 0;
+      final format = VaultFormat(
+        deriveMasterKey:
+            (password, salt, {required iterations, required keyLength}) {
+              derivations++;
+              return Uint8List(keyLength);
+            },
       );
-
-      // Tampered iterations / nonce / salt in header (authenticated via AAD)
-      final tamperedNonce = Uint8List.fromList(sealed)..[30] ^= 0x01;
-      expect(
-        () => cipher.decrypt(tamperedNonce, passphrase),
-        throwsA(isA<CryptoException>()),
-      );
-
-      // Bad magic / version / truncated
-      final badMagic = Uint8List.fromList(sealed)..[0] = 0x00;
-      expect(
-        () => cipher.decrypt(badMagic, passphrase),
-        throwsA(isA<CryptoException>()),
-      );
-      final badVersion = Uint8List.fromList(sealed)..[4] = 99;
-      expect(
-        () => cipher.decrypt(badVersion, passphrase),
-        throwsA(isA<CryptoException>()),
-      );
-      expect(
-        () => cipher.decrypt(sealed.sublist(0, 20), passphrase),
-        throwsA(isA<CryptoException>()),
-      );
+      final (header, _) = format.createKey(passphrase);
+      derivations = 0;
+      Uint8List asking(int count) =>
+          Uint8List.fromList(header)..buffer.asByteData().setUint32(5, count);
+      for (final count in [0, 1, VaultFormat.defaultIterations - 1]) {
+        expect(
+          () => format.openKey(asking(count), passphrase),
+          refused('$count PBKDF2 iterations'),
+        );
+      }
+      for (final count in [VaultFormat.maxIterations + 1, 0xffffffff]) {
+        expect(
+          () => format.openKey(asking(count), passphrase),
+          refused('$count PBKDF2 iterations'),
+        );
+      }
+      for (final version in [1, 3]) {
+        expect(
+          () => format.openKey(
+            Uint8List.fromList(header)..[4] = version,
+            passphrase,
+          ),
+          refused('vault format $version'),
+        );
+      }
+      for (final damaged in [
+        Uint8List(0),
+        header.sublist(0, 40),
+        Uint8List.fromList([...header, 0]),
+        Uint8List.fromList(header)..[0] = 0,
+      ]) {
+        expect(
+          () => format.openKey(damaged, passphrase),
+          refused('damaged'),
+        );
+      }
+      expect(derivations, 0);
     });
   });
 
@@ -811,19 +921,10 @@ void main() {
         throwsArgumentError,
       );
 
-      // Aes256GcmCipher iteration constructor bounds
-      expect(() => Aes256GcmCipher(iterations: 0), throwsArgumentError);
-      expect(() => Aes256GcmCipher(iterations: -5), throwsArgumentError);
-      expect(
-        () => Aes256GcmCipher(
-          iterations: Aes256GcmCipher.maxDecryptIterations + 1,
-        ),
-        throwsArgumentError,
-      );
-      expect(
-        () => Aes256GcmCipher(iterations: 0x100000000),
-        throwsArgumentError,
-      );
+      // VaultFormat iteration constructor bounds
+      for (final count in [0, -5, VaultFormat.maxIterations + 1]) {
+        expect(() => VaultFormat(iterations: count), throwsArgumentError);
+      }
 
       // rs256Verify returns false instead of throwing on invalid modulus/exp
       final dummySig = Uint8List(256);

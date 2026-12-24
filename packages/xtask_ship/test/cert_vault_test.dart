@@ -283,11 +283,11 @@ void main() {
       () async {
         final backend = MemoryVaultBackend();
         const passphrase = 'correct-horse-battery-staple';
-        final cipher = Aes256GcmCipher(iterations: 1000);
+        final format = VaultFormat(iterations: 1000);
         final vault = CertVault(
           backend: backend,
           passphrase: passphrase,
-          cipher: cipher,
+          format: format,
         );
 
         expect('$vault', isNot(contains(passphrase)));
@@ -302,7 +302,7 @@ void main() {
         // Stored bytes must use the XSHP envelope and never contain plaintext.
         final rawEncrypted = await backend.readEncrypted(path);
         expect(rawEncrypted, isNotNull);
-        expect(rawEncrypted!.sublist(0, 4), Aes256GcmCipher.magic);
+        expect(rawEncrypted!.sublist(0, 4), VaultFormat.fileMagic);
         expect(
           utf8.decode(rawEncrypted, allowMalformed: true),
           isNot(contains('my-jks-payload')),
@@ -316,7 +316,7 @@ void main() {
         final wrongVault = CertVault(
           backend: backend,
           passphrase: 'wrong-passphrase-value',
-          cipher: cipher,
+          format: format,
         );
         await expectLater(
           () => wrongVault.readBytes(path),
@@ -336,18 +336,208 @@ void main() {
         tampered[tampered.length - 1] ^= 0xff;
         await backend.writeEncrypted(path, tampered);
         await expectLater(
-          () => vault.readBytes(path),
+          () => CertVault(
+            backend: backend,
+            passphrase: passphrase,
+            format: format,
+          ).readBytes(path),
           throwsA(isA<ShipException>()),
         );
       },
     );
+
+    test('one PBKDF2 for a vault, however many files and calls', () async {
+      var derivations = 0;
+      VaultFormat counting() => VaultFormat(
+        iterations: 1,
+        deriveMasterKey:
+            (password, salt, {required iterations, required keyLength}) {
+              derivations++;
+              return pbkdf2HmacSha256(
+                password,
+                salt,
+                iterations: iterations,
+                keyLength: keyLength,
+              );
+            },
+      );
+      final backend = MemoryVaultBackend();
+      final paths = [for (var i = 0; i < 10; i++) 'apple/certs/d/$i.cer'];
+      final writer = CertVault(
+        backend: backend,
+        passphrase: 'p',
+        format: counting(),
+      );
+      // At once, into a vault without a header yet.
+      await Future.wait([
+        for (final path in paths)
+          writer.writeBytes(path, Uint8List.fromList([1])),
+      ]);
+      expect(derivations, 1);
+
+      derivations = 0;
+      final reader = CertVault(
+        backend: backend,
+        passphrase: 'p',
+        format: counting(),
+      );
+      await reader.verifyPassphrase();
+      await Future.wait([for (final path in paths) reader.readBytes(path)]);
+      await reader.writeBytes(paths.first, Uint8List.fromList([2]));
+      expect(derivations, 1);
+    });
+
+    test('swapped files are refused, and so are swapped metadata', () async {
+      final backend = MemoryVaultBackend();
+      CertVault open() => CertVault(
+        backend: backend,
+        passphrase: 'p',
+        format: VaultFormat(iterations: 1),
+      );
+      final writer = open();
+      const a = 'apple/certs/d/a.cer';
+      const b = 'apple/certs/d/b.cer';
+      for (final path in [a, b]) {
+        await writer.writeBytes(path, Uint8List.fromList(utf8.encode(path)));
+        await writer.writeBytes(
+          '$path.meta.json',
+          Uint8List.fromList(utf8.encode(path)),
+        );
+      }
+      for (final suffix in ['', '.meta.json']) {
+        await backend.writeEncrypted(
+          '$a$suffix',
+          (await backend.readEncrypted('$b$suffix'))!,
+        );
+        await expectLater(
+          () => open().readBytes('$a$suffix'),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+                .having((e) => e.message, 'message', contains('another path')),
+          ),
+        );
+      }
+    });
+
+    test('an altered, weakened or missing header is refused for reads and '
+        'writes alike', () async {
+      final backend = MemoryVaultBackend();
+      CertVault open([String passphrase = 'p']) => CertVault(
+        backend: backend,
+        passphrase: passphrase,
+        format: VaultFormat(iterations: 500),
+      );
+      const path = 'apple/certs/d/a.cer';
+      await open().writeBytes(path, Uint8List.fromList([1]));
+      final header = (await backend.readEncrypted(VaultFormat.headerPath))!;
+      final stored = backend.entries;
+
+      Future<void> refused(String text, [String passphrase = 'p']) async {
+        final matcher = throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having((e) => e.message, 'message', contains(text)),
+        );
+        await expectLater(open(passphrase).verifyPassphrase, matcher);
+        await expectLater(() => open(passphrase).readBytes(path), matcher);
+        await expectLater(
+          () => open(passphrase).writeBytes(
+            'apple/certs/d/new.cer',
+            Uint8List.fromList([2]),
+          ),
+          matcher,
+        );
+        await expectLater(open(passphrase).listMetadata(), completes);
+      }
+
+      await refused('wrong passphrase', 'not-p');
+      // Salt.
+      await backend.writeEncrypted(
+        VaultFormat.headerPath,
+        Uint8List.fromList(header)..[9] ^= 1,
+      );
+      await refused('header was altered');
+      await backend.writeEncrypted(
+        VaultFormat.headerPath,
+        Uint8List.fromList(header)..buffer.asByteData().setUint32(5, 499),
+      );
+      await refused('499 PBKDF2 iterations');
+      await backend.writeEncrypted(
+        VaultFormat.headerPath,
+        Uint8List.fromList(header)..[4] = 3,
+      );
+      await refused('vault format 3');
+      await backend.delete(VaultFormat.headerPath);
+      await refused('is missing');
+      expect(backend.entries.keys, [path]);
+      expect(backend.entries[path], stored[path]);
+    });
+
+    test('a format 1 vault is named, and nothing is written into it', () async {
+      // One file of format 1: magic, version, iterations, salt, nonce, data.
+      final old = Uint8List(60)
+        ..setRange(0, 4, VaultFormat.fileMagic)
+        ..[4] = 1;
+      const path = 'apple/certs/d/a.cer';
+      final backend = MemoryVaultBackend(initialEntries: {path: old});
+      CertVault open() => CertVault(backend: backend, passphrase: 'p');
+      final matcher = throwsA(
+        isA<ShipException>()
+            .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+            .having((e) => e.message, 'message', contains('vault format 1'))
+            .having((e) => e.message, 'message', isNot(contains('damaged'))),
+      );
+      await expectLater(() => open().readBytes(path), matcher);
+      await expectLater(open().verifyPassphrase, matcher);
+      await expectLater(
+        () => open().writeBytes('b', Uint8List.fromList([1])),
+        matcher,
+      );
+      expect(backend.entries.keys, [path]);
+    });
+
+    test('what was decrypted or written is not read again, and follows '
+        'writes and deletes', () async {
+      final backend = MemoryVaultBackend();
+      CertVault open() => CertVault(
+        backend: backend,
+        passphrase: 'p',
+        format: VaultFormat(iterations: 1),
+      );
+      final vault = open();
+      final source = Uint8List.fromList([1]);
+      await vault.writeBytes('a', source);
+      await open().readBytes('a');
+      final reader = open();
+      (await reader.readBytes('a'))![0] = 9;
+      source[0] = 9;
+      await backend.delete('a');
+      expect(await reader.readBytes('a'), [1]);
+      expect(await vault.readBytes('a'), [1]);
+
+      await vault.writeBytes('a', Uint8List.fromList([2]));
+      expect(await vault.readBytes('a'), [2]);
+      await vault.deleteEntry('a');
+      expect(await vault.readBytes('a'), isNull);
+    });
+
+    test('the header is not an entry', () async {
+      final vault = CertVault(backend: MemoryVaultBackend(), passphrase: 'p');
+      for (final act in <Future<void> Function()>[
+        () => vault.writeBytes(VaultFormat.headerPath, Uint8List(1)),
+        () => vault.deleteEntry('XTASK_VAULT.HEADER'),
+      ]) {
+        await expectLater(act, throwsA(isA<ShipException>()));
+      }
+    });
 
     test('metadata CRUD, platform filtering, and deleteEntry', () async {
       final backend = MemoryVaultBackend();
       final vault = CertVault(
         backend: backend,
         passphrase: 'vault-pass',
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
 
       final applePath = CertVault.appleCertPath('distribution', 'A1');
@@ -534,7 +724,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: passphrase,
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
 
       expect(await vault.readFastlaneMatchEntry(v2Path), v2Bytes);
@@ -551,7 +741,7 @@ void main() {
       final wrongVault = CertVault(
         backend: backend,
         passphrase: 'wrong-match-pass',
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
       for (final entryPath in [v2Path, v2RawPath, cerPath, profilePath]) {
         await expectLater(
@@ -664,7 +854,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: passphrase,
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
       expect(await vault.readFastlaneMatchEntry(entryPath), genuineDer);
 
@@ -688,7 +878,7 @@ void main() {
       final wrongVault = CertVault(
         backend: backend,
         passphrase: collidingWrongPass!,
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
       await expectLater(
         () => wrongVault.readFastlaneMatchEntry(entryPath),
@@ -708,7 +898,7 @@ void main() {
       final vault = CertVault(
         backend: backend,
         passphrase: 'audit-pass',
-        cipher: Aes256GcmCipher(iterations: 500),
+        format: VaultFormat(iterations: 500),
       );
       final fixedNow = DateTime.utc(2026, 12);
 
@@ -968,6 +1158,87 @@ void main() {
             isNot(contains('vault-token-value')),
           ),
     );
+
+    test('of two machines that create the vault at once, one is refused, and '
+        'its next run uses the header that won', () async {
+      final ctx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async {
+              final result = await Process.run(
+                argv.first,
+                argv.sublist(1),
+                workingDirectory: workingDirectory,
+                environment: {
+                  ...?env,
+                  'GIT_CONFIG_GLOBAL': gitConfig.path,
+                  'GIT_CONFIG_NOSYSTEM': '1',
+                },
+              );
+              return (
+                exitCode: result.exitCode,
+                stdout: result.stdout as String,
+                stderr: result.stderr as String,
+              );
+            },
+      );
+      Future<List<int>> onMachine(
+        String file, {
+        Future<void> Function()? meanwhile,
+      }) => withGitVault(
+        ctx,
+        GitVaultConfig(repositoryUrl: url, readonly: false),
+        (backend) async {
+          final vault = CertVault(
+            backend: backend,
+            passphrase: 'p',
+            format: VaultFormat(iterations: 1),
+          );
+          await vault.writeBytes(file, Uint8List.fromList(utf8.encode(file)));
+          await meanwhile?.call();
+          await vault.backend.commitAndPush(file);
+          return (await backend.readEncrypted(VaultFormat.headerPath))!;
+        },
+        host: ShipHost.fake(isLinux: true),
+      );
+
+      late List<int> winner;
+      await expectLater(
+        () => onMachine(
+          'second',
+          meanwhile: () async => winner = await onMachine('first'),
+        ),
+        throwsA(
+          isA<ShipException>().having(
+            (e) => e.message,
+            'message',
+            contains('concurrent push conflict'),
+          ),
+        ),
+      );
+      expect(await onMachine('second'), winner);
+      await withGitVault(
+        ctx,
+        GitVaultConfig(repositoryUrl: url),
+        (backend) async {
+          final vault = CertVault(
+            backend: backend,
+            passphrase: 'p',
+            format: VaultFormat(iterations: 1),
+          );
+          expect(await vault.readBytes('first'), utf8.encode('first'));
+          expect(await vault.readBytes('second'), utf8.encode('second'));
+        },
+        host: ShipHost.fake(isLinux: true),
+      );
+    });
 
     test('takes it for pushed when the remote has the commit', () async {
       final commands = await push((real) async {
