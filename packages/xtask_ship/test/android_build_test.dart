@@ -1150,10 +1150,14 @@ void main() {
     /// Signing files, as the environment of the build named them.
     late List<String> scratchFiles;
 
+    /// How often a signing file was locked down to its owner.
+    late int locked;
+
     setUp(() {
       events = [];
       builds = [];
       scratchFiles = [];
+      locked = 0;
       File(
         p.join(root.path, 'pubspec.yaml'),
       ).writeAsStringSync('name: shop\nversion: 1.2.3+4\n');
@@ -1218,6 +1222,7 @@ void main() {
             stdin,
           }) async {
             if (argv.first == 'chmod') {
+              locked++;
               return ExitCode.success;
             }
             events.add('run ${argv.first}');
@@ -1433,6 +1438,38 @@ void main() {
         );
       });
 
+      test('an $kind that is no archive is refused before its signature is '
+          'checked, unless the check is off', () async {
+        File(p.join(root.path, 'broken.$extension')).writeAsStringSync('no');
+        Future<AndroidBuildResult> broken({required bool verifyArtifact}) =>
+            kind == 'apk'
+            ? buildAndroidApk(
+                tracing(),
+                app(),
+                verifyArtifact: verifyArtifact,
+                verifySignature: true,
+                outputPath: 'broken.apk',
+                host: ShipHost.fake(isLinux: true),
+              )
+            : buildAndroidBundle(
+                tracing(),
+                app(),
+                verifyArtifact: verifyArtifact,
+                verifySignature: true,
+                outputPath: 'broken.aab',
+                host: ShipHost.fake(isLinux: true),
+              );
+
+        await expectLater(
+          broken(verifyArtifact: true),
+          refusal('is not a valid ZIP archive'),
+        );
+        expect(events, ['locate flutter', 'run flutter']);
+
+        expect((await broken(verifyArtifact: false)).verified, isFalse);
+        expect(events.last, endsWith('broken.$extension'));
+      });
+
       test('what the $kind build refuses first', () async {
         const both = AppVersion(versionName: '1.0.0', buildNumber: 1);
         const bad = FlutterBuildOptions(obfuscate: true);
@@ -1491,7 +1528,7 @@ void main() {
             app(projectDir: 'nowhere'),
             buildNumber: number,
           ),
-          refusal('nowhere'),
+          refusal('project directory `nowhere` does not exist'),
         );
         expect(events, isEmpty);
 
@@ -1603,7 +1640,7 @@ void main() {
                 verifyKeystore: false,
                 verifySignature: true,
                 outputPath: 'custom.apk',
-                host: ShipHost.fake(isLinux: true),
+                host: ShipHost.fake(isWindows: true),
               )
             : androidBuildBundle(
                 app(keystore: signing()),
@@ -1612,10 +1649,11 @@ void main() {
                 verifyKeystore: false,
                 verifySignature: true,
                 outputPath: 'custom.aab',
-                host: ShipHost.fake(isLinux: true),
+                host: ShipHost.fake(isWindows: true),
               );
 
         expect(await verb(tracing()), ExitCode.success);
+        expect(locked, 0);
         expect(events.where((e) => e == 'keytool'), isEmpty);
         expect(events.last, endsWith('custom.$extension'));
         expect(builds.single.argv, [
