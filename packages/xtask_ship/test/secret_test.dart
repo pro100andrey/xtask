@@ -654,7 +654,7 @@ void main() {
     });
   });
 
-  group('_internal shared helpers', () {
+  group('shared helpers', () {
     test('redactSecrets redacts longest-first and multi-line PEM lines', () {
       const pem =
           '-----BEGIN PRIVATE KEY-----\n'
