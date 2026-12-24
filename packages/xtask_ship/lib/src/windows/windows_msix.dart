@@ -348,13 +348,11 @@ Future<File> buildWindowsMsix(
       }
     }, prefix: 'xtask_msix_');
   } else {
-    final dartPath = context.which('dart') ?? context.which('dart.exe');
-    if (dartPath == null || dartPath.isEmpty) {
-      throw const ShipException(
-        '`dart` not found on PATH; required for `dart run msix:create`',
-        exitCode: ExitCode.missingTool,
-      );
-    }
+    final dartPath = ensureToolAvailable(
+      context,
+      'dart',
+      installHint: 'it runs `dart run msix:create`',
+    );
 
     if (shouldRunFlutter) {
       await _runFlutterBuildWindows(
@@ -512,13 +510,11 @@ Future<void> _runFlutterBuildWindows(
   required AppVersion version,
   required FlutterBuildOptions options,
 }) async {
-  final flutterPath = context.which('flutter') ?? context.which('flutter.bat');
-  if (flutterPath == null || flutterPath.isEmpty) {
-    throw const ShipException(
-      '`flutter` not found on PATH',
-      exitCode: ExitCode.missingTool,
-    );
-  }
+  final flutterPath = ensureToolAvailable(
+    context,
+    'flutter',
+    installHint: 'install the Flutter SDK and add it to PATH',
+  );
   final argv = <String>[
     flutterPath,
     'build',

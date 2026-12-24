@@ -971,6 +971,40 @@ void main() {
       expect(await verb(ctx), ExitCode.missingTool);
     });
 
+    for (final (tool, packagingTool) in const [
+      ('dart', MsixPackagingTool.dartMsix),
+      ('flutter', MsixPackagingTool.makeAppx),
+    ]) {
+      test('a `$tool` that is not on PATH is ExitCode.missingTool', () async {
+        writeBinaryName('my_app');
+        final ctx = makeContext(
+          tools: {'MakeAppx.exe': r'C:\Kits\MakeAppx.exe'},
+        );
+
+        await expectLater(
+          buildWindowsMsix(
+            ctx,
+            config: dartMsixConfig,
+            outputPath: p.join(root.path, 'out.msix'),
+            version: const AppVersion(versionName: '1.0.0', buildNumber: 1),
+            runFlutterBuild: true,
+            packagingTool: packagingTool,
+            host: winHost,
+            kitsRoot: kitsRoot,
+          ),
+          throwsA(
+            isA<ShipException>()
+                .having((e) => e.exitCode, 'exitCode', ExitCode.missingTool)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(contains('`$tool`'), contains('not found on PATH')),
+                ),
+          ),
+        );
+      });
+    }
+
     test(
       'refuses before MakeAppx when the manifest logo is not staged, naming '
       'the file and config field',
