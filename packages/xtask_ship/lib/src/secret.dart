@@ -14,7 +14,7 @@ import 'package:xtask/xtask.dart';
 
 import 'common/errors.dart';
 import 'common/paths.dart';
-import 'common/process.dart';
+import 'common/private_file.dart';
 import 'common/redaction.dart';
 import 'platform.dart';
 
@@ -176,12 +176,9 @@ Future<String> resolveSecretString(
 /// Materializes [source] into a flat file named [fileName] inside [scratchDir].
 ///
 /// Validates that [fileName] is a flat file name without path separators (`/`,
-/// `\`), `..`, line breaks, or NUL bytes. On POSIX hosts (all non-Windows
-/// hosts), stages the file inside a private `0700` temporary directory created
-/// under [scratchDir], applies `chmod 0600` through [VerbContext.run],
-/// writes the secret bytes with `flush: true`, and atomically renames the
-/// locked file into place so the secret is never exposed with broader
-/// permissions.
+/// `\`), `..`, line breaks, or NUL bytes, and writes it with
+/// [createPrivateFile], so the secret is never exposed with broader
+/// permissions than `0600`. Every refusal is a [SecretException].
 Future<File> materializeSecretFile(
   VerbContext context,
   SecretSource source,
@@ -206,75 +203,13 @@ Future<File> materializeSecretFile(
       'must resolve inside scratchDir',
     );
   }
-  if (FileSystemEntity.isLinkSync(targetPath)) {
-    throw SecretException(
-      'refusing to materialize secret over symbolic link `$fileName`',
-    );
-  }
-
-  if (effectiveHost.isPosix) {
-    Directory? stagingDir;
-    try {
-      stagingDir = scratchDir.createTempSync('.xtask_secret_');
-      final stagedFile = File(p.join(stagingDir.path, fileName))
-        ..createSync(exclusive: true);
-      final code = await setFileMode(context, '0600', stagedFile);
-      if (context.isInterrupted) {
-        throw SecretException(
-          'interrupted while securing secret file `$fileName`',
-          exitCode: ExitCode.taskFailed,
-        );
-      }
-      if (code != ExitCode.success) {
-        throw SecretException(
-          '`chmod 0600` failed for secret file `$fileName` (exit $code)',
-          exitCode: code == ExitCode.missingTool
-              ? ExitCode.missingTool
-              : ExitCode.taskFailed,
-        );
-      }
-      stagedFile.writeAsBytesSync(bytes, flush: true);
-      if (FileSystemEntity.isLinkSync(targetPath)) {
-        throw SecretException(
-          'refusing to materialize secret over symbolic link `$fileName`',
-        );
-      }
-      stagedFile.renameSync(targetPath);
-      return File(targetPath);
-    } on SecretException {
-      rethrow;
-    } on FileSystemException catch (error) {
-      throw SecretException(
-        'failed to materialize secret file `$fileName`: '
-        '${error.osError?.message ?? error.message}',
-        exitCode: ExitCode.taskFailed,
-      );
-    } finally {
-      if (stagingDir != null) {
-        _deleteDirBestEffort(stagingDir);
-      }
-    }
-  }
-
   final file = File(targetPath);
   try {
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-    file
-      ..createSync(exclusive: true)
-      ..writeAsBytesSync(bytes, flush: true);
-    return file;
-  } on SecretException {
-    rethrow;
-  } on FileSystemException catch (error) {
-    _deleteBestEffort(file);
-    throw SecretException(
-      'failed to materialize secret file `$fileName`: '
-      '${error.osError?.message ?? error.message}',
-      exitCode: ExitCode.taskFailed,
-    );
+    await createPrivateFile(context, file, bytes, host: effectiveHost);
+  } on ShipException catch (error) {
+    throw SecretException(error.message, exitCode: error.exitCode);
   }
+  return file;
 }
 
 /// Emits GitHub Actions `::add-mask::` workflow commands for [secret] via
@@ -589,26 +524,6 @@ String? _tryResolveLinks(String path) {
     } on FileSystemException {
       return null;
     }
-  }
-}
-
-void _deleteBestEffort(File file) {
-  try {
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-  } on FileSystemException {
-    // Best-effort cleanup of partially materialized secret file.
-  }
-}
-
-void _deleteDirBestEffort(Directory dir) {
-  try {
-    if (dir.existsSync()) {
-      dir.deleteSync(recursive: true);
-    }
-  } on FileSystemException {
-    // Best-effort cleanup of temporary secret staging directory.
   }
 }
 

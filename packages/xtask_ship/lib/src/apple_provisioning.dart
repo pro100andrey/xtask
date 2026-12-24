@@ -13,7 +13,7 @@ import 'package:xtask/xtask.dart';
 import 'asc_auth.dart';
 import 'common/errors.dart';
 import 'common/paths.dart';
-import 'common/process.dart';
+import 'common/private_file.dart';
 import 'common/redaction.dart';
 import 'http_transport.dart';
 import 'platform.dart';
@@ -876,7 +876,7 @@ Future<({String privateKeyPem, String csrPem})> generateRsaCsr(
   final csrFile = File(p.join(scratchDir.path, 'request.csr'));
 
   try {
-    await _prepareSecretOutputFile(context, keyFile, host: effectiveHost);
+    await createPrivateFile(context, keyFile, const [], host: effectiveHost);
     if (csrFile.existsSync()) {
       csrFile.deleteSync();
     }
@@ -931,8 +931,8 @@ Future<({String privateKeyPem, String csrPem})> generateRsaCsr(
     emitCiMask(context, privateKeyPem, host: effectiveHost);
     return (privateKeyPem: privateKeyPem, csrPem: csrPem);
   } finally {
-    _deleteBestEffort(keyFile);
-    _deleteBestEffort(csrFile);
+    deleteBestEffort(keyFile);
+    deleteBestEffort(csrFile);
   }
 }
 
@@ -1017,7 +1017,7 @@ Future<Uint8List> buildPkcs12(
       _certificateToPem(certificateDer),
       flush: true,
     );
-    await _prepareSecretOutputFile(context, p12File, host: effectiveHost);
+    await createPrivateFile(context, p12File, const [], host: effectiveHost);
 
     if (context.isInterrupted) {
       throw const ShipException('interrupted before building PKCS#12 bundle');
@@ -1079,10 +1079,10 @@ Future<Uint8List> buildPkcs12(
     return bytes;
   } finally {
     if (keyFile != null) {
-      _deleteBestEffort(keyFile);
+      deleteBestEffort(keyFile);
     }
-    _deleteBestEffort(certPemFile);
-    _deleteBestEffort(p12File);
+    deleteBestEffort(certPemFile);
+    deleteBestEffort(p12File);
   }
 }
 
@@ -1109,40 +1109,6 @@ String _validateOpenSslSubjectField(String raw, String name) {
   return trimmed;
 }
 
-Future<void> _prepareSecretOutputFile(
-  VerbContext context,
-  File file, {
-  required ShipHost host,
-}) async {
-  if (FileSystemEntity.isLinkSync(file.path)) {
-    final baseName = p.basename(file.path);
-    throw ShipException(
-      'refusing to write secret output over symbolic link `$baseName`',
-      exitCode: ExitCode.invalidFile,
-    );
-  }
-  if (file.existsSync()) {
-    file.deleteSync();
-  }
-  file.createSync(exclusive: true);
-  if (host.isPosix) {
-    final code = await setFileMode(context, '0600', file);
-    if (context.isInterrupted) {
-      _deleteBestEffort(file);
-      throw const ShipException('interrupted while securing temporary file');
-    }
-    if (code != ExitCode.success) {
-      _deleteBestEffort(file);
-      throw ShipException(
-        '`chmod 0600` failed for temporary secret file (exit $code)',
-        exitCode: code == ExitCode.missingTool
-            ? ExitCode.missingTool
-            : ExitCode.taskFailed,
-      );
-    }
-  }
-}
-
 String _certificateToPem(Uint8List bytes) {
   // Accept already-PEM-armored certificates without double-wrapping, while
   // standard DER bytes are base64-encoded into RFC 7468 PEM format.
@@ -1163,16 +1129,6 @@ String _certificateToPem(Uint8List bytes) {
   }
   buf.write('-----END CERTIFICATE-----\n');
   return buf.toString();
-}
-
-void _deleteBestEffort(File file) {
-  try {
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-  } on FileSystemException {
-    // Best-effort cleanup of temporary scratch files.
-  }
 }
 
 Map<String, Object?> _requireAttributes(

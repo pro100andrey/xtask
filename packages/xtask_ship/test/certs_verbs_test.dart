@@ -592,25 +592,26 @@ void main() {
         [7, 8, 9],
       );
       expect(logs, contains('::add-mask::ExportedP12SecretPass'));
-      expect(
-        chmodCalls.any(
+      // Each secret is locked in a private staging directory, so it is never
+      // under its own name with a wider mode.
+      for (final name in ['distribution.p12', 'distribution.p12.pass']) {
+        final locked = chmodCalls.singleWhere(
           (a) =>
               a.length == 3 &&
               a[0] == 'chmod' &&
               a[1] == '0600' &&
-              a[2].endsWith('distribution.p12'),
-        ),
-        isTrue,
-      );
+              p.basename(a[2]) == name,
+        );
+        expect(p.basename(p.dirname(locked[2])), startsWith('.xtask_secret_'));
+      }
       expect(
-        chmodCalls.any(
-          (a) =>
-              a.length == 3 &&
-              a[0] == 'chmod' &&
-              a[1] == '0600' &&
-              a[2].endsWith('distribution.p12.pass'),
-        ),
-        isTrue,
+        Directory(outDir).listSync().map((e) => p.basename(e.path)),
+        unorderedEquals([
+          'distribution.cer',
+          'distribution.p12',
+          'distribution.p12.pass',
+          'ios_app_store_com.example.app.mobileprovision',
+        ]),
       );
     });
 

@@ -14,7 +14,7 @@ import '../asc_connection.dart';
 import '../cert_vault.dart';
 import '../common/errors.dart';
 import '../common/paths.dart';
-import '../common/process.dart';
+import '../common/private_file.dart';
 import '../platform.dart';
 import '../secret.dart';
 import '../ship_verb.dart';
@@ -622,6 +622,10 @@ Future<void> _writeExportFile(
   required ShipHost host,
 }) async {
   final target = File(p.join(exportDir.path, fileName));
+  if (secret) {
+    await createPrivateFile(context, target, bytes, host: host);
+    return;
+  }
   if (FileSystemEntity.isLinkSync(target.path)) {
     throw ShipException(
       'refusing to export over symbolic link `$fileName`',
@@ -631,22 +635,7 @@ Future<void> _writeExportFile(
   if (target.existsSync()) {
     target.deleteSync();
   }
-  target.createSync(exclusive: true);
-  if (secret && host.isPosix) {
-    final code = await setFileMode(context, '0600', target);
-    if (code != ExitCode.success) {
-      try {
-        target.deleteSync();
-      } on FileSystemException {
-        // Best-effort cleanup.
-      }
-      throw ShipException(
-        '`chmod 0600` failed for exported file `$fileName` (exit $code)',
-        exitCode: code == ExitCode.missingTool
-            ? ExitCode.missingTool
-            : ExitCode.taskFailed,
-      );
-    }
-  }
-  target.writeAsBytesSync(bytes, flush: true);
+  target
+    ..createSync(exclusive: true)
+    ..writeAsBytesSync(bytes, flush: true);
 }

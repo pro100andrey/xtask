@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
 import 'package:xtask_ship/src/apple_provisioning.dart';
@@ -804,16 +805,12 @@ void main() {
 
         expect(result.privateKeyPem, contains('SECRET_KEY_BODY'));
         expect(result.csrPem, contains('CSR_BODY'));
-        expect(
-          runCalls.any(
-            (a) =>
-                a.length == 3 &&
-                a[0] == 'chmod' &&
-                a[1] == '0600' &&
-                a[2] == keyFilePath,
-          ),
-          isTrue,
+        // Locked in a private staging directory, never under its own name.
+        final locked = runCalls.singleWhere(
+          (a) => a.length == 3 && a[0] == 'chmod' && a[1] == '0600',
         );
+        expect(p.basename(locked[2]), p.basename(keyFilePath!));
+        expect(p.basename(p.dirname(locked[2])), startsWith('.xtask_secret_'));
         expect(
           opensslArgv,
           containsAllInOrder([
