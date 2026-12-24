@@ -364,84 +364,64 @@ syncMutableApple(
 
       final profileBytes = createdProfile.profileBytes;
       final profilePath = vaultProfilePath(target);
-      try {
-        if (profileBytes == null || profileBytes.isEmpty) {
-          throw ShipException(
-            'App Store Connect returned empty profileContent for created '
-            'profile `${createdProfile.id}`',
-          );
-        }
-
-        final profileMeta = CertMetadata(
-          id: createdProfile.id,
-          platform: VaultPlatform.apple,
-          kind: VaultEntryKind.appleProfile,
-          identifier: target.bundleId,
-          displayName: createdProfile.name,
-          sha256Fingerprint: crypto.sha256.convert(profileBytes).toString(),
-          expiresAt: createdProfile.expirationDate,
-          teamId: team,
-          extra: {
-            'profileType': target.profileType.apiValue,
-            'profileState': createdProfile.profileState,
-            'uuid': createdProfile.uuid,
-            'certificateId': activeCert.metadata.id,
-          },
-        );
-        await vault.writeBytes(profilePath, profileBytes);
-        await vault.writeMetadata(profilePath, profileMeta);
-        if (staleProfile != null && staleProfile.path != profilePath) {
-          await vault.deleteEntry(staleProfile.path);
-          appleMeta.remove(staleProfile.path);
-        }
-        activeProfile = VaultEntry(
-          path: profilePath,
-          metadata: profileMeta,
-          teamId: team,
-        );
-        appleMeta[profilePath] = profileMeta;
-        mutatedVault = true;
-        await pushVault('profile `${createdProfile.id}`');
-      } on Object catch (error) {
-        final reason = error is ShipException ? error.message : '$error';
-        // Deleting would break a profile that did reach the vault.
-        if (error is VaultPushOutcomeUnknownException) {
-          throw ShipException(
-            'profile `${createdProfile.id}`: $reason. Look in the history of '
-            "the vault branch for this run's change of `$profilePath`, and "
-            'only if it is not there delete profile `${createdProfile.id}` in '
-            'App Store Connect by hand',
-            exitCode: ExitCode.continuationFailed,
-            cause: error,
-          );
-        }
-        try {
-          await provisioning.deleteProfile(context, createdProfile.id);
-        } on Object catch (deleteError) {
-          final deleteReason = deleteError is ShipException
-              ? deleteError.message
-              : '$deleteError';
-          throw ShipException(
-            'failed to store profile `${createdProfile.id}` ($reason) and '
-            'could not delete it ($deleteReason); delete profile '
+      final certificateId = activeCert.metadata.id;
+      activeProfile = await _withRollback<VaultEntry>(
+        context,
+        resource: 'profile `${createdProfile.id}`',
+        verb: 'delete',
+        done: 'deleted',
+        recovery:
+            "Look in the history of the vault branch for this run's change of "
+            '`$profilePath`, and only if it is not there delete profile '
             '`${createdProfile.id}` in App Store Connect by hand',
-            exitCode: ExitCode.continuationFailed,
-            cause: error,
+        undo: () => provisioning.deleteProfile(context, createdProfile.id),
+        onUndone: () {
+          liveProfiles.removeWhere(
+            (profile) => profile.id == createdProfile.id,
           );
-        }
-        liveProfiles.removeWhere((profile) => profile.id == createdProfile.id);
-        onRemoteAscReverted();
-        context.log('deleted profile `${createdProfile.id}` after failure');
-        throw ShipException(
-          '$reason; profile `${createdProfile.id}` was deleted, nothing was '
-          'left in App Store Connect',
-          exitCode:
-              error is ShipException && error.exitCode == ExitCode.missingTool
-              ? ExitCode.missingTool
-              : ExitCode.taskFailed,
-          cause: error,
-        );
-      }
+          onRemoteAscReverted();
+        },
+        store: () async {
+          if (profileBytes == null || profileBytes.isEmpty) {
+            throw ShipException(
+              'App Store Connect returned empty profileContent for created '
+              'profile `${createdProfile.id}`',
+            );
+          }
+
+          final profileMeta = CertMetadata(
+            id: createdProfile.id,
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleProfile,
+            identifier: target.bundleId,
+            displayName: createdProfile.name,
+            sha256Fingerprint: crypto.sha256.convert(profileBytes).toString(),
+            expiresAt: createdProfile.expirationDate,
+            teamId: team,
+            extra: {
+              'profileType': target.profileType.apiValue,
+              'profileState': createdProfile.profileState,
+              'uuid': createdProfile.uuid,
+              'certificateId': certificateId,
+            },
+          );
+          await vault.writeBytes(profilePath, profileBytes);
+          await vault.writeMetadata(profilePath, profileMeta);
+          if (staleProfile != null && staleProfile.path != profilePath) {
+            await vault.deleteEntry(staleProfile.path);
+            appleMeta.remove(staleProfile.path);
+          }
+          final entry = VaultEntry(
+            path: profilePath,
+            metadata: profileMeta,
+            teamId: team,
+          );
+          appleMeta[profilePath] = profileMeta;
+          mutatedVault = true;
+          await pushVault('profile `${createdProfile.id}`');
+          return entry;
+        },
+      );
 
       for (final existing in matchingProfiles) {
         await provisioning.deleteProfile(context, existing.id);
@@ -509,123 +489,151 @@ Future<VaultEntry> _createAndStoreAppleCertificate(
   // The key exists only in this process until persist() has pushed it; any
   // failure before that leaves a certificate in ASC nobody can use, and Apple
   // caps certificates per team, so take it back.
-  try {
-    final certDer = createdCert.certificateBytes;
-    if (certDer == null || certDer.isEmpty) {
-      throw ShipException(
-        'App Store Connect returned empty certificateContent for created '
-        'certificate `${createdCert.id}`',
+  return _withRollback(
+    context,
+    resource: 'certificate `${createdCert.id}`',
+    verb: 'revoke',
+    done: 'revoked',
+    recovery:
+        'Look for `$certPath` in the vault, and only if it is not there revoke '
+        'the certificate in App Store Connect by hand',
+    secrets: secretsToRedact,
+    undo: () => provisioning.revokeCertificate(context, createdCert.id),
+    onUndone: onRemoteAscReverted,
+    store: () async {
+      final certDer = createdCert.certificateBytes;
+      if (certDer == null || certDer.isEmpty) {
+        throw ShipException(
+          'App Store Connect returned empty certificateContent for created '
+          'certificate `${createdCert.id}`',
+        );
+      }
+
+      // Before anything of the other team could be taken for this one's.
+      final issuedTo = certificateTeamId(certDer);
+      if (issuedTo != null &&
+          configuredTeam != null &&
+          issuedTo != configuredTeam) {
+        throw ShipException(
+          'App Store Connect issued the certificate to team `$issuedTo`, but '
+          'the target names `$configuredTeam`; fix `teamId` or use that '
+          "team's key",
+        );
+      }
+
+      final p12Bytes = await buildPkcs12(
+        context,
+        scratchDir,
+        certificateDer: certDer,
+        privateKeyPem: csrResult.privateKeyPem,
+        exportPassword: p12Password,
+        friendlyName: createdCert.name,
+        host: host,
       );
-    }
 
-    // Before anything of the other team could be taken for this one's.
-    final issuedTo = certificateTeamId(certDer);
-    if (issuedTo != null &&
-        configuredTeam != null &&
-        issuedTo != configuredTeam) {
-      throw ShipException(
-        'App Store Connect issued the certificate to team `$issuedTo`, but the '
-        "target names `$configuredTeam`; fix `teamId` or use that team's key",
-      );
-    }
+      final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
+      final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
+      final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
 
-    final p12Bytes = await buildPkcs12(
-      context,
-      scratchDir,
-      certificateDer: certDer,
-      privateKeyPem: csrResult.privateKeyPem,
-      exportPassword: p12Password,
-      friendlyName: createdCert.name,
-      host: host,
-    );
-
-    final keyPath = CertVault.appleKeyPath(typeKey, createdCert.id);
-    final p12Path = CertVault.appleP12Path(typeKey, createdCert.id);
-    final p12PassPath = generatedP12Password ? '$p12Path.pass' : null;
-
-    await vault.writeBytes(certPath, certDer);
-    await vault.writeBytes(
-      keyPath,
-      Uint8List.fromList(utf8.encode(csrResult.privateKeyPem)),
-    );
-    await vault.writeBytes(p12Path, p12Bytes);
-    if (p12PassPath != null) {
+      await vault.writeBytes(certPath, certDer);
       await vault.writeBytes(
-        p12PassPath,
-        Uint8List.fromList(utf8.encode(p12Password)),
+        keyPath,
+        Uint8List.fromList(utf8.encode(csrResult.privateKeyPem)),
       );
-    }
+      await vault.writeBytes(p12Path, p12Bytes);
+      if (p12PassPath != null) {
+        await vault.writeBytes(
+          p12PassPath,
+          Uint8List.fromList(utf8.encode(p12Password)),
+        );
+      }
 
-    final teamId = issuedTo ?? configuredTeam ?? runTeam;
-    final metadata = CertMetadata(
-      id: createdCert.id,
-      platform: VaultPlatform.apple,
-      kind: VaultEntryKind.appleCertificate,
-      identifier: target.bundleId,
-      displayName: createdCert.name,
-      serialNumber: createdCert.serialNumber.isEmpty
-          ? null
-          : createdCert.serialNumber,
-      sha256Fingerprint: crypto.sha256.convert(certDer).toString(),
-      expiresAt: createdCert.expirationDate,
-      teamId: teamId,
-      extra: {
-        'certificateType': target.certificateType.apiValue,
-        'keyPath': keyPath,
-        'p12Path': p12Path,
-        'p12PassPath': ?p12PassPath,
-      },
-    );
-    await vault.writeMetadata(certPath, metadata);
-    final entry = VaultEntry(
-      path: certPath,
-      metadata: metadata,
-      teamId: teamId,
-    );
-    await persist(entry);
-    return entry;
+      final teamId = issuedTo ?? configuredTeam ?? runTeam;
+      final metadata = CertMetadata(
+        id: createdCert.id,
+        platform: VaultPlatform.apple,
+        kind: VaultEntryKind.appleCertificate,
+        identifier: target.bundleId,
+        displayName: createdCert.name,
+        serialNumber: createdCert.serialNumber.isEmpty
+            ? null
+            : createdCert.serialNumber,
+        sha256Fingerprint: crypto.sha256.convert(certDer).toString(),
+        expiresAt: createdCert.expirationDate,
+        teamId: teamId,
+        extra: {
+          'certificateType': target.certificateType.apiValue,
+          'keyPath': keyPath,
+          'p12Path': p12Path,
+          'p12PassPath': ?p12PassPath,
+        },
+      );
+      await vault.writeMetadata(certPath, metadata);
+      final entry = VaultEntry(
+        path: certPath,
+        metadata: metadata,
+        teamId: teamId,
+      );
+      await persist(entry);
+      return entry;
+    },
+  );
+}, prefix: 'xtask_cert_');
+
+/// Runs [store] for the [resource] just created at Apple, and takes the
+/// resource back with [undo] when that fails. What it throws names the
+/// resource, and says by which [recovery] to finish by hand where the run
+/// cannot.
+Future<T> _withRollback<T>(
+  VerbContext context, {
+  required String resource,
+  required String verb,
+  required String done,
+  required String recovery,
+  required Future<T> Function() store,
+  required Future<void> Function() undo,
+  required void Function() onUndone,
+  List<String> secrets = const [],
+}) async {
+  String reasonOf(Object error) => redactSecrets(
+    error is ShipException ? error.message : '$error',
+    secrets,
+  );
+
+  try {
+    return await store();
   } on Object catch (error) {
-    final reason = redactSecrets(
-      error is ShipException ? error.message : '$error',
-      secretsToRedact,
-    );
-    // Revoking would break a certificate that did reach the vault.
+    final reason = reasonOf(error);
+    // Undoing would break what did reach the vault.
     if (error is VaultPushOutcomeUnknownException) {
       throw ShipException(
-        'certificate `${createdCert.id}`: $reason. Look for `$certPath` in the '
-        'vault, and only if it is not there revoke the certificate in App '
-        'Store Connect by hand',
+        '$resource: $reason. $recovery',
         exitCode: ExitCode.continuationFailed,
         cause: error,
       );
     }
     try {
-      await provisioning.revokeCertificate(context, createdCert.id);
-    } on Object catch (revokeError) {
-      final revokeReason = redactSecrets(
-        revokeError is ShipException ? revokeError.message : '$revokeError',
-        secretsToRedact,
-      );
+      await undo();
+    } on Object catch (undoError) {
       throw ShipException(
-        'failed to store certificate `${createdCert.id}` ($reason) and could '
-        'not revoke it ($revokeReason); revoke certificate '
-        '`${createdCert.id}` in App Store Connect by hand',
+        'failed to store $resource ($reason) and could not $verb it '
+        '(${reasonOf(undoError)}); $verb $resource in App Store Connect by '
+        'hand',
         exitCode: ExitCode.continuationFailed,
         cause: error,
       );
     }
-    onRemoteAscReverted();
-    context.log('revoked certificate `${createdCert.id}` after failure');
+    onUndone();
+    context.log('$done $resource after failure');
     throw ShipException(
-      '$reason; certificate `${createdCert.id}` was revoked, nothing was left '
-      'in App Store Connect',
+      '$reason; $resource was $done, nothing was left in App Store Connect',
       exitCode: error is ShipException && error.exitCode == ExitCode.missingTool
           ? ExitCode.missingTool
           : ExitCode.taskFailed,
       cause: error,
     );
   }
-}, prefix: 'xtask_cert_');
+}
 
 Future<void> _deleteStaleCertificateEntry(
   CertVault vault,

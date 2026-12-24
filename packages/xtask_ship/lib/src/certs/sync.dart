@@ -79,8 +79,24 @@ Future<int> syncCertificates(
   // Created ASC resources not yet revoked. A revoked certificate leaves
   // nothing behind, so it must not turn the exit code into 4.
   var ascMutations = 0;
-  bool mutatedRemoteAsc() => ascMutations > 0;
   var vaultCommitted = false;
+  bool changed() => vaultCommitted || ascMutations > 0;
+
+  // The exit code of a failure that would be [otherwise] had the run changed
+  // nothing; after a change it is 4, and the log says what was changed.
+  int afterChange(int otherwise) {
+    if (!changed()) {
+      return otherwise;
+    }
+    context.log(
+      vaultCommitted
+          ? 'note: vault changes were already committed and pushed before '
+                'this failure'
+          : 'note: App Store Connect resources were already mutated before '
+                'this failure',
+    );
+    return ExitCode.continuationFailed;
+  }
 
   try {
     _validateCertSyncConfig(config);
@@ -194,37 +210,15 @@ Future<int> syncCertificates(
     if (error.exitCode == ExitCode.missingTool) {
       return ExitCode.missingTool;
     }
-    if (vaultCommitted || mutatedRemoteAsc()) {
-      context.log(
-        vaultCommitted
-            ? 'note: vault changes were already committed and pushed before '
-                  'this failure'
-            : 'note: App Store Connect resources were already mutated before '
-                  'this failure',
-      );
-      return ExitCode.continuationFailed;
-    }
-    return error.exitCode;
+    return afterChange(error.exitCode);
   } on FormatException catch (error) {
     context.log('certsSync invalid input: ${error.message}');
-    return (vaultCommitted || mutatedRemoteAsc())
-        ? ExitCode.continuationFailed
-        : ExitCode.invalidFile;
+    return changed() ? ExitCode.continuationFailed : ExitCode.invalidFile;
   } on FileSystemException catch (error) {
     context.log(
       'certsSync filesystem error: ${error.osError?.message ?? error.message}',
     );
-    if (vaultCommitted || mutatedRemoteAsc()) {
-      context.log(
-        vaultCommitted
-            ? 'note: vault changes were already committed and pushed before '
-                  'this failure'
-            : 'note: App Store Connect resources were already mutated before '
-                  'this failure',
-      );
-      return ExitCode.continuationFailed;
-    }
-    return ExitCode.taskFailed;
+    return afterChange(ExitCode.taskFailed);
   }
 }
 
