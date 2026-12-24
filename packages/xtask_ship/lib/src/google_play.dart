@@ -791,15 +791,7 @@ final class GooglePlayClient {
         final token = await _resolveDirectOAuthToken(context, auth, host);
         return () => Future<String>.value(token);
       case ServiceAccountPlayAuth():
-        final rawJson = await resolveSecretString(
-          context,
-          auth.serviceAccountJson,
-          host: host,
-        );
-        final creds = _parseServiceAccountJson(
-          rawJson,
-          allowedTokenHosts: allowedTokenHosts,
-        );
+        final creds = await _resolveServiceAccount(context, auth, host);
         return () => _exchangeOrGetCachedToken(context, creds, host);
     }
   }
@@ -830,6 +822,18 @@ final class GooglePlayClient {
     ServiceAccountPlayAuth auth,
     ShipHost host,
   ) async {
+    final creds = await _resolveServiceAccount(context, auth, host);
+    return _exchangeOrGetCachedToken(context, creds, host);
+  }
+
+  /// Reads the service account and registers its private key with the masking
+  /// of the CI, which knows the secret as the JSON it is stored as and none of
+  /// the lines of the key decoded from it.
+  Future<_ParsedServiceAccount> _resolveServiceAccount(
+    VerbContext context,
+    ServiceAccountPlayAuth auth,
+    ShipHost host,
+  ) async {
     final rawJson = await resolveSecretString(
       context,
       auth.serviceAccountJson,
@@ -839,7 +843,8 @@ final class GooglePlayClient {
       rawJson,
       allowedTokenHosts: allowedTokenHosts,
     );
-    return _exchangeOrGetCachedToken(context, creds, host);
+    emitCiMask(context, creds.privateKeyPem, host: host);
+    return creds;
   }
 
   Future<String> _exchangeOrGetCachedToken(

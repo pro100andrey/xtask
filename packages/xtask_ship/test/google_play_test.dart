@@ -269,6 +269,62 @@ void main() {
       expect(tokenExchangeCount, 3);
     });
 
+    // GitHub masks the secret as it is stored, a JSON whose key holds `\n`
+    // escapes, so it knows none of the lines of the decoded PEM.
+    test('masks every line of the service account private key, wherever the '
+        'key is read', () async {
+      final client = GooglePlayClient(
+        sleep: (_) async {},
+        transport: (request) async =>
+            request.uri.host == 'oauth2.googleapis.com'
+            ? _jsonResponse(200, {
+                'access_token': 'ya29.token',
+                'expires_in': 3600,
+              })
+            : _jsonResponse(401, const {}),
+      );
+      final ctx = makeContext(env: const {'GITHUB_ACTIONS': 'true'});
+      final auth = ServiceAccountPlayAuth(
+        InlineSecret(makeServiceAccountJson()),
+      );
+      final keyLines = const LineSplitter()
+          .convert(rsaKey.pem)
+          .where((line) => line.isNotEmpty)
+          .toList();
+
+      void expectOnlyMasked() {
+        for (final line in keyLines) {
+          expect(logs.where((log) => log.contains(line)).toSet(), {
+            '::add-mask::$line',
+          });
+        }
+        logs.clear();
+      }
+
+      await client.resolveAccessToken(
+        ctx,
+        auth,
+        host: ShipHost.fake(isLinux: true),
+      );
+      expectOnlyMasked();
+
+      final aab = File(p.join(root.path, 'masked.aab'));
+      _writeFakeAab(aab);
+      await expectLater(
+        client.upload(
+          ctx,
+          target: GooglePlayTarget(
+            packageName: 'com.example.app',
+            auth: auth,
+          ),
+          bundlePath: aab.path,
+          host: ShipHost.fake(isLinux: true),
+        ),
+        throwsA(isA<ShipException>()),
+      );
+      expectOnlyMasked();
+    });
+
     test('supports injectable signerFactory and OIDC OAuthTokenPlayAuth '
         'without static JSON keys', () async {
       final fakeSigner = _FakeRs256Signer();
