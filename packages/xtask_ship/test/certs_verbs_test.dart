@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
@@ -47,6 +48,40 @@ final class _FailingCommitBackend implements VaultBackend {
   @override
   Future<void> commitAndPush(String message) =>
       Future.error(const ShipException('git push rejected by remote'));
+}
+
+/// Stores in memory and fails the [failAt]th push with [error].
+final class _PushFailsBackend implements VaultBackend {
+  _PushFailsBackend(this.error, {this.failAt = 1});
+
+  final Object error;
+  final int failAt;
+  final delegate = MemoryVaultBackend();
+  var _pushes = 0;
+
+  @override
+  Future<Uint8List?> readEncrypted(String relativePath) =>
+      delegate.readEncrypted(relativePath);
+
+  @override
+  Future<void> writeEncrypted(String relativePath, Uint8List bytes) =>
+      delegate.writeEncrypted(relativePath, bytes);
+
+  @override
+  Future<void> delete(String relativePath) => delegate.delete(relativePath);
+
+  @override
+  Future<List<String>> listPaths({String? prefix}) =>
+      delegate.listPaths(prefix: prefix);
+
+  @override
+  Future<void> commitAndPush(String message) async {
+    if (++_pushes == failAt) {
+      // The test says what the push fails with.
+      // ignore: only_throw_errors
+      throw error;
+    }
+  }
 }
 
 /// Pushes certificates, and answers for a profile that it cannot tell.
@@ -2435,6 +2470,253 @@ void main() {
       expect(logs.join('\n'), contains('wrong passphrase'));
     });
 
+    test(
+      'saves for a new certificate and profile what a later run reads',
+      () async {
+        final backend = MemoryVaultBackend();
+
+        final code = await sync(
+          backend,
+          [target(teamId: _teamB)],
+          asc: _fakeAsc([], newCert: _certOfTeamB),
+        );
+
+        expect(code, ExitCode.success);
+        final p12Path = CertVault.appleP12Path('distribution', 'NEW_CERT');
+        expect(
+          (await vaultOn(
+            backend,
+          ).readMetadata(certPathOf('NEW_CERT')))!.toJson(),
+          {
+            'id': 'NEW_CERT',
+            'platform': 'apple',
+            'kind': 'appleCertificate',
+            'identifier': 'com.example.b',
+            'displayName': 'Dist',
+            'serialNumber': 'SN',
+            'sha256Fingerprint': '${crypto.sha256.convert(_certOfTeamB)}',
+            'expiresAt': '2027-12-01T00:00:00.000Z',
+            'teamId': _teamB,
+            'extra': {
+              'certificateType': 'DISTRIBUTION',
+              'keyPath': keyPathOf('NEW_CERT'),
+              'p12Path': p12Path,
+              'p12PassPath': '$p12Path.pass',
+            },
+          },
+        );
+        expect((await vaultOn(backend).readMetadata(profilePath))!.toJson(), {
+          'id': 'NEW_PROF',
+          'platform': 'apple',
+          'kind': 'appleProfile',
+          'identifier': 'com.example.b',
+          'displayName': 'B AppStore',
+          'sha256Fingerprint': '${crypto.sha256.convert([7, 7])}',
+          'expiresAt': '2027-12-01T00:00:00.000Z',
+          'teamId': _teamB,
+          'extra': {
+            'profileType': 'IOS_APP_STORE',
+            'profileState': 'ACTIVE',
+            'uuid': 'uuid-NEW_PROF',
+            'certificateId': 'NEW_CERT',
+          },
+        });
+      },
+    );
+
+    /// A certificate with every file a sync saves, beside them a `.p12.pass`
+    /// that no metadata names.
+    Future<List<String>> seedWholeCert(CertVault vault, String id) async {
+      final p12Path = CertVault.appleP12Path('distribution', id);
+      final files = [
+        certPathOf(id),
+        keyPathOf(id),
+        p12Path,
+        '$p12Path.password',
+      ];
+      for (final path in [...files, '$p12Path.pass']) {
+        await vault.writeBytes(path, Uint8List.fromList([1]));
+      }
+      await vault.writeMetadata(
+        certPathOf(id),
+        CertMetadata(
+          id: id,
+          platform: VaultPlatform.apple,
+          kind: VaultEntryKind.appleCertificate,
+          identifier: 'com.example.b',
+          displayName: id,
+          expiresAt: DateTime.utc(2027, 6),
+          extra: {
+            'certificateType': 'DISTRIBUTION',
+            'keyPath': keyPathOf(id),
+            'p12Path': p12Path,
+            'p12PassPath': '$p12Path.password',
+          },
+        ),
+      );
+      return files;
+    }
+
+    const what = [
+      'certificate',
+      'private key',
+      'PKCS#12',
+      'PKCS#12 password',
+    ];
+    for (var missing = 0; missing < what.length; missing++) {
+      test('a saved certificate without its ${what[missing]} is reported, '
+          'and replaced with all its files', () async {
+        final backend = MemoryVaultBackend();
+        final files = await seedWholeCert(vaultOn(backend), 'OLD');
+        await seedProfile(vaultOn(backend), certificateId: 'OLD');
+        await backend.delete(files[missing]);
+
+        expect(await sync(backend, [target()]), ExitCode.taskFailed);
+        expect(
+          logs.join('\n'),
+          contains('missing ${what[missing]} bytes at `${files[missing]}`'),
+        );
+
+        final mutations = <String>[];
+        final code = await sync(
+          backend,
+          [target()],
+          asc: _fakeAsc(
+            mutations,
+            certs: {
+              'OLD': const [1],
+            },
+          ),
+        );
+
+        expect(code, ExitCode.success);
+        expect(mutations, contains('POST certificates'));
+        expect(
+          await backend.listPaths(prefix: 'apple/certs'),
+          everyElement(contains('NEW_CERT')),
+        );
+      });
+    }
+
+    Future<int> syncNew(
+      VaultBackend backend, {
+      ShipHttpTransport? asc,
+      SecretSource? p12ExportPassword,
+      Map<String, String> env = const {},
+    }) => syncCertificates(
+      makeContext(
+        env: env,
+        collectWith: fakeOpenSsl(calls: []),
+      ),
+      CertSyncConfig.backend(
+        backend: backend,
+        passphrase: passphrase,
+        readonly: false,
+        ascApiKey: _testAscKey,
+        appleTargets: [target()],
+        p12ExportPassword: p12ExportPassword,
+        format: fastFormat,
+      ),
+      transport: asc ?? _fakeAsc([]),
+      jwtSigner: _FakeEs256Signer(),
+      now: () => fixedNow,
+      host: ShipHost.fake(isLinux: true),
+    );
+
+    test('masks the password it generates for a new certificate', () async {
+      final backend = MemoryVaultBackend();
+
+      final code = await syncNew(backend, env: {'GITHUB_ACTIONS': 'true'});
+
+      expect(code, ExitCode.success);
+      final stored = await vaultOn(backend).readBytes(
+        '${CertVault.appleP12Path('distribution', 'NEW_CERT')}.pass',
+      );
+      expect(logs, contains('::add-mask::${utf8.decode(stored!)}'));
+    });
+
+    test('keeps the password and private key out of what a failed store and '
+        'a failed revoke say', () async {
+      const secret = 'P12-SECRET-VALUE';
+      final backend = _PushFailsBackend(
+        const ShipException('push said $secret GENERATED_RSA_KEY'),
+      );
+      final apple = _fakeAsc([]);
+
+      final code = await syncNew(
+        backend,
+        p12ExportPassword: const InlineSecret(secret),
+        asc: checkedAsc(
+          (request) => request.method == 'DELETE'
+              ? Future.value(
+                  _jsonResponse({
+                    'errors': [
+                      {
+                        'status': '500',
+                        'code': 'UNEXPECTED_ERROR',
+                        'title': 'error',
+                        'detail': 'revoke said $secret',
+                      },
+                    ],
+                  }, statusCode: 500),
+                )
+              : apple(request),
+        ),
+      );
+
+      expect(code, ExitCode.continuationFailed);
+      final output = logs.join('\n');
+      expect(output, contains('push said'));
+      expect(output, contains('revoke said'));
+      expect(output, isNot(contains(secret)));
+      expect(output, contains('note: App Store Connect resources were'));
+    });
+
+    for (final (what, failAt) in [('certificate', 1), ('profile', 2)]) {
+      test('takes the $what back and answers 3 when a tool to store it is '
+          'missing', () async {
+        final backend = _PushFailsBackend(
+          const ShipException('no git', exitCode: ExitCode.missingTool),
+          failAt: failAt,
+        );
+
+        expect(await syncNew(backend), ExitCode.missingTool);
+        expect(logs.join('\n'), contains('after failure'));
+      });
+    }
+
+    test('says the vault was pushed when a later failure follows', () async {
+      final backend = _PushFailsBackend(
+        const ShipException('rejected'),
+        failAt: 2,
+      );
+
+      expect(await syncNew(backend), ExitCode.continuationFailed);
+      expect(
+        logs,
+        contains(
+          'note: vault changes were already committed and pushed before this '
+          'failure',
+        ),
+      );
+    });
+
+    test('answers 4 for malformed data that arrives after a push', () async {
+      final apple = _fakeAsc([], profiles: {'OLD_PROF': 'B AppStore'});
+
+      final code = await syncNew(
+        MemoryVaultBackend(),
+        asc: checkedAsc(
+          (request) => request.method == 'DELETE'
+              ? Future.error(const FormatException('not JSON'))
+              : apple(request),
+        ),
+      );
+
+      expect(code, ExitCode.continuationFailed);
+      expect(logs, contains('certsSync invalid input: not JSON'));
+    });
+
     test('keeps the certificate and key of another team', () async {
       final backend = MemoryVaultBackend();
       final vault = vaultOn(backend);
@@ -3182,6 +3464,52 @@ void main() {
       );
       expect(warnCode, ExitCode.taskFailed);
       expect(logs.join('\n'), contains('EXPIRING'));
+    });
+
+    test('a certificate that expires now is expired, and one at the edge of '
+        'the warning window is expiring soon', () async {
+      ShipHttpTransport portal() => checkedAsc((request) async {
+        Map<String, Object?> cert(String id, DateTime expires) => {
+          'id': id,
+          'type': 'certificates',
+          'attributes': {
+            'name': id,
+            'certificateType': 'DISTRIBUTION',
+            'expirationDate': expires.toIso8601String(),
+          },
+        };
+        return _jsonResponse({
+          'data': request.uri.path.endsWith('/certificates')
+              ? [
+                  cert('NOW', fixedNow),
+                  cert('EDGE', fixedNow.add(const Duration(days: 30))),
+                ]
+              : const <Object>[],
+        });
+      });
+
+      final code = await checkCertificates(
+        makeContext(),
+        CertCheckConfig.backend(
+          backend: MemoryVaultBackend(),
+          passphrase: const InlineSecret('check-pass'),
+          format: fastFormat,
+          ascApiKey: _testAscKey,
+          auditWholeTeam: true,
+        ),
+        transport: portal(),
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+      );
+
+      expect(code, ExitCode.taskFailed);
+      expect(
+        logs,
+        contains(
+          'audit summary: 0 valid, 1 expiring soon, 1 expired, 0 invalid',
+        ),
+      );
     });
 
     test('includes live ASC portal certificates & INVALID profiles when '

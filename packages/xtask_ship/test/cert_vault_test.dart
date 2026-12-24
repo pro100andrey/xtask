@@ -892,6 +892,47 @@ void main() {
       );
     });
 
+    test('an entry that expires now is expired, one at the edge of the '
+        'warning window is expiring soon, and findings are listed by severity '
+        'then path', () async {
+      final vault = CertVault(
+        backend: MemoryVaultBackend(),
+        passphrase: 'audit-pass',
+        format: VaultFormat(iterations: 500),
+      );
+      final now = DateTime.utc(2026, 12);
+      for (final (id, expiresAt) in [
+        ('c-edge', now.add(const Duration(days: 30))),
+        ('b-now', now),
+        ('a-valid', now.add(const Duration(days: 31))),
+        ('a-edge', now.add(const Duration(days: 30))),
+      ]) {
+        await vault.writeMetadata(
+          CertVault.appleCertPath('distribution', id),
+          CertMetadata(
+            id: id,
+            platform: VaultPlatform.apple,
+            kind: VaultEntryKind.appleCertificate,
+            identifier: 'com.example.app',
+            displayName: id,
+            expiresAt: expiresAt,
+          ),
+        );
+      }
+
+      final report = await vault.auditExpirations(now: () => now);
+
+      expect(
+        [for (final f in report.findings) (f.metadata.id, f.status)],
+        [
+          ('b-now', CertHealthStatus.expired),
+          ('a-edge', CertHealthStatus.expiringSoon),
+          ('c-edge', CertHealthStatus.expiringSoon),
+          ('a-valid', CertHealthStatus.valid),
+        ],
+      );
+    });
+
     test('auditExpirations categorizes valid, expiringSoon, expired, and '
         'formats aligned table', () async {
       final backend = MemoryVaultBackend();
