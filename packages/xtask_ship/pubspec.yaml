@@ -3,6 +3,9 @@ description: >-
   Release verbs for xtask: build, sign, notarize and upload iOS, macOS,
   Android and Windows apps, and keep signing certificates in git, encrypted.
 version: 0.1.0
+# Held back until its uploads and notarization have been run against the real
+# services: `dart run :xtask publish` leaves the package out while this is here.
+publish_to: none
 repository: https://github.com/pro100andrey/xtask/tree/main/packages/xtask_ship
 issue_tracker: https://github.com/pro100andrey/xtask/issues
 
