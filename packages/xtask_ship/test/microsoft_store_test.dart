@@ -204,6 +204,34 @@ void main() {
       },
     );
 
+    test('redacts a secret lying where an error body is cut', () async {
+      // `sec+ret/val&ue=42!` is the client secret of `testAuth`; the body is
+      // cut at 300 characters, which leaves its start.
+      final client = MicrosoftStoreClient(
+        auth: testAuth,
+        sleep: (_) async {},
+        transport: checked(
+          (_) async => ShipHttpResponse(
+            statusCode: 400,
+            bodyBytes: Uint8List.fromList(
+              utf8.encode('${'x' * 290} sec+ret/val&ue=42!'),
+            ),
+          ),
+        ),
+      );
+
+      await expectLater(
+        client.acquireAccessToken(makeContext()),
+        throwsA(
+          isA<ShipHttpException>().having(
+            (e) => e.message,
+            'no leak',
+            isNot(contains('sec+ret')),
+          ),
+        ),
+      );
+    });
+
     test(
       'refuses non-HTTPS SAS URL and redacts SAS query on failure',
       () async {

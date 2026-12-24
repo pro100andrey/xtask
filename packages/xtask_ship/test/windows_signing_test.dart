@@ -652,7 +652,9 @@ void main() {
     );
 
     test('redacts PFX password from PowerShell import errors', () async {
-      const secretPw = 'TopSecretPfxPassword9876';
+      // Echoed where collapsing whitespace would rewrite it, and again across
+      // the length the summary is cut at.
+      const secretPw = 'Qz7  spaced  password';
       final ctx = makeContext(
         tools: {
           'signtool.exe': r'C:\Kits\signtool.exe',
@@ -661,7 +663,9 @@ void main() {
         onCapture: (_) async => (
           exitCode: 1,
           stdout: '',
-          stderr: 'Invalid password $secretPw while opening PFX',
+          stderr:
+              'Invalid password $secretPw while opening PFX '
+              '${'x' * 318} $secretPw',
         ),
       );
 
@@ -679,7 +683,7 @@ void main() {
         throwsA(
           isA<ShipException>()
               .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
-              .having((e) => e.message, 'no leak', isNot(contains(secretPw)))
+              .having((e) => e.message, 'no leak', isNot(contains('Qz7')))
               .having((e) => e.message, 'redacted', contains('<redacted>')),
         ),
       );
@@ -688,7 +692,7 @@ void main() {
     test(
       'ephemeralCertStore: false passes /f /p and redacts password on failure',
       () async {
-        const directPw = 'DirectPfxPass9988';
+        const directPw = 'Qz7  spaced  password';
         final target = File(p.join(root.path, 'direct.exe'))
           ..writeAsBytesSync([0x4d, 0x5a]);
         final ctx = makeContext(
@@ -699,7 +703,7 @@ void main() {
             return (
               exitCode: 1,
               stdout: '',
-              stderr: 'SignTool failed with $directPw',
+              stderr: 'SignTool failed with $directPw ${'x' * 339} $directPw',
             );
           },
         );
@@ -719,7 +723,7 @@ void main() {
           throwsA(
             isA<ShipException>()
                 .having((e) => e.exitCode, 'exitCode', ExitCode.taskFailed)
-                .having((e) => e.message, 'no leak', isNot(contains(directPw)))
+                .having((e) => e.message, 'no leak', isNot(contains('Qz7')))
                 .having((e) => e.message, 'redacted', contains('<redacted>')),
           ),
         );

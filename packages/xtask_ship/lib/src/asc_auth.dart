@@ -127,14 +127,7 @@ Future<ResolvedAscApiKey> resolveAscApiKey(
     key.issuerId,
     host: host,
   );
-  final trimmedIssuerId = rawIssuerId.trim();
-  if (trimmedIssuerId.isEmpty ||
-      trimmedIssuerId.contains('\n') ||
-      trimmedIssuerId.contains('\r')) {
-    throw const SecretException(
-      'App Store Connect issuer ID must be a non-empty single-line value',
-    );
-  }
+  final safeIssuerId = _validateIssuerId(rawIssuerId);
 
   final rawPem = await resolveSecretString(context, key.privateKey, host: host);
   if (rawPem.trim().isEmpty) {
@@ -145,9 +138,42 @@ Future<ResolvedAscApiKey> resolveAscApiKey(
 
   return ResolvedAscApiKey(
     keyId: safeKeyId,
-    issuerId: trimmedIssuerId,
+    issuerId: safeIssuerId,
     privateKeyPem: rawPem,
   );
+}
+
+/// Resolves [key], registers its private key with the masking of the CI, and
+/// runs [body] with a client for it. A transport opened here, when [transport]
+/// is not given, is closed when [body] is done.
+Future<T> withAscClient<T>(
+  VerbContext context,
+  AscApiKey key,
+  Future<T> Function(AscApiClient client) body, {
+  required ShipHost host,
+  ShipHttpTransport? transport,
+  JwtSigner? signer,
+  Uri? baseUri,
+  DateTime Function()? now,
+  Future<void> Function(Duration delay)? sleep,
+}) async {
+  final resolved = await resolveAscApiKey(context, key, host: host);
+  emitCiMask(context, resolved.privateKeyPem, host: host);
+  final ownedHttp = transport == null ? DartIoShipHttpClient() : null;
+  try {
+    return await body(
+      AscApiClient(
+        key: resolved,
+        transport: transport ?? ownedHttp!.send,
+        signer: signer,
+        baseUri: baseUri,
+        now: now,
+        sleep: sleep,
+      ),
+    );
+  } finally {
+    ownedHttp?.close();
+  }
 }
 
 /// Authenticated App Store Connect REST API v1 client with ES256 JWT caching

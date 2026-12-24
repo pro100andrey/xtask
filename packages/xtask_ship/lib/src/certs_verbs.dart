@@ -416,6 +416,7 @@ Future<int> syncCertificates(
   Uri? ascBaseUri,
   DateTime Function()? now,
   ShipHost? host,
+  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
     context.log('certificate sync interrupted before starting');
@@ -494,55 +495,49 @@ Future<int> syncCertificates(
           return ExitCode.success;
         }
 
-        final resolvedKey = await resolveAscApiKey(
+        return withAscClient<int>(
           context,
           config.ascApiKey!,
-          host: effectiveHost,
-        );
+          (ascClient) async {
+            final provisioning = AppleProvisioningClient(ascClient);
 
-        final ownedHttp = transport == null ? DartIoShipHttpClient() : null;
-        try {
-          final ascClient = AscApiClient(
-            key: resolvedKey,
-            transport: transport ?? ownedHttp!.send,
-            signer: jwtSigner,
-            baseUri: ascBaseUri,
-            now: clock,
-          );
-          final provisioning = AppleProvisioningClient(ascClient);
-
-          final result = await _syncMutableApple(
-            context,
-            vault,
-            provisioning,
-            config,
-            currentTime: currentTime,
-            host: effectiveHost,
-            onRemoteAscMutated: () => ascMutations++,
-            onRemoteAscReverted: () => ascMutations--,
-            onVaultPushed: () => vaultCommitted = true,
-          );
-
-          if (!result.mutatedVault) {
-            context.log(
-              'all configured certificates and profiles are up to date',
-            );
-          }
-
-          if (exportDir != null) {
-            await _exportResolvedTargets(
+            final result = await _syncMutableApple(
               context,
               vault,
-              result.resolvedTargets,
-              exportDir,
+              provisioning,
+              config,
+              currentTime: currentTime,
               host: effectiveHost,
+              onRemoteAscMutated: () => ascMutations++,
+              onRemoteAscReverted: () => ascMutations--,
+              onVaultPushed: () => vaultCommitted = true,
             );
-          }
 
-          return ExitCode.success;
-        } finally {
-          ownedHttp?.close();
-        }
+            if (!result.mutatedVault) {
+              context.log(
+                'all configured certificates and profiles are up to date',
+              );
+            }
+
+            if (exportDir != null) {
+              await _exportResolvedTargets(
+                context,
+                vault,
+                result.resolvedTargets,
+                exportDir,
+                host: effectiveHost,
+              );
+            }
+
+            return ExitCode.success;
+          },
+          host: effectiveHost,
+          transport: transport,
+          signer: jwtSigner,
+          baseUri: ascBaseUri,
+          now: clock,
+          sleep: sleep,
+        );
       },
     );
   } on ShipException catch (error) {
@@ -1466,6 +1461,7 @@ Future<int> checkCertificates(
   Uri? ascBaseUri,
   DateTime Function()? now,
   ShipHost? host,
+  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
     context.log('certificate check interrupted before starting');
@@ -1513,128 +1509,123 @@ Future<int> checkCertificates(
     if (config.ascApiKey case final apiKey?
         when config.platform == null ||
             config.platform == VaultPlatform.apple) {
-      final resolvedKey = await resolveAscApiKey(
+      await withAscClient<void>(
         context,
         apiKey,
+        (ascClient) async {
+          final provisioning = AppleProvisioningClient(ascClient);
+          final currentTime = clock().toUtc();
+
+          final List<AscCertificate> liveCerts;
+          final List<AscProfile> liveProfiles;
+          if (config.auditWholeTeam) {
+            liveCerts = await provisioning.listCertificates(context);
+            liveProfiles = await provisioning.listProfiles(context);
+          } else if (config.appleTargets.isEmpty) {
+            context.log(
+              'no appleTargets configured; skipping the App Store Connect '
+              'audit (set auditWholeTeam to audit the whole team)',
+            );
+            liveCerts = const [];
+            liveProfiles = const [];
+          } else {
+            final certTypes = {
+              for (final target in config.appleTargets) target.certificateType,
+            };
+            final profileKeys = {
+              for (final target in config.appleTargets)
+                (target.profileType, target.profileName),
+            };
+            final seenCerts = <String>{};
+            liveCerts = [
+              for (final type in certTypes)
+                for (final cert in await provisioning.listCertificates(
+                  context,
+                  type: type,
+                ))
+                  if (seenCerts.add(cert.id)) cert,
+            ];
+            final seenProfiles = <String>{};
+            liveProfiles = [
+              for (final profileType in {
+                for (final target in config.appleTargets) target.profileType,
+              })
+                for (final profile in await provisioning.listProfiles(
+                  context,
+                  profileType: profileType,
+                ))
+                  if (profileKeys.contains((profileType, profile.name)) &&
+                      seenProfiles.add(profile.id))
+                    profile,
+            ];
+          }
+          for (final cert in liveCerts) {
+            final (status, remaining) = _evaluateExpiry(
+              cert.expirationDate,
+              currentTime,
+              config.warnBeforeExpiry,
+            );
+            allFindings.add(
+              CertAuditFinding(
+                path: 'asc://certificates/${cert.id}',
+                metadata: CertMetadata(
+                  id: cert.id,
+                  platform: VaultPlatform.apple,
+                  kind: VaultEntryKind.appleCertificate,
+                  identifier: cert.rawCertificateType,
+                  displayName: cert.name,
+                  serialNumber: cert.serialNumber.isEmpty
+                      ? null
+                      : cert.serialNumber,
+                  expiresAt: cert.expirationDate,
+                  extra: {'certificateType': cert.rawCertificateType},
+                ),
+                status: status,
+                remaining: remaining,
+              ),
+            );
+          }
+
+          for (final profile in liveProfiles) {
+            final (expiryStatus, remaining) = _evaluateExpiry(
+              profile.expirationDate,
+              currentTime,
+              config.warnBeforeExpiry,
+            );
+            final status = expiryStatus == CertHealthStatus.expired
+                ? CertHealthStatus.expired
+                : !profile.isActive
+                ? CertHealthStatus.invalid
+                : expiryStatus;
+            allFindings.add(
+              CertAuditFinding(
+                path: 'asc://profiles/${profile.id}',
+                metadata: CertMetadata(
+                  id: profile.id,
+                  platform: VaultPlatform.apple,
+                  kind: VaultEntryKind.appleProfile,
+                  identifier: profile.name,
+                  displayName: profile.name,
+                  expiresAt: profile.expirationDate,
+                  extra: {
+                    'profileType': profile.rawProfileType,
+                    'profileState': profile.profileState,
+                    'uuid': profile.uuid,
+                  },
+                ),
+                status: status,
+                remaining: remaining,
+              ),
+            );
+          }
+        },
         host: effectiveHost,
+        transport: transport,
+        signer: jwtSigner,
+        baseUri: ascBaseUri,
+        now: clock,
+        sleep: sleep,
       );
-      final ownedHttp = transport == null ? DartIoShipHttpClient() : null;
-      try {
-        final ascClient = AscApiClient(
-          key: resolvedKey,
-          transport: transport ?? ownedHttp!.send,
-          signer: jwtSigner,
-          baseUri: ascBaseUri,
-          now: clock,
-        );
-        final provisioning = AppleProvisioningClient(ascClient);
-        final currentTime = clock().toUtc();
-
-        final List<AscCertificate> liveCerts;
-        final List<AscProfile> liveProfiles;
-        if (config.auditWholeTeam) {
-          liveCerts = await provisioning.listCertificates(context);
-          liveProfiles = await provisioning.listProfiles(context);
-        } else if (config.appleTargets.isEmpty) {
-          context.log(
-            'no appleTargets configured; skipping the App Store Connect '
-            'audit (set auditWholeTeam to audit the whole team)',
-          );
-          liveCerts = const [];
-          liveProfiles = const [];
-        } else {
-          final certTypes = {
-            for (final target in config.appleTargets) target.certificateType,
-          };
-          final profileKeys = {
-            for (final target in config.appleTargets)
-              (target.profileType, target.profileName),
-          };
-          final seenCerts = <String>{};
-          liveCerts = [
-            for (final type in certTypes)
-              for (final cert in await provisioning.listCertificates(
-                context,
-                type: type,
-              ))
-                if (seenCerts.add(cert.id)) cert,
-          ];
-          final seenProfiles = <String>{};
-          liveProfiles = [
-            for (final profileType in {
-              for (final target in config.appleTargets) target.profileType,
-            })
-              for (final profile in await provisioning.listProfiles(
-                context,
-                profileType: profileType,
-              ))
-                if (profileKeys.contains((profileType, profile.name)) &&
-                    seenProfiles.add(profile.id))
-                  profile,
-          ];
-        }
-        for (final cert in liveCerts) {
-          final (status, remaining) = _evaluateExpiry(
-            cert.expirationDate,
-            currentTime,
-            config.warnBeforeExpiry,
-          );
-          allFindings.add(
-            CertAuditFinding(
-              path: 'asc://certificates/${cert.id}',
-              metadata: CertMetadata(
-                id: cert.id,
-                platform: VaultPlatform.apple,
-                kind: VaultEntryKind.appleCertificate,
-                identifier: cert.rawCertificateType,
-                displayName: cert.name,
-                serialNumber: cert.serialNumber.isEmpty
-                    ? null
-                    : cert.serialNumber,
-                expiresAt: cert.expirationDate,
-                extra: {'certificateType': cert.rawCertificateType},
-              ),
-              status: status,
-              remaining: remaining,
-            ),
-          );
-        }
-
-        for (final profile in liveProfiles) {
-          final (expiryStatus, remaining) = _evaluateExpiry(
-            profile.expirationDate,
-            currentTime,
-            config.warnBeforeExpiry,
-          );
-          final status = expiryStatus == CertHealthStatus.expired
-              ? CertHealthStatus.expired
-              : !profile.isActive
-              ? CertHealthStatus.invalid
-              : expiryStatus;
-          allFindings.add(
-            CertAuditFinding(
-              path: 'asc://profiles/${profile.id}',
-              metadata: CertMetadata(
-                id: profile.id,
-                platform: VaultPlatform.apple,
-                kind: VaultEntryKind.appleProfile,
-                identifier: profile.name,
-                displayName: profile.name,
-                expiresAt: profile.expirationDate,
-                extra: {
-                  'profileType': profile.rawProfileType,
-                  'profileState': profile.profileState,
-                  'uuid': profile.uuid,
-                },
-              ),
-              status: status,
-              remaining: remaining,
-            ),
-          );
-        }
-      } finally {
-        ownedHttp?.close();
-      }
     }
 
     allFindings.sort((a, b) {
@@ -1748,6 +1739,7 @@ Future<int> registerAppleDevices(
   Uri? ascBaseUri,
   DateTime Function()? now,
   ShipHost? host,
+  Future<void> Function(Duration delay)? sleep,
 }) async {
   if (context.isInterrupted) {
     context.log('device registration interrupted before starting');
@@ -1824,82 +1816,77 @@ Future<int> registerAppleDevices(
       }
     }
 
-    final resolvedKey = await resolveAscApiKey(
+    return await withAscClient<int>(
       context,
       config.ascApiKey,
-      host: effectiveHost,
-    );
+      (ascClient) async {
+        final provisioning = AppleProvisioningClient(ascClient);
 
-    final ownedHttp = transport == null ? DartIoShipHttpClient() : null;
-    try {
-      final ascClient = AscApiClient(
-        key: resolvedKey,
-        transport: transport ?? ownedHttp!.send,
-        signer: jwtSigner,
-        baseUri: ascBaseUri,
-        now: now,
-      );
-      final provisioning = AppleProvisioningClient(ascClient);
+        final existing = await provisioning.listDevices(context);
+        final existingByUdid = <String, AscDevice>{
+          for (final device in existing)
+            device.udid.trim().toLowerCase(): device,
+        };
+        final knownUdids = <String>{...existingByUdid.keys};
 
-      final existing = await provisioning.listDevices(context);
-      final existingByUdid = <String, AscDevice>{
-        for (final device in existing) device.udid.trim().toLowerCase(): device,
-      };
-      final knownUdids = <String>{...existingByUdid.keys};
-
-      var skippedCount = 0;
-      for (final entry in entries) {
-        if (context.isInterrupted) {
-          context.log(
-            'device registration interrupted after registering '
-            '$registeredCount device(s)',
-          );
-          return registeredCount > 0
-              ? ExitCode.continuationFailed
-              : ExitCode.taskFailed;
-        }
-        final normalizedUdid = entry.udid.trim().toLowerCase();
-        if (knownUdids.contains(normalizedUdid)) {
-          skippedCount++;
-          final existingDevice = existingByUdid[normalizedUdid];
-          if (existingDevice != null && !existingDevice.isEnabled) {
+        var skippedCount = 0;
+        for (final entry in entries) {
+          if (context.isInterrupted) {
             context.log(
-              'warning: device `${entry.name}` (${entry.udid}) is already '
-              'registered in App Store Connect as `${existingDevice.name}` '
-              'with status `${existingDevice.status}` and will not be included '
-              'in provisioning profiles until re-enabled',
+              'device registration interrupted after registering '
+              '$registeredCount device(s)',
             );
-          } else {
-            context.log(
-              'skipping already-registered device `${entry.name}` '
-              '(${entry.udid})',
-            );
+            return registeredCount > 0
+                ? ExitCode.continuationFailed
+                : ExitCode.taskFailed;
           }
-          continue;
+          final normalizedUdid = entry.udid.trim().toLowerCase();
+          if (knownUdids.contains(normalizedUdid)) {
+            skippedCount++;
+            final existingDevice = existingByUdid[normalizedUdid];
+            if (existingDevice != null && !existingDevice.isEnabled) {
+              context.log(
+                'warning: device `${entry.name}` (${entry.udid}) is already '
+                'registered in App Store Connect as `${existingDevice.name}` '
+                'with status `${existingDevice.status}` and will not be '
+                'included in provisioning profiles until re-enabled',
+              );
+            } else {
+              context.log(
+                'skipping already-registered device `${entry.name}` '
+                '(${entry.udid})',
+              );
+            }
+            continue;
+          }
+
+          final created = await provisioning.registerDevice(
+            context,
+            name: entry.name,
+            udid: entry.udid,
+            platform: entry.platform,
+          );
+          knownUdids.add(normalizedUdid);
+          registeredCount++;
+          context.log(
+            'registered device `${created.name}` (${created.udid}, '
+            '${created.rawPlatform})',
+          );
         }
 
-        final created = await provisioning.registerDevice(
-          context,
-          name: entry.name,
-          udid: entry.udid,
-          platform: entry.platform,
-        );
-        knownUdids.add(normalizedUdid);
-        registeredCount++;
         context.log(
-          'registered device `${created.name}` (${created.udid}, '
-          '${created.rawPlatform})',
+          'Apple devices summary: $registeredCount registered, '
+          '$skippedCount already present (${entries.length} total)',
         );
-      }
-
-      context.log(
-        'Apple devices summary: $registeredCount registered, '
-        '$skippedCount already present (${entries.length} total)',
-      );
-      return ExitCode.success;
-    } finally {
-      ownedHttp?.close();
-    }
+        return ExitCode.success;
+      },
+      host: effectiveHost,
+      transport: transport,
+      signer: jwtSigner,
+      baseUri: ascBaseUri,
+      now: now,
+      sleep: sleep,
+    );
   } on ShipException catch (error) {
     context.log('appleDevicesRegister error: ${error.message}');
     if (error.exitCode == ExitCode.missingTool) {

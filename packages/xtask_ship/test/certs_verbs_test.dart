@@ -3600,4 +3600,100 @@ udid,name,platform
       },
     );
   });
+
+  group('App Store Connect key masking', () {
+    const target = AppleCertSyncTarget(
+      bundleId: 'com.example.app',
+      certificateType: AppleCertificateType.distribution,
+      profileType: AppleProfileType.iosAppStore,
+      profileName: 'AppStore com.example.app',
+    );
+
+    VerbContext actionsContext() => makeContext(
+      env: const {'GITHUB_ACTIONS': 'true'},
+      collectWith: fakeOpenSsl(calls: []),
+    );
+
+    // A 503 is retried, so the waits show that the verb handed `sleep` on.
+    var waits = 0;
+    setUp(() => waits = 0);
+    Future<void> sleep(Duration delay) async => waits++;
+
+    ShipHttpTransport unavailableAsc() => checkedAsc(
+      (_) async => _jsonResponse({'errors': const <Object>[]}, statusCode: 503),
+    );
+
+    // The workflow command takes one line, so each line of the PEM is its own.
+    void expectKeyMasked() {
+      expect(
+        logs,
+        containsAll([
+          '::add-mask::-----BEGIN PRIVATE KEY-----',
+          '::add-mask::fake-p8',
+          '::add-mask::-----END PRIVATE KEY-----',
+        ]),
+      );
+      expect(waits, greaterThan(0));
+    }
+
+    test('by certsSync', () async {
+      await syncCertificates(
+        actionsContext(),
+        CertSyncConfig.backend(
+          backend: MemoryVaultBackend(),
+          passphrase: const InlineSecret('pw-vault'),
+          readonly: false,
+          ascApiKey: _testAscKey,
+          appleTargets: const [target],
+          cipher: fastCipher,
+        ),
+        transport: unavailableAsc(),
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+        sleep: sleep,
+      );
+      expectKeyMasked();
+    });
+
+    test('by certsCheck', () async {
+      await checkCertificates(
+        actionsContext(),
+        CertCheckConfig.backend(
+          backend: MemoryVaultBackend(),
+          passphrase: const InlineSecret('pw-vault'),
+          ascApiKey: _testAscKey,
+          appleTargets: const [target],
+          cipher: fastCipher,
+        ),
+        transport: unavailableAsc(),
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+        sleep: sleep,
+      );
+      expectKeyMasked();
+    });
+
+    test('by appleDevicesRegister', () async {
+      await registerAppleDevices(
+        actionsContext(),
+        const AppleDevicesRegisterConfig(
+          ascApiKey: _testAscKey,
+          devices: [
+            AppleDeviceEntry(
+              udid: '00008030-0000000000000001',
+              name: 'First Device',
+            ),
+          ],
+        ),
+        transport: unavailableAsc(),
+        jwtSigner: _FakeEs256Signer(),
+        now: () => fixedNow,
+        host: ShipHost.fake(isLinux: true),
+        sleep: sleep,
+      );
+      expectKeyMasked();
+    });
+  });
 }

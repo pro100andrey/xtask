@@ -546,9 +546,10 @@ Future<void> signWindowsBinary(
     }
   }
   if (result.exitCode != ExitCode.success) {
-    final detail = redactSecrets(summarizeProcessOutput(result), [
-      ?secretToSanitize,
-    ]);
+    final detail = summarizeProcessOutput(
+      result,
+      secrets: [?secretToSanitize],
+    );
     throw ShipException(
       'failed to sign `$filePath` (exit ${result.exitCode})'
       '${detail.isEmpty ? '' : ': $detail'}',
@@ -674,7 +675,7 @@ Future<({String thumbprint, bool imported})> _importEphemeralPfx(
         interruptTeardown: interruptTeardown,
       );
     }
-    final detail = redactSecrets(summarizeProcessOutput(result), [password]);
+    final detail = summarizeProcessOutput(result, secrets: [password]);
     throw ShipException(
       r'failed to import ephemeral PFX certificate into CurrentUser\My '
       '(exit ${result.exitCode})${detail.isEmpty ? '' : ': $detail'}',

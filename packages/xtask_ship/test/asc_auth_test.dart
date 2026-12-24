@@ -166,6 +166,18 @@ void main() {
         ),
         throwsA(isA<SecretException>()),
       );
+
+      await expectLater(
+        resolveAscApiKey(
+          makeContext(),
+          AscApiKey(
+            keyId: const InlineSecret('KEY123'),
+            issuerId: const InlineSecret('issuer\x00one'),
+            privateKey: InlineSecret(testP8Pem),
+          ),
+        ),
+        throwsA(isA<SecretException>()),
+      );
     });
 
     test('materializeP8 writes AuthKey_<keyId>.p8 with chmod 0600 on POSIX '

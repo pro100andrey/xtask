@@ -1602,7 +1602,7 @@ ShipHttpException _buildError({
   final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
   final pathLabel = uri.path.isEmpty ? '/' : uri.path;
   final target = '${uri.scheme}://$authority$pathLabel';
-  final summary = _extractApiErrorSummary(response);
+  final summary = _extractApiErrorSummary(response, secrets);
   final message = redactSecrets(
     summary == null
         ? '$service $method $target failed with HTTP ${response.statusCode}'
@@ -1613,7 +1613,10 @@ ShipHttpException _buildError({
   return ShipHttpException(message, statusCode: response.statusCode);
 }
 
-String? _extractApiErrorSummary(ShipHttpResponse response) {
+String? _extractApiErrorSummary(
+  ShipHttpResponse response,
+  List<String> secrets,
+) {
   if (response.bodyBytes.isEmpty) {
     return null;
   }
@@ -1637,7 +1640,8 @@ String? _extractApiErrorSummary(ShipHttpResponse response) {
   } on FormatException {
     // Non-JSON response body (for example Azure Blob XML error).
   }
-  final text = response.bodyText.trim();
+  // Redacted before the cut, which could leave the start of a secret.
+  final text = redactSecrets(response.bodyText, secrets).trim();
   if (text.isEmpty) {
     return null;
   }

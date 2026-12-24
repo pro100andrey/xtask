@@ -463,11 +463,10 @@ Future<void> _verifyKeystoreWithKeytool(
       exitCode: ExitCode.missingTool,
     );
   }
-  final detail = redactSecrets(summarizeProcessOutput(result), [
-    storePassword,
-    keyPassword,
-    keyAlias,
-  ]);
+  final detail = summarizeProcessOutput(
+    result,
+    secrets: [storePassword, keyPassword, keyAlias],
+  );
   throw SecretException(
     'Android keystore verification failed (`keytool -list` exit '
     '${result.exitCode})${detail.isEmpty ? '' : ': $detail'}',

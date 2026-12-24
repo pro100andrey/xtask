@@ -283,10 +283,19 @@ Future<int> setFileMode(VerbContext context, String mode, File file) =>
 
 /// Formats a concise single-line diagnostic summary from [result]'s `stderr`
 /// (falling back to `stdout` when `stderr` is empty).
-String summarizeProcessOutput(Captured result, {int maxLength = 400}) {
-  final raw = result.stderr.trim().isNotEmpty
-      ? result.stderr.trim()
-      : result.stdout.trim();
+///
+/// [secrets] are redacted from the output as the tool wrote it: collapsing the
+/// whitespace rewrites a secret that holds any, and cutting at [maxLength] can
+/// leave the start of one.
+String summarizeProcessOutput(
+  Captured result, {
+  Iterable<String> secrets = const [],
+  int maxLength = 400,
+}) {
+  final output = result.stderr.trim().isNotEmpty
+      ? result.stderr
+      : result.stdout;
+  final raw = redactSecrets(output, secrets).trim();
   if (raw.isEmpty) {
     return '';
   }

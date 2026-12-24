@@ -567,6 +567,48 @@ void main() {
       expect(ran, isEmpty);
     });
 
+    test('redacts a password keytool echoes before the summary rewrites or '
+        'cuts it', () async {
+      const password = 'Qz7  spaced  password';
+      final ctx = makeContext(
+        collectWith:
+            (
+              argv, {
+              workingDirectory,
+              env,
+              unsetEnv,
+              includeParentEnvironment = true,
+              timeout,
+              stdin,
+            }) async => (
+              exitCode: ExitCode.taskFailed,
+              stdout: '',
+              // Once where collapsing whitespace would rewrite it, and once
+              // across the length the summary is cut at.
+              stderr: 'bad password $password ${'x' * 350} $password',
+            ),
+      );
+
+      await expectLater(
+        withAndroidSigning(
+          ctx,
+          const AndroidKeystoreConfig(
+            keystore: InlineSecret('ks'),
+            storePassword: InlineSecret(password),
+            keyAlias: InlineSecret('upload'),
+            keyPassword: InlineSecret('OtherSecret888'),
+          ),
+          (_) async => 0,
+          host: ShipHost.fake(isWindows: true),
+        ),
+        throwsA(
+          isA<SecretException>()
+              .having((e) => e.message, 'no leak', isNot(contains('Qz7')))
+              .having((e) => e.message, 'redacted', contains('<redacted>')),
+        ),
+      );
+    });
+
     test('preserves ExitCode.missingTool (3) when keytool is missing and '
         'redacts password when keytool fails', () async {
       const secretPass = 'TopSecretPass999';
