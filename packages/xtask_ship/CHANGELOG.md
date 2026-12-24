@@ -6,7 +6,7 @@ First release: release verbs for `xtask`.
 
 ### Added
 
-- **Apple:** `appleBuildIpa`, `appleBuildMacosPkg` and `appleBuildMacosDmg`
+- **Apple:** `appleBuildIpa`, `appleBuildMacosPkg` and `appleBuildMacosArchive`
   build and sign inside a temporary keychain that is removed afterwards, after
   Ctrl-C too; macOS apps are signed from the inside out.
   `appleNotarize` notarizes and staples. `appStoreUpload` uploads an `.ipa`
