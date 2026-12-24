@@ -4,7 +4,7 @@ library;
 import 'package:xtask/xtask.dart';
 
 import '../_internal.dart';
-import '../apple_build.dart';
+import '../apple/verify.dart';
 import '../apple_config.dart';
 import '../asc_auth.dart';
 import '../asc_connection.dart';
@@ -51,332 +51,428 @@ Future<int> uploadToAppStore(
   AscConnection connection = const AscConnection(),
   ShipHost? host,
 }) async {
-  DartIoShipHttpClient? ownedHttpClient;
+  final clients = _ReleaseClients(connection);
   try {
-    final effectiveHost = host ?? ShipHost.current();
-    if (!effectiveHost.isMacOS) {
-      throw ShipException(
-        'App Store Connect upload requires macOS (`xcrun altool`); '
-        'current host: ${effectiveHost.operatingSystem}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final effectiveKeySpec = ascApiKey ?? app.ascApiKey;
-    if (effectiveKeySpec == null) {
-      throw const ShipException(
-        'App Store Connect upload requires an AscApiKey',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final expectedExt = app.platform == ApplePlatform.ios ? '.ipa' : '.pkg';
-    if (!artifactPath.toLowerCase().endsWith(expectedExt)) {
-      throw ShipException(
-        'App Store Connect upload for ${app.platform.name} requires a '
-        '`$expectedExt` artifact, got `$artifactPath`',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final needsPostUpload =
-        !validateOnly && (testFlight != null || appStoreRelease != null);
-    final effectiveVersion = (await resolveRequestedVersion(
+    final upload = await _preflight(
       context,
-      directory: app.projectDir,
+      app,
+      artifactPath: artifactPath,
       version: version,
       buildNumber: buildNumber,
-      required: needsPostUpload,
-      host: effectiveHost,
-    ))?.requireApple();
-
-    // Pre-flight artifact check before upload.
-    final verification = await verifyAppleArtifact(
+      ascApiKey: ascApiKey,
+      testFlight: testFlight,
+      appStoreRelease: appStoreRelease,
+      validateOnly: validateOnly,
+      clients: clients,
+      host: host,
+    );
+    final uploadCode = await _altoolUpload(
       context,
-      artifactPath,
-      expectedBundleId: app.bundleId,
-      expectedVersion: effectiveVersion,
-      host: effectiveHost,
+      app,
+      upload,
+      validateOnly: validateOnly,
+      useUploadApp: useUploadApp,
     );
-
-    // Export compliance: a run that submits for App Store review or to
-    // external testers needs an answer. Find out before the upload when the
-    // `.ipa`'s Info.plist can tell; a `.pkg` is checked after processing.
-    final complianceAnswer = _exportComplianceAnswer(
-      testFlight,
-      appStoreRelease,
-    );
-    final complianceRequired =
-        needsPostUpload &&
-        ((appStoreRelease?.submitForReview ?? false) ||
-            (testFlight?.distributeExternal ?? false));
-    if (complianceRequired &&
-        complianceAnswer == null &&
-        verification.appBundleName != null &&
-        verification.usesNonExemptEncryption == null) {
-      throw const ShipException(
-        'export compliance is unanswered: the `.ipa` Info.plist has no '
-        '`ITSAppUsesNonExemptEncryption` and neither '
-        '`TestFlightOptions.usesNonExemptEncryption` nor '
-        '`AppStoreReleaseOptions.usesNonExemptEncryption` is set; add the key '
-        'to Info.plist once (recommended) or set the option. Nothing was '
-        'uploaded.',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    // Pre-flight release notes validation BEFORE uploading binary (skipped
-    // when validateOnly is true / no post-upload steps will run).
-    if (needsPostUpload) {
-      final notesVersion =
-          effectiveVersion?.versionName ?? verification.shortVersion ?? '';
-      if (testFlight?.releaseNotes case final tfNotes?) {
-        final loaded = await loadReleaseNotes(
-          context,
-          tfNotes,
-          version: notesVersion,
-        );
-        assertValidReleaseNotes(
-          loaded,
-          maxChars: appStoreReleaseNotesMaxChars,
-          storeName: 'TestFlight',
-        );
-      }
-      if (appStoreRelease?.releaseNotes case final asNotes?) {
-        final loaded = await loadReleaseNotes(
-          context,
-          asNotes,
-          version: notesVersion,
-        );
-        assertValidReleaseNotes(
-          loaded,
-          maxChars: appStoreReleaseNotesMaxChars,
-          storeName: 'App Store',
-        );
-      }
-    }
-
-    final resolvedKey = await resolveAscApiKey(
-      context,
-      effectiveKeySpec,
-      host: effectiveHost,
-    );
-    emitCiMask(context, resolvedKey.privateKeyPem, host: effectiveHost);
-
-    AppStoreConnectReleaseClient? releaseClient;
-    AppStoreConnectReleaseClient ensureReleaseClient() {
-      if (releaseClient case final existing?) {
-        return existing;
-      }
-      final effectiveTransport =
-          connection.transport ??
-          (ownedHttpClient ??= DartIoShipHttpClient()).send;
-      final ascApi = AscApiClient(
-        key: resolvedKey,
-        transport: effectiveTransport,
-        signer: connection.jwtSigner,
-        baseUri: connection.baseUri,
-        now: connection.now,
-        sleep: connection.sleep,
-      );
-      return releaseClient = AppStoreConnectReleaseClient(ascApi);
-    }
-
-    var resolvedAppleId = app.appleId?.trim();
-    if (resolvedAppleId != null && resolvedAppleId.isEmpty) {
-      resolvedAppleId = null;
-    }
-    if (resolvedAppleId != null) {
-      resolvedAppleId = validateResourceId(resolvedAppleId, 'appleId');
-    }
-    if (resolvedAppleId == null && needsPostUpload) {
-      final lookedUp = await ensureReleaseClient().findAppIdByBundleId(
-        context,
-        app.bundleId,
-      );
-      if (lookedUp == null) {
-        throw ShipException(
-          'no App Store Connect app has the bundle id `${app.bundleId}`; '
-          'register the app, or set AppleApp.appleId to the Apple ID of the '
-          'one to upload to. Nothing was uploaded.',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      resolvedAppleId = validateResourceId(lookedUp, 'appleId');
-    }
-
-    ensureToolAvailable(
-      context,
-      'xcrun',
-      installHint: 'requires Xcode Command Line Tools',
-    );
-
-    // Execute upload with materialized .p8 in scratch dir via
-    // API_PRIVATE_KEYS_DIR.
-    final uploadCode = await context.withScratchDir((scratch) async {
-      await resolvedKey.materializeP8(context, scratch, host: effectiveHost);
-      final altoolArgv = _buildAltoolArgv(
-        app: app,
-        artifactPath: verification.artifactPath,
-        appleId: resolvedAppleId,
-        version: effectiveVersion,
-        key: resolvedKey,
-        validateOnly: validateOnly,
-        useUploadApp: useUploadApp,
-      );
-      if (context.isInterrupted) {
-        context.log('interrupted before xcrun altool upload');
-        return ExitCode.taskFailed;
-      }
-      final code = await context.run(
-        altoolArgv,
-        env: {'API_PRIVATE_KEYS_DIR': scratch.path},
-      );
-      if (code == ExitCode.success) {
-        if (context.isInterrupted) {
-          if (validateOnly) {
-            context.log(
-              'interrupted right after `xcrun altool` validated the '
-              'artifact; nothing was uploaded',
-            );
-            return ExitCode.taskFailed;
-          }
-          context.log(
-            'interrupted right after `xcrun altool` upload succeeded; '
-            'post-upload steps did not run. Do not upload this build again: '
-            'check App Store Connect and finish the setup there',
-          );
-          return ExitCode.continuationFailed;
-        }
-        return ExitCode.success;
-      }
-      if (code == ExitCode.missingTool) {
-        context.log('macOS `xcrun` CLI not found on PATH');
-        return ExitCode.missingTool;
-      }
-      if (context.isInterrupted) {
-        if (validateOnly) {
-          context.log(
-            'interrupted during `xcrun altool` validation; nothing was '
-            'uploaded',
-          );
-          return ExitCode.taskFailed;
-        }
-        context.log(
-          'interrupted during `xcrun altool` upload; the build may or may not '
-          'have reached App Store Connect, check App Store Connect for it '
-          'before re-running',
-        );
-        return ExitCode.continuationFailed;
-      }
-      context.log('`xcrun altool` failed (exit $code)');
-      return ExitCode.taskFailed;
-    }, prefix: 'xtask_altool_');
-
-    if (uploadCode != ExitCode.success || validateOnly || !needsPostUpload) {
+    if (uploadCode != ExitCode.success ||
+        validateOnly ||
+        !upload.needsPostUpload) {
       return uploadCode;
     }
-
-    // Upload has SUCCEEDED on App Store Connect; any failure from here onward
-    // MUST return ExitCode.continuationFailed (4).
-    context.log(
-      'App Store Connect upload succeeded for ${app.bundleId} '
-      '(${effectiveVersion!.iosShortVersion}+'
-      '${effectiveVersion.iosBundleVersion})',
+    // Awaited: `finally` must not close the client while these steps use it.
+    return await _postUpload(
+      context,
+      app,
+      upload,
+      testFlight: testFlight,
+      appStoreRelease: appStoreRelease,
+      connection: connection,
+      clients: clients,
     );
-
-    try {
-      if (context.isInterrupted) {
-        context.log(
-          'App Store Connect upload succeeded, but post-upload configuration '
-          'was interrupted',
-        );
-        return ExitCode.continuationFailed;
-      }
-
-      final client = ensureReleaseClient();
-      final appId = resolvedAppleId!;
-      final shortVersion = effectiveVersion.iosShortVersion;
-      final bundleVersion = effectiveVersion.iosBundleVersion;
-
-      final untilValid =
-          (testFlight?.waitForProcessing ?? false) ||
-          (appStoreRelease?.waitForProcessing ?? false);
-      // The schedule of whoever asked to wait; with neither, TestFlight's.
-      final waits = (testFlight?.waitForProcessing ?? false)
-          ? testFlight!.waits
-          : (appStoreRelease?.waitForProcessing ?? false)
-          ? appStoreRelease!.waits
-          : testFlight?.waits ?? appStoreRelease!.waits;
-
-      // A build just uploaded is not listed yet, so it is always waited for;
-      // `waitForProcessing` only says whether it also has to be `VALID`.
-      final build = await client.waitForBuildProcessing(
-        context,
-        appId: appId,
-        version: shortVersion,
-        buildNumber: bundleVersion,
-        platform: app.platform,
-        waits: waits,
-        sleep: connection.sleep,
-        untilValid: untilValid,
-      );
-
-      await client.ensureExportCompliance(
-        context,
-        buildId: build.id,
-        answer: complianceAnswer,
-        // An answer in the `.ipa`'s Info.plist is App Store Connect's to read.
-        required:
-            complianceRequired && verification.usesNonExemptEncryption == null,
-        waits: waits,
-        sleep: connection.sleep,
-      );
-
-      if (testFlight case final tfOptions?) {
-        await client.configureTestFlight(
-          context,
-          buildId: build.id,
-          options: tfOptions,
-          version: effectiveVersion.versionName,
-          appId: appId,
-        );
-      }
-
-      if (appStoreRelease case final releaseOptions?) {
-        await client.prepareAppStoreRelease(
-          context,
-          appId: appId,
-          buildId: build.id,
-          platform: app.platform,
-          version: shortVersion,
-          options: releaseOptions,
-          releaseNotesVersion: effectiveVersion.versionName,
-          sleep: connection.sleep,
-        );
-      }
-
-      if (context.isInterrupted) {
-        context.log(
-          'App Store Connect upload succeeded, but post-upload step was '
-          'interrupted',
-        );
-        return ExitCode.continuationFailed;
-      }
-      return ExitCode.success;
-    } on Object catch (error) {
-      final sanitized = redactSecrets('$error', [resolvedKey.privateKeyPem]);
-      context.log(
-        'App Store Connect upload succeeded, but post-upload step failed: '
-        '$sanitized',
-      );
-      return ExitCode.continuationFailed;
-    }
   } on ShipException catch (error) {
     context.log(error.message);
     return error.exitCode;
   } finally {
-    ownedHttpClient?.close();
+    clients.close();
+  }
+}
+
+/// What [_preflight] settled about an upload, for the steps after it.
+typedef _Upload = ({
+  ShipHost host,
+  ResolvedAscApiKey key,
+  String artifactPath,
+  AppVersion? version,
+  String? appleId,
+  bool needsPostUpload,
+  bool? complianceAnswer,
+  bool complianceRequired,
+});
+
+/// The App Store Connect client of one upload, made when first asked for, with
+/// the HTTP client it opens if the connection brings no transport.
+final class _ReleaseClients {
+  _ReleaseClients(this.connection);
+
+  final AscConnection connection;
+  DartIoShipHttpClient? _ownedHttpClient;
+  AppStoreConnectReleaseClient? _client;
+
+  AppStoreConnectReleaseClient open(ResolvedAscApiKey key) =>
+      _client ??= AppStoreConnectReleaseClient(
+        AscApiClient(
+          key: key,
+          transport:
+              connection.transport ??
+              (_ownedHttpClient ??= DartIoShipHttpClient()).send,
+          signer: connection.jwtSigner,
+          baseUri: connection.baseUri,
+          now: connection.now,
+          sleep: connection.sleep,
+        ),
+      );
+
+  void close() => _ownedHttpClient?.close();
+}
+
+/// Everything checked before anything is uploaded. Throws a [ShipException].
+Future<_Upload> _preflight(
+  VerbContext context,
+  AppleApp app, {
+  required String artifactPath,
+  required AppVersion? version,
+  required BuildNumberSource? buildNumber,
+  required AscApiKey? ascApiKey,
+  required TestFlightOptions? testFlight,
+  required AppStoreReleaseOptions? appStoreRelease,
+  required bool validateOnly,
+  required _ReleaseClients clients,
+  required ShipHost? host,
+}) async {
+  final effectiveHost = host ?? ShipHost.current();
+  if (!effectiveHost.isMacOS) {
+    throw ShipException(
+      'App Store Connect upload requires macOS (`xcrun altool`); '
+      'current host: ${effectiveHost.operatingSystem}',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final effectiveKeySpec = ascApiKey ?? app.ascApiKey;
+  if (effectiveKeySpec == null) {
+    throw const ShipException(
+      'App Store Connect upload requires an AscApiKey',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final expectedExt = app.platform == ApplePlatform.ios ? '.ipa' : '.pkg';
+  if (!artifactPath.toLowerCase().endsWith(expectedExt)) {
+    throw ShipException(
+      'App Store Connect upload for ${app.platform.name} requires a '
+      '`$expectedExt` artifact, got `$artifactPath`',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  final needsPostUpload =
+      !validateOnly && (testFlight != null || appStoreRelease != null);
+  final effectiveVersion = (await resolveRequestedVersion(
+    context,
+    directory: app.projectDir,
+    version: version,
+    buildNumber: buildNumber,
+    required: needsPostUpload,
+    host: effectiveHost,
+  ))?.requireApple();
+
+  // Pre-flight artifact check before upload.
+  final verification = await verifyAppleArtifact(
+    context,
+    artifactPath,
+    expectedBundleId: app.bundleId,
+    expectedVersion: effectiveVersion,
+    host: effectiveHost,
+  );
+
+  // Export compliance: a run that submits for App Store review or to
+  // external testers needs an answer. Find out before the upload when the
+  // `.ipa`'s Info.plist can tell; a `.pkg` is checked after processing.
+  final complianceAnswer = _exportComplianceAnswer(
+    testFlight,
+    appStoreRelease,
+  );
+  final complianceRequired =
+      needsPostUpload &&
+      ((appStoreRelease?.submitForReview ?? false) ||
+          (testFlight?.distributeExternal ?? false));
+  if (complianceRequired &&
+      complianceAnswer == null &&
+      verification.appBundleName != null &&
+      verification.usesNonExemptEncryption == null) {
+    throw const ShipException(
+      'export compliance is unanswered: the `.ipa` Info.plist has no '
+      '`ITSAppUsesNonExemptEncryption` and neither '
+      '`TestFlightOptions.usesNonExemptEncryption` nor '
+      '`AppStoreReleaseOptions.usesNonExemptEncryption` is set; add the key '
+      'to Info.plist once (recommended) or set the option. Nothing was '
+      'uploaded.',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+
+  // Pre-flight release notes validation BEFORE uploading binary (skipped
+  // when validateOnly is true / no post-upload steps will run).
+  if (needsPostUpload) {
+    final notesVersion =
+        effectiveVersion?.versionName ?? verification.shortVersion ?? '';
+    if (testFlight?.releaseNotes case final tfNotes?) {
+      final loaded = await loadReleaseNotes(
+        context,
+        tfNotes,
+        version: notesVersion,
+      );
+      assertValidReleaseNotes(
+        loaded,
+        maxChars: appStoreReleaseNotesMaxChars,
+        storeName: 'TestFlight',
+      );
+    }
+    if (appStoreRelease?.releaseNotes case final asNotes?) {
+      final loaded = await loadReleaseNotes(
+        context,
+        asNotes,
+        version: notesVersion,
+      );
+      assertValidReleaseNotes(
+        loaded,
+        maxChars: appStoreReleaseNotesMaxChars,
+        storeName: 'App Store',
+      );
+    }
+  }
+
+  final resolvedKey = await resolveAscApiKey(
+    context,
+    effectiveKeySpec,
+    host: effectiveHost,
+  );
+  emitCiMask(context, resolvedKey.privateKeyPem, host: effectiveHost);
+
+  var resolvedAppleId = app.appleId?.trim();
+  if (resolvedAppleId != null && resolvedAppleId.isEmpty) {
+    resolvedAppleId = null;
+  }
+  if (resolvedAppleId != null) {
+    resolvedAppleId = validateResourceId(resolvedAppleId, 'appleId');
+  }
+  if (resolvedAppleId == null && needsPostUpload) {
+    final lookedUp = await clients
+        .open(resolvedKey)
+        .findAppIdByBundleId(
+          context,
+          app.bundleId,
+        );
+    if (lookedUp == null) {
+      throw ShipException(
+        'no App Store Connect app has the bundle id `${app.bundleId}`; '
+        'register the app, or set AppleApp.appleId to the Apple ID of the '
+        'one to upload to. Nothing was uploaded.',
+        exitCode: ExitCode.invalidFile,
+      );
+    }
+    resolvedAppleId = validateResourceId(lookedUp, 'appleId');
+  }
+
+  ensureToolAvailable(
+    context,
+    'xcrun',
+    installHint: 'requires Xcode Command Line Tools',
+  );
+
+  return (
+    host: effectiveHost,
+    key: resolvedKey,
+    artifactPath: verification.artifactPath,
+    version: effectiveVersion,
+    appleId: resolvedAppleId,
+    needsPostUpload: needsPostUpload,
+    complianceAnswer: complianceAnswer,
+    // An answer in the `.ipa`'s Info.plist is App Store Connect's to read.
+    complianceRequired:
+        complianceRequired && verification.usesNonExemptEncryption == null,
+  );
+}
+
+/// Runs `xcrun altool` with the key written to a scratch directory, and says
+/// what its exit and an interrupt mean for the run.
+Future<int> _altoolUpload(
+  VerbContext context,
+  AppleApp app,
+  _Upload upload, {
+  required bool validateOnly,
+  required bool useUploadApp,
+}) => context.withScratchDir((scratch) async {
+  await upload.key.materializeP8(context, scratch, host: upload.host);
+  final altoolArgv = _buildAltoolArgv(
+    app: app,
+    artifactPath: upload.artifactPath,
+    appleId: upload.appleId,
+    version: upload.version,
+    key: upload.key,
+    validateOnly: validateOnly,
+    useUploadApp: useUploadApp,
+  );
+  if (context.isInterrupted) {
+    context.log('interrupted before xcrun altool upload');
+    return ExitCode.taskFailed;
+  }
+  final code = await context.run(
+    altoolArgv,
+    env: {'API_PRIVATE_KEYS_DIR': scratch.path},
+  );
+  if (code == ExitCode.success) {
+    if (context.isInterrupted) {
+      if (validateOnly) {
+        context.log(
+          'interrupted right after `xcrun altool` validated the '
+          'artifact; nothing was uploaded',
+        );
+        return ExitCode.taskFailed;
+      }
+      context.log(
+        'interrupted right after `xcrun altool` upload succeeded; '
+        'post-upload steps did not run. Do not upload this build again: '
+        'check App Store Connect and finish the setup there',
+      );
+      return ExitCode.continuationFailed;
+    }
+    return ExitCode.success;
+  }
+  if (code == ExitCode.missingTool) {
+    context.log('macOS `xcrun` CLI not found on PATH');
+    return ExitCode.missingTool;
+  }
+  if (context.isInterrupted) {
+    if (validateOnly) {
+      context.log(
+        'interrupted during `xcrun altool` validation; nothing was '
+        'uploaded',
+      );
+      return ExitCode.taskFailed;
+    }
+    context.log(
+      'interrupted during `xcrun altool` upload; the build may or may not '
+      'have reached App Store Connect, check App Store Connect for it '
+      'before re-running',
+    );
+    return ExitCode.continuationFailed;
+  }
+  context.log('`xcrun altool` failed (exit $code)');
+  return ExitCode.taskFailed;
+}, prefix: 'xtask_altool_');
+
+/// The steps after an upload that happened. It cannot be repeated, so every
+/// failure from here on is [ExitCode.continuationFailed].
+Future<int> _postUpload(
+  VerbContext context,
+  AppleApp app,
+  _Upload upload, {
+  required TestFlightOptions? testFlight,
+  required AppStoreReleaseOptions? appStoreRelease,
+  required AscConnection connection,
+  required _ReleaseClients clients,
+}) async {
+  final version = upload.version!;
+  context.log(
+    'App Store Connect upload succeeded for ${app.bundleId} '
+    '(${version.iosShortVersion}+'
+    '${version.iosBundleVersion})',
+  );
+
+  try {
+    if (context.isInterrupted) {
+      context.log(
+        'App Store Connect upload succeeded, but post-upload configuration '
+        'was interrupted',
+      );
+      return ExitCode.continuationFailed;
+    }
+
+    final client = clients.open(upload.key);
+    final appId = upload.appleId!;
+    final shortVersion = version.iosShortVersion;
+    final bundleVersion = version.iosBundleVersion;
+
+    final untilValid =
+        (testFlight?.waitForProcessing ?? false) ||
+        (appStoreRelease?.waitForProcessing ?? false);
+    // The schedule of whoever asked to wait; with neither, TestFlight's.
+    final waits = (testFlight?.waitForProcessing ?? false)
+        ? testFlight!.waits
+        : (appStoreRelease?.waitForProcessing ?? false)
+        ? appStoreRelease!.waits
+        : testFlight?.waits ?? appStoreRelease!.waits;
+
+    // A build just uploaded is not listed yet, so it is always waited for;
+    // `waitForProcessing` only says whether it also has to be `VALID`.
+    final build = await client.waitForBuildProcessing(
+      context,
+      appId: appId,
+      version: shortVersion,
+      buildNumber: bundleVersion,
+      platform: app.platform,
+      waits: waits,
+      sleep: connection.sleep,
+      untilValid: untilValid,
+    );
+
+    await client.ensureExportCompliance(
+      context,
+      buildId: build.id,
+      answer: upload.complianceAnswer,
+      required: upload.complianceRequired,
+      waits: waits,
+      sleep: connection.sleep,
+    );
+
+    if (testFlight case final tfOptions?) {
+      await client.configureTestFlight(
+        context,
+        buildId: build.id,
+        options: tfOptions,
+        version: version.versionName,
+        appId: appId,
+      );
+    }
+
+    if (appStoreRelease case final releaseOptions?) {
+      await client.prepareAppStoreRelease(
+        context,
+        appId: appId,
+        buildId: build.id,
+        platform: app.platform,
+        version: shortVersion,
+        options: releaseOptions,
+        releaseNotesVersion: version.versionName,
+        sleep: connection.sleep,
+      );
+    }
+
+    if (context.isInterrupted) {
+      context.log(
+        'App Store Connect upload succeeded, but post-upload step was '
+        'interrupted',
+      );
+      return ExitCode.continuationFailed;
+    }
+    return ExitCode.success;
+  } on Object catch (error) {
+    final sanitized = redactSecrets('$error', [upload.key.privateKeyPem]);
+    context.log(
+      'App Store Connect upload succeeded, but post-upload step failed: '
+      '$sanitized',
+    );
+    return ExitCode.continuationFailed;
   }
 }
 
