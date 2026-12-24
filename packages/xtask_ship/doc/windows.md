@@ -133,12 +133,18 @@ too and answers `1`. Once the commit is taken, the submission is with
 Microsoft: with `waitForCertification: true` the verb goes on waiting until
 it is certified, and a failure from then on answers `4`.
 
+A commit that gets no answer and whose status cannot be read, or that is
+interrupted, may have gone through: the submission is not deleted, the run
+answers `4`, and Partner Center tells which it was.
+
 ### `microsoftStoreCliUpload`
 
 Runs Microsoft's own `msstore publish` CLI, for a project already set up with
 `msstore reconfigure`. It takes the package or project as `inputPath`, an
 optional `flightId` and `packageRolloutPercentage`, and answers `1` when
-`msstore` fails.
+`msstore` fails. Stopped while `msstore publish` is running (without
+`noCommit`), it says to check Partner Center, since the submission may have
+been committed.
 
 ## GitHub releases
 

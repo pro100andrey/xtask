@@ -1010,7 +1010,131 @@ void main() {
     );
   });
 
+  group('a commit nobody can vouch for', () {
+    /// Runs an upload whose `:commit` answers with [commit] and whose status
+    /// reads get [status]; records the requests.
+    Future<(int, List<String>)> upload({
+      required Future<ShipHttpResponse> Function() commit,
+      int status = 200,
+      bool Function()? isInterrupted,
+    }) async {
+      final msix = writeSampleMsix('app.msix');
+      final calls = <String>[];
+      final verb = microsoftStoreUpload(
+        target: const MicrosoftStoreTarget(
+          applicationId: '9APP',
+          auth: testAuth,
+        ),
+        packagePath: msix.path,
+        sleep: (_) async {},
+        transport: (req) async {
+          final path = req.uri.path;
+          calls.add('${req.method} $path');
+          if (req.uri.host == 'login.microsoftonline.com') {
+            return _jsonResponse(200, {
+              'access_token': 'tok',
+              'expires_in': '3600',
+            });
+          }
+          if (req.uri.host == 'blob.core.windows.net') {
+            await _readRequestBody(req);
+            return ShipHttpResponse(statusCode: 201);
+          }
+          if (req.method == 'POST' && path.endsWith('/commit')) {
+            return commit();
+          }
+          if (path.endsWith('/status')) {
+            return _jsonResponse(status, {'status': 'PendingCommit'});
+          }
+          if (req.method == 'POST' && path.endsWith('/submissions')) {
+            return _jsonResponse(201, {
+              'id': 'sub-7',
+              'fileUploadUrl': 'https://blob.core.windows.net/u.zip?sig=x',
+            });
+          }
+          return _jsonResponse(200, {'id': '9APP'});
+        },
+      );
+      final code = await verb(makeContext(isInterrupted: isInterrupted));
+      return (code, calls);
+    }
+
+    test(
+      'answers 4 and keeps the submission when Ctrl-C meets the commit',
+      () async {
+        var interrupted = false;
+        final (code, calls) = await upload(
+          isInterrupted: () => interrupted,
+          commit: () async {
+            interrupted = true;
+            return _jsonResponse(202, {});
+          },
+        );
+        expect(code, ExitCode.continuationFailed);
+        expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+        expect(logs.join('\n'), contains('check Partner Center'));
+      },
+    );
+
+    test('answers 4 and keeps the submission when the commit got no answer '
+        'and the status cannot be read', () async {
+      final (code, calls) = await upload(
+        commit: () async => ShipHttpResponse(statusCode: 500),
+        status: 403,
+      );
+      expect(code, ExitCode.continuationFailed);
+      expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+      expect(logs.join('\n'), contains('check Partner Center'));
+    });
+  });
+
   group('msstoreCliUpload & microsoftStoreCliUpload', () {
+    for (final (noCommit, cliExit, expected) in [
+      (false, ExitCode.success, ExitCode.continuationFailed),
+      (false, ExitCode.taskFailed, ExitCode.continuationFailed),
+      (true, ExitCode.success, ExitCode.taskFailed),
+    ]) {
+      test('Ctrl-C with msstore exiting $cliExit answers $expected when '
+          'noCommit is $noCommit', () async {
+        final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
+        var interrupted = false;
+        final code = await msstoreCliUpload(
+          makeContext(
+            tools: {'msstore': 'msstore'},
+            isInterrupted: () => interrupted,
+            onRun: (argv, cwd) async {
+              interrupted = true;
+              return cliExit;
+            },
+          ),
+          inputPath: exe.path,
+          noCommit: noCommit,
+        );
+        expect(code, expected);
+        if (!noCommit) {
+          expect(logs.join('\n'), contains('check Partner Center'));
+        }
+      });
+    }
+
+    test('does not start msstore when already interrupted', () async {
+      final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
+      var ran = false;
+      final code = await msstoreCliUpload(
+        makeContext(
+          tools: {'msstore': 'msstore'},
+          isInterrupted: () => true,
+          onRun: (argv, cwd) async {
+            ran = true;
+            return ExitCode.success;
+          },
+        ),
+        inputPath: exe.path,
+      );
+      expect(code, ExitCode.taskFailed);
+      expect(ran, isFalse);
+    });
+
     test('returns ExitCode.missingTool (3) when msstore is absent', () async {
       final exe = File(p.join(root.path, 'setup.exe'))..writeAsBytesSync([1]);
       final ctx = makeContext();

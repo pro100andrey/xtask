@@ -171,7 +171,7 @@ here: an upload cannot be taken back.
 | `1` | A step failed and nothing irreversible had happened. Re-running is safe. | a build error, a store API refusing the request, a failed signature check |
 | `2` | Refused before anything ran. The configuration or the machine is wrong. | a missing secret, a secret file tracked by git, an expired profile, release notes over the store's limit, a package version the Microsoft Store already has, an Apple verb on Linux |
 | `3` | A tool the verb needs is not installed. | `xcrun`, `keytool`, `signtool`, `gh`, `git`, `openssl` |
-| `4` | The irreversible step happened, and something after it failed. **Do not re-run the upload.** | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
+| `4` | The irreversible step happened and something after it failed, or nobody can tell whether it happened. **Check the store before re-running.** | the store accepted the build but processing or TestFlight setup failed; notarization was accepted but stapling failed; a Play commit landed but its answer was lost |
 
 ## Status
 

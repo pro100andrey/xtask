@@ -1533,6 +1533,43 @@ void main() {
       });
     });
 
+    test('a commit whose 2xx arrives with Ctrl-C answers 4 and keeps the '
+        'edit', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      final calls = <String>[];
+      var interrupted = false;
+      final client = commitClient(calls, () async {
+        interrupted = true;
+        return _jsonResponse(200, {'id': 'edit-1'});
+      });
+      await expectLater(
+        client.upload(
+          makeContext(isInterrupted: () => interrupted),
+          target: target,
+          bundlePath: aab.path,
+        ),
+        throwsA(
+          isA<ShipException>()
+              .having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.continuationFailed,
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('may or may not have landed'),
+                  contains('versionCode 77'),
+                  contains('Google Play Console'),
+                ),
+              ),
+        ),
+      );
+      expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+    });
+
     test('a 2xx on :commit is a commit, whatever its body says', () async {
       final aab = File(p.join(root.path, 'c.aab'));
       _writeFakeAab(aab);
@@ -2229,15 +2266,22 @@ void main() {
           host: ShipHost.fake(isLinux: true),
         ),
         throwsA(
-          isA<ShipHttpException>().having(
-            (e) => e.message,
-            'message',
-            contains('could not be read'),
-          ),
+          isA<ShipHttpException>()
+              .having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.continuationFailed,
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                contains('could not be read'),
+              ),
         ),
       );
 
       var interrupted = false;
+      final intDeletes = <Uri>[];
       final intClient = GooglePlayClient(
         sleep: (_) async {},
         transport: (req) async {
@@ -2270,6 +2314,9 @@ void main() {
             interrupted = true;
             throw const ShipHttpException('HTTP request cancelled');
           }
+          if (req.method == 'DELETE') {
+            intDeletes.add(req.uri);
+          }
           return _jsonResponse(200, {});
         },
       );
@@ -2284,13 +2331,20 @@ void main() {
           host: ShipHost.fake(isLinux: true),
         ),
         throwsA(
-          isA<ShipException>().having(
-            (e) => e.message,
-            'message',
-            contains('may or may not have landed'),
-          ),
+          isA<ShipException>()
+              .having(
+                (e) => e.exitCode,
+                'exitCode',
+                ExitCode.continuationFailed,
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                contains('may or may not have landed'),
+              ),
         ),
       );
+      expect(intDeletes, isEmpty);
     });
   });
 }

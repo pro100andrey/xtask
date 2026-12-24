@@ -165,7 +165,9 @@ platform; either refuses with `2`.
 
 Once the upload has happened, it cannot be repeated: App Store Connect
 refuses a build number it has seen. Every failure after it answers `4`, and
-the message says what is left to do.
+the message says what is left to do. A run stopped during the upload says to
+check App Store Connect for the build, and a review submission that gets no
+answer answers `4` too: check its state there before running again.
 
 ### Export compliance
 

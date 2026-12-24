@@ -970,13 +970,29 @@ final class AppStoreConnectReleaseClient {
       sleep: sleep,
     );
 
-    await api.patchJson(context, '/reviewSubmissions/$safeSubId', {
-      'data': {
-        'type': 'reviewSubmissions',
-        'id': safeSubId,
-        'attributes': {'submitted': true},
-      },
-    });
+    // The submission cannot be taken back, so a 2xx is enough whatever its body
+    // says, and a lost answer is not a failure that is safe to repeat.
+    try {
+      await api.patch(context, '/reviewSubmissions/$safeSubId', {
+        'data': {
+          'type': 'reviewSubmissions',
+          'id': safeSubId,
+          'attributes': {'submitted': true},
+        },
+      });
+    } on ShipHttpException catch (error) {
+      final status = error.statusCode;
+      if (status != null && status < 500) {
+        rethrow;
+      }
+      throw ShipException(
+        'submitting review submission `$safeSubId` got no answer '
+        '(${error.message}); it may or may not have been submitted, check its '
+        'state in App Store Connect before re-running',
+        exitCode: ExitCode.continuationFailed,
+        cause: error,
+      );
+    }
     return safeSubId;
   }
 
@@ -1108,7 +1124,9 @@ final class AppStoreConnectReleaseClient {
 ///
 /// If the `xcrun altool` upload succeeds and ANY subsequent post-upload step
 /// fails (or is interrupted), returns [ExitCode.continuationFailed] (`4`) so
-/// pipelines know the binary is already uploaded to App Store Connect.
+/// pipelines know the binary is already uploaded to App Store Connect. An
+/// interrupted upload answers `4` as well, since the binary may have arrived.
+/// With [validateOnly], nothing is uploaded and `4` is never returned.
 Future<int> uploadToAppStore(
   VerbContext context,
   AppleApp app, {
@@ -1309,21 +1327,40 @@ Future<int> uploadToAppStore(
       );
       if (code == ExitCode.success) {
         if (context.isInterrupted) {
+          if (validateOnly) {
+            context.log(
+              'interrupted right after `xcrun altool` validated the '
+              'artifact; nothing was uploaded',
+            );
+            return ExitCode.taskFailed;
+          }
           context.log(
             'interrupted right after `xcrun altool` upload succeeded; '
-            'post-upload steps did not run',
+            'post-upload steps did not run. Do not upload this build again: '
+            'check App Store Connect and finish the setup there',
           );
           return ExitCode.continuationFailed;
         }
         return ExitCode.success;
       }
-      if (context.isInterrupted) {
-        context.log('interrupted during xcrun altool upload');
-        return ExitCode.taskFailed;
-      }
       if (code == ExitCode.missingTool) {
         context.log('macOS `xcrun` CLI not found on PATH');
         return ExitCode.missingTool;
+      }
+      if (context.isInterrupted) {
+        if (validateOnly) {
+          context.log(
+            'interrupted during `xcrun altool` validation; nothing was '
+            'uploaded',
+          );
+          return ExitCode.taskFailed;
+        }
+        context.log(
+          'interrupted during `xcrun altool` upload; the build may or may not '
+          'have reached App Store Connect, check App Store Connect for it '
+          'before re-running',
+        );
+        return ExitCode.continuationFailed;
       }
       context.log('`xcrun altool` failed (exit $code)');
       return ExitCode.taskFailed;

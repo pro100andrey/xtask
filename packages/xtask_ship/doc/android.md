@@ -157,8 +157,10 @@ safe.
 
 A commit whose answer is lost is never sent again: the verb reads the track to
 see whether the release landed. If it did, the run answers `4`, and running it
-again would fail on the version code; if it did not, `1`. This holds for the
-second commit after a refusal too. A callback given as
+again would fail on the version code; if it did not, `1`; if the track cannot
+be read, `4`. This holds for the second commit after a refusal too. A run
+stopped during the commit keeps the edit and says to look for the version code
+on the track in Play Console before running again. A callback given as
 `onCommitted` runs after a commit, and its failure answers `4` as well.
 
 ## Example

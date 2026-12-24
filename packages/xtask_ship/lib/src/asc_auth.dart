@@ -330,6 +330,17 @@ final class AscApiClient {
     Map<String, Object?> body,
   ) => _sendJson(context, method: 'PATCH', path: path, body: body);
 
+  /// Performs an authenticated `PATCH` whose success is the status alone, for
+  /// a change that cannot be repeated: an unreadable body must not turn it into
+  /// a failure.
+  Future<void> patch(
+    VerbContext context,
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    await _send(context, method: 'PATCH', path: path, body: body);
+  }
+
   /// Performs an authenticated `DELETE` request.
   Future<void> delete(VerbContext context, String path) async {
     await _send(context, method: 'DELETE', path: path);

@@ -2487,6 +2487,150 @@ void main() {
 
     group('audit regressions', () {
       const version = AppVersion(versionName: '1.2.3', buildNumber: 42);
+
+      for (final (validateOnly, altoolExit, expected) in [
+        (true, ExitCode.success, ExitCode.taskFailed),
+        (true, ExitCode.taskFailed, ExitCode.taskFailed),
+        (false, ExitCode.success, ExitCode.continuationFailed),
+        (false, ExitCode.taskFailed, ExitCode.continuationFailed),
+      ]) {
+        test('Ctrl-C with altool exiting $altoolExit answers $expected when '
+            'validateOnly is $validateOnly', () async {
+          final ipa = File(p.join(tempRoot.path, 'app.ipa'));
+          _writeValidIpa(ipa);
+          final logs = <String>[];
+          var interrupted = false;
+          final code = await uploadToAppStore(
+            makeContext(
+              logs: logs,
+              isInterrupted: () => interrupted,
+              onRun: (argv, {env}) async {
+                if (argv.first != 'xcrun') {
+                  return ExitCode.success;
+                }
+                interrupted = true;
+                return altoolExit;
+              },
+            ),
+            const AppleApp(
+              bundleId: 'com.example.app',
+              teamId: 'TEAM123456',
+              platform: ApplePlatform.ios,
+              appleId: '123456789',
+              ascApiKey: apiKeySpec,
+            ),
+            artifactPath: ipa.path,
+            version: version,
+            validateOnly: validateOnly,
+            host: ShipHost.fake(isMacOS: true),
+          );
+          expect(code, expected);
+          final output = logs.join('\n');
+          if (validateOnly) {
+            expect(output, isNot(contains('upload succeeded')));
+            expect(output, contains('nothing was uploaded'));
+          } else {
+            expect(output, contains('check App Store Connect'));
+          }
+        });
+      }
+
+      /// A release client whose review submission `PATCH` gets [submit].
+      AppStoreConnectReleaseClient submitting(
+        Future<ShipHttpResponse> Function() submit,
+      ) => makeReleaseClient(contract: false, (req) async {
+        final path = req.uri.path;
+        if (req.method == 'PATCH' && path == '/v1/reviewSubmissions/rev-1') {
+          return submit();
+        }
+        return switch ((req.method, path)) {
+          ('GET', '/v1/appStoreVersions/ver-1') => _jsonResponse({
+            'data': {
+              'id': 'ver-1',
+              'attributes': {'appVersionState': 'READY_FOR_REVIEW'},
+            },
+          }),
+          ('GET', _) => _jsonResponse({'data': <Object?>[]}),
+          ('POST', '/v1/appStoreVersions') => _jsonResponse({
+            'data': {'id': 'ver-1'},
+          }, status: 201),
+          ('POST', '/v1/reviewSubmissions') => _jsonResponse({
+            'data': {'id': 'rev-1'},
+          }, status: 201),
+          _ => _jsonResponse(<String, Object?>{}),
+        };
+      });
+
+      Future<AppStoreReleaseResult> submit(
+        AppStoreConnectReleaseClient client,
+        VerbContext context,
+      ) => client.prepareAppStoreRelease(
+        context,
+        appId: 'app-1',
+        buildId: 'build-1',
+        platform: ApplePlatform.ios,
+        version: '2.0.0',
+        options: const AppStoreReleaseOptions(submitForReview: true),
+      );
+
+      test('a 2xx on the review submission is a submission, whatever its body '
+          'says', () async {
+        final client = submitting(
+          () async => ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode('<html>OK</html>')),
+          ),
+        );
+        final result = await submit(client, makeContext());
+        expect(result.reviewSubmissionId, 'rev-1');
+      });
+
+      test(
+        'an unanswered review submission answers 4, a refused one 1',
+        () async {
+          var interrupted = false;
+          for (final (answer, expected) in [
+            (
+              () => Future.value(ShipHttpResponse(statusCode: 500)),
+              ExitCode.continuationFailed,
+            ),
+            (
+              () => Future<ShipHttpResponse>.error(
+                const ShipHttpException('timed out'),
+              ),
+              ExitCode.continuationFailed,
+            ),
+            (
+              () {
+                interrupted = true;
+                return Future.value(_jsonResponse(<String, Object?>{}));
+              },
+              ExitCode.continuationFailed,
+            ),
+            (
+              () => Future.value(
+                _jsonResponse(<String, Object?>{}, status: 409),
+              ),
+              ExitCode.taskFailed,
+            ),
+          ]) {
+            interrupted = false;
+            await expectLater(
+              submit(
+                submitting(answer),
+                makeContext(isInterrupted: () => interrupted),
+              ),
+              throwsA(
+                isA<ShipException>().having(
+                  (e) => e.exitCode,
+                  'exitCode',
+                  expected,
+                ),
+              ),
+            );
+          }
+        },
+      );
       test('uploadToAppStore returns exit 4 on interruption right after '
           'altool exit 0 and rejects leading-dash bundleId', () async {
         final pkg = File(p.join(tempRoot.path, 'race.pkg'))

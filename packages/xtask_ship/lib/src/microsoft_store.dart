@@ -769,10 +769,11 @@ final class MicrosoftStoreClient {
 /// `.msixupload`) to Microsoft Store Partner Center according to [target].
 ///
 /// Validates package existence, target options, and localized release notes
-/// (`<= 1500` chars per locale) before mutating Partner Center state. If a
-/// post-commit certification poll fails, times out, or is interrupted, throws a
-/// [ShipException] with [ExitCode.continuationFailed] (`4`) because the
-/// submission has already been committed.
+/// (`<= 1500` chars per locale) before mutating Partner Center state. Throws a
+/// [ShipException] with [ExitCode.continuationFailed] (`4`) when the commit is
+/// interrupted or its outcome cannot be read, and when a post-commit
+/// certification poll fails, times out, or is interrupted: the submission has
+/// been committed, or may have been, and is not deleted.
 Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
   VerbContext context, {
   required MicrosoftStoreTarget target,
@@ -980,12 +981,6 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
     try {
       await activeClient.commitSubmission(context, safeAppId, submissionId);
     } on ShipHttpException catch (error) {
-      if (context.isInterrupted) {
-        throw ShipException(
-          'Microsoft Store submission `$submissionId` commit was interrupted; '
-          'it may or may not have been accepted, check Partner Center',
-        );
-      }
       final status = error.statusCode;
       if (status != null && status < 500) {
         throw await _abandonSubmission(
@@ -994,6 +989,15 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
           safeAppId,
           submissionId,
           error,
+        );
+      }
+      if (context.isInterrupted) {
+        throw ShipException(
+          'Microsoft Store submission `$submissionId` commit was interrupted; '
+          'it may or may not have been accepted, so it was not deleted: check '
+          'Partner Center before re-running',
+          exitCode: ExitCode.continuationFailed,
+          cause: error,
         );
       }
       final MicrosoftStoreSubmissionStatus current;
@@ -1007,8 +1011,10 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
         throw ShipException(
           'committing Microsoft Store submission `$submissionId` failed '
           '(${error.message}) and its status could not be read '
-          '(${statusError.message}); check Partner Center, the submission was '
-          'not deleted',
+          '(${statusError.message}); check Partner Center before re-running, '
+          'the submission was not deleted',
+          exitCode: ExitCode.continuationFailed,
+          cause: error,
         );
       }
       if (current.isPendingCommit || current.isCommitRejected) {
@@ -1190,7 +1196,9 @@ Verb microsoftStoreUpload({
 ///
 /// Returns [ExitCode.missingTool] (`3`) if `msstore` is not on `PATH`,
 /// [ExitCode.invalidFile] (`2`) for invalid arguments or missing [inputPath],
-/// and [ExitCode.taskFailed] (`1`) on any non-zero `msstore` exit status.
+/// [ExitCode.taskFailed] (`1`) on any non-zero `msstore` exit status, and
+/// [ExitCode.continuationFailed] (`4`) when a publish that commits is
+/// interrupted, since it may have committed.
 Future<int> msstoreCliUpload(
   VerbContext context, {
   required String inputPath,
@@ -1297,9 +1305,23 @@ Future<int> msstoreCliUpload(
     ...extraArgs,
   ];
 
-  final code = await context.run(argv, workingDirectory: context.root);
   if (context.isInterrupted) {
     return ExitCode.taskFailed;
+  }
+  final code = await context.run(argv, workingDirectory: context.root);
+  if (context.isInterrupted) {
+    // `msstore publish` commits unless told not to, and nothing tells how far
+    // it got.
+    if (code == ExitCode.missingTool ||
+        argv.contains('--noCommit') ||
+        argv.contains('-nc')) {
+      return ExitCode.taskFailed;
+    }
+    context.log(
+      'interrupted during `msstore publish`; the submission may have been '
+      'committed, check Partner Center before re-running',
+    );
+    return ExitCode.continuationFailed;
   }
   return code == ExitCode.success ? ExitCode.success : ExitCode.taskFailed;
 }

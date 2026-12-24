@@ -266,8 +266,9 @@ final class GooglePlayClient {
   /// 7. Commits the edit (`:commit`, with `changesNotSentForReview=true` when
   ///    configured), in a single attempt. When the outcome is unclear (no
   ///    answer, or `5xx`), reads the target track: if the `versionCode` is
-  ///    live there, throws a [ShipException] with [ExitCode.continuationFailed]
-  ///    (`4`); otherwise a [ShipHttpException] (`1`).
+  ///    live there or the track cannot be read, throws a [ShipException] with
+  ///    [ExitCode.continuationFailed] (`4`); otherwise a [ShipHttpException]
+  ///    (`1`). A commit that is interrupted is unclear too (`4`).
   /// 8. Deletes the edit on a best-effort basis if any failure occurs before
   ///    commit.
   Future<GooglePlayUploadResult> upload(
@@ -567,19 +568,21 @@ final class GooglePlayClient {
           await sendCommit();
         }
       } on ShipHttpException catch (error) {
-        if (context.isInterrupted) {
-          throw ShipException(
-            'interrupted while committing Google Play edit `$editId` '
-            '(versionCode $versionCode); the commit may or may not have '
-            'landed — check Google Play Console before re-running',
-            cause: error,
-          );
-        }
         if (!_commitOutcomeUnknown(error)) {
           rethrow;
         }
         // The edit may have been committed, so it is never deleted.
         committed = true;
+        if (context.isInterrupted) {
+          throw ShipException(
+            'interrupted while committing Google Play edit `$editId`; the '
+            'commit may or may not have landed. Before re-running, check in '
+            'Google Play Console whether versionCode $versionCode is on track '
+            '`${target.track.name}`',
+            exitCode: ExitCode.continuationFailed,
+            cause: error,
+          );
+        }
         await _reportUnknownCommit(
           context,
           error: error,
@@ -686,6 +689,7 @@ final class GooglePlayClient {
         'could not be read to tell whether it landed ($checkError); check '
         'Google Play Console before re-running',
         statusCode: error.statusCode,
+        exitCode: ExitCode.continuationFailed,
         cause: error,
       );
     }
@@ -696,6 +700,7 @@ final class GooglePlayClient {
         'could not be read to tell whether it landed; check Google Play '
         'Console before re-running',
         statusCode: error.statusCode,
+        exitCode: ExitCode.continuationFailed,
         cause: error,
       );
     }
