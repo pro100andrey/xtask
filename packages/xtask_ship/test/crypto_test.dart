@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask_ship/src/crypto.dart';
 
+import 'support/signature_checks.dart';
+
 Uint8List _hexToBytes(String hex) {
   final clean = hex.replaceAll(RegExp(r'\s+'), '');
   if (clean.length.isOdd) {

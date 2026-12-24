@@ -13,6 +13,7 @@ import 'package:xtask_ship/src/secret.dart';
 
 import 'contracts/asc/asc_contract.dart';
 import 'support/jwt_signer.dart';
+import 'support/signature_checks.dart';
 import 'support/verb_context.dart';
 
 /// Builds a valid PKCS#8 `.p8` PEM for a deterministic NIST P-256 test scalar

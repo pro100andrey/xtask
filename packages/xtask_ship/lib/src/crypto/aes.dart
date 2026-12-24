@@ -270,8 +270,9 @@ const _aesRcon = <int>[0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
 
 int _xtime(int b) => ((b << 1) ^ ((b & 0x80) != 0 ? 0x1b : 0)) & 0xff;
 
-final class _Aes256Engine {
-  _Aes256Engine(Uint8List key) : _roundKeys = _expandKey(key);
+/// The AES-256 key schedule and the block cipher under it.
+final class Aes256Engine {
+  Aes256Engine(Uint8List key) : _roundKeys = _expandKey(key);
 
   // 15 round keys * 16 bytes = 240 bytes.
   final Uint8List _roundKeys;
@@ -379,16 +380,6 @@ final class _Aes256Engine {
   }
 }
 
-/// Encrypts a single 16-byte [block] under a 32-byte AES-256 [key].
-Uint8List aes256EncryptBlock(Uint8List key, Uint8List block) {
-  if (block.length != 16) {
-    throw const CryptoException('AES block must be exactly 16 bytes');
-  }
-  final out = Uint8List(16);
-  _Aes256Engine(key).encryptBlockInto(block, 0, out, 0);
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // NIST SP 800-38D AES-256-GCM
 // ---------------------------------------------------------------------------
@@ -491,7 +482,7 @@ void _gcmInc32(Uint8List counterBlock) {
 }
 
 Uint8List _gcmCrypt(
-  _Aes256Engine aes,
+  Aes256Engine aes,
   Uint8List j0,
   Uint8List input,
 ) {
@@ -512,7 +503,7 @@ Uint8List _gcmCrypt(
 }
 
 Uint8List _gcmTag(
-  _Aes256Engine aes,
+  Aes256Engine aes,
   Uint8List h,
   Uint8List j0,
   Uint8List aad,
@@ -545,7 +536,7 @@ AesGcmOutput aes256GcmEncrypt({
   required Uint8List plaintext,
   Uint8List? aad,
 }) {
-  final aes = _Aes256Engine(key);
+  final aes = Aes256Engine(key);
   final h = Uint8List(16);
   aes.encryptBlockInto(Uint8List(16), 0, h, 0);
   final j0 = _gcmComputeJ0(h, iv);
@@ -567,7 +558,7 @@ Uint8List aes256GcmDecrypt({
   if (tag.length != 16) {
     throw const CryptoException('AES-256-GCM tag must be exactly 16 bytes');
   }
-  final aes = _Aes256Engine(key);
+  final aes = Aes256Engine(key);
   final h = Uint8List(16);
   aes.encryptBlockInto(Uint8List(16), 0, h, 0);
   final j0 = _gcmComputeJ0(h, iv);

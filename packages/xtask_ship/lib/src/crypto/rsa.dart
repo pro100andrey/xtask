@@ -243,32 +243,3 @@ Uint8List internalEmsaPkcs1V15Sha256(Uint8List message, int emLen) {
     ..setRange(psEnd + 1 + _sha256DigestInfoPrefix.length, emLen, digest);
   return em;
 }
-
-/// Verifies an RSASSA-PKCS1-v1_5 SHA-256 [signature] over [message].
-bool rs256Verify({
-  required BigInt modulus,
-  required BigInt publicExponent,
-  required Uint8List message,
-  required Uint8List signature,
-}) {
-  if (modulus <= BigInt.zero ||
-      modulus.isEven ||
-      modulus.bitLength < 2048 ||
-      publicExponent < internalBigIntThree ||
-      publicExponent.isEven ||
-      publicExponent >= modulus) {
-    return false;
-  }
-  final k = (modulus.bitLength + 7) ~/ 8;
-  if (signature.length != k || k < _sha256DigestInfoPrefix.length + 32 + 11) {
-    return false;
-  }
-  final s = internalBytesToBigInt(signature);
-  if (s >= modulus) {
-    return false;
-  }
-  final m = s.modPow(publicExponent, modulus);
-  final decoded = internalBigIntToBytes(m, k);
-  final expected = internalEmsaPkcs1V15Sha256(message, k);
-  return constantTimeEquals(decoded, expected);
-}

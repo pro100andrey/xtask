@@ -17,6 +17,7 @@ import 'package:xtask_ship/src/zip.dart';
 
 import 'contracts/play/play_contract.dart';
 import 'support/jwt_signer.dart';
+import 'support/signature_checks.dart';
 import 'support/verb_context.dart';
 import 'support/zip_writer.dart';
 

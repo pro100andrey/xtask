@@ -9,15 +9,6 @@ import 'rsa.dart';
 String base64UrlNoPaddingEncode(List<int> bytes) =>
     base64Url.encode(bytes).replaceAll('=', '');
 
-/// Decodes an RFC 4648 base64url [input] with or without `=` padding.
-Uint8List base64UrlDecode(String input) {
-  try {
-    return Uint8List.fromList(base64Url.decode(base64Url.normalize(input)));
-  } on FormatException {
-    throw const CryptoException('Invalid base64url encoding');
-  }
-}
-
 /// Injectable signing seam for JSON Web Tokens (JWS compact serialization).
 abstract interface class JwtSigner {
   /// JWA `alg` header identifier (e.g. `RS256`, `ES256`).

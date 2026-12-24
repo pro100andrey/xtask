@@ -1,8 +1,7 @@
 /// Pure-Dart cryptography, ASN.1/PEM parsing, JWT signing, and vault ciphers.
 library;
 
-export 'crypto/aes.dart'
-    show AesGcmOutput, aes256EncryptBlock, aes256GcmDecrypt, aes256GcmEncrypt;
+export 'crypto/aes.dart' show AesGcmOutput, aes256GcmDecrypt, aes256GcmEncrypt;
 export 'crypto/common.dart' show CryptoException, constantTimeEquals;
 export 'crypto/der.dart'
     show
@@ -16,8 +15,6 @@ export 'crypto/der.dart'
         derEncodeLength,
         derEncodeSequence,
         derEncodeTag,
-        ecdsaDerToRaw,
-        ecdsaRawToDer,
         parseDer,
         parseDerSequence;
 export 'crypto/jwt.dart'
@@ -25,12 +22,10 @@ export 'crypto/jwt.dart'
         Es256JwtSigner,
         JwtSigner,
         Rs256JwtSigner,
-        base64UrlDecode,
         base64UrlNoPaddingEncode,
         buildJwt;
 export 'crypto/kdf.dart' show hkdfSha256, pbkdf2HmacSha256;
-export 'crypto/p256.dart'
-    show EcPrivateKey, ecdsaP256SignDeterministic, ecdsaP256Verify;
+export 'crypto/p256.dart' show EcPrivateKey, ecdsaP256SignDeterministic;
 export 'crypto/password.dart' show generateSecurePassword;
-export 'crypto/rsa.dart' show RsaPrivateKey, rs256Verify;
+export 'crypto/rsa.dart' show RsaPrivateKey;
 export 'crypto/vault_cipher.dart' show Pbkdf2, VaultFormat, VaultKey;

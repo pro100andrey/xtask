@@ -29,23 +29,26 @@ final BigInt _p256Gy = BigInt.parse(
   '4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5',
   radix: 16,
 );
-final BigInt _p256N = BigInt.parse(
+
+/// The order of the P-256 base point.
+final BigInt p256N = BigInt.parse(
   'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551',
   radix: 16,
 );
 final _bigIntFour = BigInt.from(4);
 final _bigIntEight = BigInt.from(8);
 
-final class _P256Jacobian {
-  const _P256Jacobian(this.x, this.y, this.z);
+/// A point of P-256 in Jacobian coordinates.
+final class P256Jacobian {
+  const P256Jacobian(this.x, this.y, this.z);
 
-  static final infinity = _P256Jacobian(
+  static final infinity = P256Jacobian(
     BigInt.zero,
     BigInt.one,
     BigInt.zero,
   );
 
-  static final generator = _P256Jacobian(
+  static final generator = P256Jacobian(
     _p256Gx,
     _p256Gy,
     BigInt.one,
@@ -68,7 +71,8 @@ final class _P256Jacobian {
   }
 }
 
-bool _isOnP256Curve(BigInt x, BigInt y) {
+/// Whether (`x`, `y`) is a point of P-256.
+bool isOnP256Curve(BigInt x, BigInt y) {
   if (x.isNegative || x >= _p256P || y.isNegative || y >= _p256P) {
     return false;
   }
@@ -77,9 +81,9 @@ bool _isOnP256Curve(BigInt x, BigInt y) {
   return lhs == rhs;
 }
 
-_P256Jacobian _p256Double(_P256Jacobian pt) {
+P256Jacobian _p256Double(P256Jacobian pt) {
   if (pt.isInfinity || pt.y == BigInt.zero) {
-    return _P256Jacobian.infinity;
+    return P256Jacobian.infinity;
   }
   final p = _p256P;
   final delta = (pt.z * pt.z) % p;
@@ -92,10 +96,11 @@ _P256Jacobian _p256Double(_P256Jacobian pt) {
   final z3 = (yPlusZ * yPlusZ - gamma - delta) % p;
   final y3 =
       (alpha * (_bigIntFour * beta - x3) - _bigIntEight * gamma * gamma) % p;
-  return _P256Jacobian(x3, y3, z3);
+  return P256Jacobian(x3, y3, z3);
 }
 
-_P256Jacobian _p256Add(_P256Jacobian p1, _P256Jacobian p2) {
+/// The sum of two points.
+P256Jacobian p256Add(P256Jacobian p1, P256Jacobian p2) {
   if (p1.isInfinity) {
     return p2;
   }
@@ -114,7 +119,7 @@ _P256Jacobian _p256Add(_P256Jacobian p1, _P256Jacobian p2) {
     if (s1 == s2) {
       return _p256Double(p1);
     }
-    return _P256Jacobian.infinity;
+    return P256Jacobian.infinity;
   }
 
   final h = (u2 - u1) % p;
@@ -125,22 +130,23 @@ _P256Jacobian _p256Add(_P256Jacobian p1, _P256Jacobian p2) {
   final x3 = (r * r - h3 - BigInt.two * u1h2) % p;
   final y3 = (r * (u1h2 - x3) - s1 * h3) % p;
   final z3 = (p1.z * p2.z * h) % p;
-  return _P256Jacobian(x3, y3, z3);
+  return P256Jacobian(x3, y3, z3);
 }
 
-_P256Jacobian _p256Multiply(_P256Jacobian base, BigInt scalar) {
-  final k = scalar % _p256N;
+/// `base` added to itself `scalar` times.
+P256Jacobian p256Multiply(P256Jacobian base, BigInt scalar) {
+  final k = scalar % p256N;
   if (k == BigInt.zero || base.isInfinity) {
-    return _P256Jacobian.infinity;
+    return P256Jacobian.infinity;
   }
-  var r0 = _P256Jacobian.infinity;
+  var r0 = P256Jacobian.infinity;
   var r1 = base;
   for (var bit = 255; bit >= 0; bit--) {
     if (((k >> bit) & BigInt.one) == BigInt.one) {
-      r0 = _p256Add(r0, r1);
+      r0 = p256Add(r0, r1);
       r1 = _p256Double(r1);
     } else {
-      r1 = _p256Add(r0, r1);
+      r1 = p256Add(r0, r1);
       r0 = _p256Double(r0);
     }
   }
@@ -148,7 +154,7 @@ _P256Jacobian _p256Multiply(_P256Jacobian base, BigInt scalar) {
 }
 
 Uint8List _p256PublicKeyFromScalar(BigInt privateScalar) {
-  final pt = _p256Multiply(_P256Jacobian.generator, privateScalar);
+  final pt = p256Multiply(P256Jacobian.generator, privateScalar);
   final (x, y) = pt.toAffine();
   final out = Uint8List(65);
   out[0] = 0x04;
@@ -338,7 +344,7 @@ final class EcPrivateKey {
   final Uint8List publicKeyUncompressed;
 
   static Uint8List _validateAndComputeP256PublicKey(BigInt d) {
-    if (d <= BigInt.zero || d >= _p256N) {
+    if (d <= BigInt.zero || d >= p256N) {
       throw const CryptoException('P-256 private scalar out of range [1, n-1]');
     }
     return _p256PublicKeyFromScalar(d);
@@ -365,12 +371,12 @@ Uint8List _concatBytes(List<List<int>> chunks) {
 /// Signs [message] using ECDSA over NIST P-256 with SHA-256 and RFC 6979
 /// deterministic nonce generation, returning 64-byte IEEE P1363 `(r || s)`.
 Uint8List ecdsaP256SignDeterministic(BigInt privateScalar, Uint8List message) {
-  if (privateScalar <= BigInt.zero || privateScalar >= _p256N) {
+  if (privateScalar <= BigInt.zero || privateScalar >= p256N) {
     throw const CryptoException('P-256 private scalar out of range [1, n-1]');
   }
   final h1 = Uint8List.fromList(crypto.sha256.convert(message).bytes);
   final z1 = internalBytesToBigInt(h1);
-  final z2 = z1 >= _p256N ? z1 - _p256N : z1;
+  final z2 = z1 >= p256N ? z1 - p256N : z1;
 
   final xOctets = internalBigIntToBytes(privateScalar, 32);
   final hOctets = internalBigIntToBytes(z2, 32);
@@ -404,14 +410,14 @@ Uint8List ecdsaP256SignDeterministic(BigInt privateScalar, Uint8List message) {
   while (true) {
     v = internalHmacSha256(kKey, v);
     final k = internalBytesToBigInt(v);
-    if (k >= BigInt.one && k < _p256N) {
-      final point = _p256Multiply(_P256Jacobian.generator, k);
+    if (k >= BigInt.one && k < p256N) {
+      final point = p256Multiply(P256Jacobian.generator, k);
       if (!point.isInfinity) {
         final (rx, _) = point.toAffine();
-        final r = rx % _p256N;
+        final r = rx % p256N;
         if (r != BigInt.zero) {
-          final kInv = k.modInverse(_p256N);
-          final s = (kInv * (z1 + r * privateScalar)) % _p256N;
+          final kInv = k.modInverse(p256N);
+          final s = (kInv * (z1 + r * privateScalar)) % p256N;
           if (s != BigInt.zero) {
             final out = Uint8List(64)
               ..setRange(0, 32, internalBigIntToBytes(r, 32))
@@ -430,46 +436,4 @@ Uint8List ecdsaP256SignDeterministic(BigInt privateScalar, Uint8List message) {
     );
     v = internalHmacSha256(kKey, v);
   }
-}
-
-/// Verifies a 64-byte IEEE P1363 `(r || s)` ECDSA P-256 SHA-256 signature.
-bool ecdsaP256Verify(
-  Uint8List publicKeyUncompressed,
-  Uint8List message,
-  Uint8List rawSignature64,
-) {
-  if (publicKeyUncompressed.length != 65 ||
-      publicKeyUncompressed[0] != 0x04 ||
-      rawSignature64.length != 64) {
-    return false;
-  }
-  final qx = internalBytesToBigInt(
-    Uint8List.sublistView(publicKeyUncompressed, 1, 33),
-  );
-  final qy = internalBytesToBigInt(
-    Uint8List.sublistView(publicKeyUncompressed, 33, 65),
-  );
-  if (!_isOnP256Curve(qx, qy)) {
-    return false;
-  }
-  final r = internalBytesToBigInt(Uint8List.sublistView(rawSignature64, 0, 32));
-  final s = internalBytesToBigInt(
-    Uint8List.sublistView(rawSignature64, 32, 64),
-  );
-  if (r < BigInt.one || r >= _p256N || s < BigInt.one || s >= _p256N) {
-    return false;
-  }
-  final e = internalBytesToBigInt(crypto.sha256.convert(message).bytes);
-  final w = s.modInverse(_p256N);
-  final u1 = (e * w) % _p256N;
-  final u2 = (r * w) % _p256N;
-
-  final p1 = _p256Multiply(_P256Jacobian.generator, u1);
-  final p2 = _p256Multiply(_P256Jacobian(qx, qy, BigInt.one), u2);
-  final sum = _p256Add(p1, p2);
-  if (sum.isInfinity) {
-    return false;
-  }
-  final (x, _) = sum.toAffine();
-  return (x % _p256N) == r;
 }
