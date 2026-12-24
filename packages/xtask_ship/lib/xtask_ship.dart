@@ -27,18 +27,21 @@
 library;
 
 export 'src/_internal.dart' show InterruptTeardownRunner;
+export 'src/android_artifact.dart'
+    show
+        androidSupportedAbis,
+        packNativeDebugSymbols,
+        verifyAndroidArtifact,
+        verifyAndroidSignature;
 export 'src/android_build.dart'
     show
         AndroidBuildResult,
         androidBuildApk,
         androidBuildBundle,
         androidKeyPropertiesPathEnvVar,
-        androidSupportedAbis,
         buildAndroidApk,
         buildAndroidBundle,
-        gradleKeyPropertiesProjectEnvVar,
-        packNativeDebugSymbols,
-        verifyAndroidArtifact;
+        gradleKeyPropertiesProjectEnvVar;
 export 'src/android_config.dart'
     show
         AndroidApp,
@@ -51,7 +54,7 @@ export 'src/android_config.dart'
         ServiceAccountPlayAuth,
         googlePlayReleaseNameMaxChars;
 export 'src/android_signing.dart'
-    show AndroidSigningSession, verifyAndroidSignature, withAndroidSigning;
+    show AndroidSigningSession, withAndroidSigning;
 export 'src/apple_build.dart'
     show
         AppleArtifactVerification,

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/android_artifact.dart';
 import 'package:xtask_ship/src/android_config.dart';
 import 'package:xtask_ship/src/android_signing.dart';
 import 'package:xtask_ship/src/platform.dart';

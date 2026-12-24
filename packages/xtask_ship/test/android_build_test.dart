@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/android_artifact.dart';
 import 'package:xtask_ship/src/android_build.dart';
 import 'package:xtask_ship/src/android_config.dart';
 import 'package:xtask_ship/src/flutter_build.dart';

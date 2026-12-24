@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:xtask/xtask.dart';
 
 import '_internal.dart';
-import 'android_build.dart';
+import 'android_artifact.dart';
 import 'android_config.dart';
 import 'crypto.dart';
 import 'http_transport.dart';
