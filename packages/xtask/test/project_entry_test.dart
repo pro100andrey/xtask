@@ -184,6 +184,54 @@ void main() {
     }
   });
 
+  // What a file that does not read means is the caller's to say, and each
+  // says something else.
+  group('a file that cannot be read', () {
+    // Not YAML, and not UTF-8.
+    final unreadable = [
+      utf8.encode('a: [\n'),
+      const [0x61, 0x3a, 0xff, 0x0a],
+    ];
+
+    test('as xtask.yaml, names the default entry point', () {
+      repository();
+      for (final bytes in unreadable) {
+        File(p.join(root, 'xtask.yaml')).writeAsBytesSync(bytes);
+        final entry = entryFrom(root);
+        expect(entry?.entry, defaultEntry, reason: '$bytes');
+        expect(entry?.explicitEntry, isFalse, reason: '$bytes');
+      }
+    });
+
+    test("as the entry point's pubspec.yaml, leaves the run to this "
+        'engine', () {
+      repository();
+      for (final bytes in unreadable) {
+        File(p.join(root, 'pubspec.yaml')).writeAsBytesSync(bytes);
+        expect(entryFrom(root), isNull, reason: '$bytes');
+      }
+    });
+
+    test("as the workspace's pubspec.yaml, leaves the member not "
+        'resolved', () {
+      File(p.join(root, 'xtask.yaml')).writeAsStringSync(
+        'version: 1\nentry: packages/tools/bin/xtask.dart\n',
+      );
+      final tools = p.join(root, 'packages', 'tools');
+      File(p.join(tools, 'bin', 'xtask.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('void main() {}\n');
+      File(
+        p.join(tools, 'pubspec.yaml'),
+      ).writeAsStringSync('name: tools\nresolution: workspace\n');
+      resolution(root, {'tools': 'packages/tools'});
+      for (final bytes in unreadable) {
+        File(p.join(root, 'pubspec.yaml')).writeAsBytesSync(bytes);
+        expect(entryFrom(root)?.resolveIn, tools, reason: '$bytes');
+      }
+    });
+  });
+
   test('a package of the same name elsewhere is not the root', () {
     repository();
     resolution(root, {'shop': ''});

@@ -16,7 +16,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
 
 import 'boundary.dart';
 import 'context.dart' show Captured;
@@ -27,7 +26,8 @@ import 'graph.dart';
 import 'model.dart';
 import 'parse.dart';
 import 'process.dart';
-import 'readable.dart' show withoutByteOrderMark;
+import 'pub_resolution.dart';
+import 'read_yaml.dart';
 import 'reading.dart';
 import 'report/run_json.dart';
 import 'report_file.dart';
@@ -163,7 +163,7 @@ ProjectEntry? projectEntry(
   if (engines.contains('--names') && _readable(root)) {
     return null;
   }
-  final name = _packageName(package);
+  final name = packageName(package);
   if (name == null) {
     return null;
   }
@@ -171,15 +171,15 @@ ProjectEntry? projectEntry(
   if (named && name == 'xtask') {
     return null;
   }
-  final home = _resolutionOf(package);
-  final resolved = home != null && _names(home, name, package);
+  final home = resolutionOf(package);
+  final resolved = home != null && resolutionNames(home, name, package);
   // **Its own resolution, not any that mentions it.** A resolution has
   // every package it names, but only its own package's dev_dependencies —
   // and the entry point's `xtask` is one more often than not. An `example/`
   // that depends on the library by path, or a root that depends on its
   // tools package, names the package where it is and cannot build its
   // `bin/xtask.dart`: `dart run <name>:xtask` from there fails to compile.
-  final nearest = _nearestResolution(workingDirectory);
+  final nearest = nearestResolution(workingDirectory);
   if (named && resolved && nearest != null && p.equals(nearest, home)) {
     return (
       root: root,
@@ -203,7 +203,7 @@ ProjectEntry? projectEntry(
     // name form gets it again when it is behind its pubspec: without this a
     // pull that brought a dependency fails to compile until the person runs
     // `dart pub get` themselves.
-    resolveIn: resolved && _current(home, package) ? null : package,
+    resolveIn: resolved && isCurrent(home, package) ? null : package,
     report: reportAskedIn(args),
   );
 }
@@ -213,27 +213,17 @@ ProjectEntry? projectEntry(
 ///
 /// Read here rather than by the parser, so that a file this engine cannot
 /// otherwise read — written for a newer `xtask` — is still handed to the
-/// project that can.
-({String entry, bool explicit})? _entryOf(String root) {
-  final Object? document;
-  try {
-    document = loadYaml(
-      withoutByteOrderMark(
-        File(p.join(root, xtaskFileName)).readAsStringSync(),
+/// project that can; a file that cannot be read at all names none, and has
+/// the default.
+({String entry, bool explicit})? _entryOf(String root) =>
+    switch (readYaml(p.join(root, xtaskFileName))) {
+      {'entry': final String entry} when entryProblem(entry) == null => (
+        entry: entry,
+        explicit: true,
       ),
-    );
-  } on Exception {
-    return (entry: defaultEntry, explicit: false);
-  }
-  return switch (document) {
-    {'entry': final String entry} when entryProblem(entry) == null => (
-      entry: entry,
-      explicit: true,
-    ),
-    {'entry': _} => null,
-    _ => (entry: defaultEntry, explicit: false),
-  };
-}
+      {'entry': _} => null,
+      _ => (entry: defaultEntry, explicit: false),
+    };
 
 /// Starts [entry] on this process's own three descriptors, and answers with
 /// the code it ends with.
@@ -251,9 +241,13 @@ ProjectEntry? projectEntry(
 /// it changes nothing — the run answers `130` either way. A `SIGTERM` is
 /// passed on as it is; an interrupt sent to this process alone reaches the
 /// engine only as that `SIGTERM`, and is answered `143`. On Windows nothing
-/// is passed on — see [passSignalsOn]. A signal before the run is started,
-/// during the `dart pub get` or after it, stops that instead, and the run is
-/// refused with `130` or `143` — a Ctrl-C on Windows as well.
+/// is passed on — see [passSignalsOn]. Where the run is of an `interactive:
+/// true` task ([runsInteractiveTask]), an interrupt is not passed on at all:
+/// Ctrl-C there is the program's own to answer, and it has the `SIGINT` from
+/// the group — a `SIGTERM` behind it would end a program the person only
+/// meant to interrupt. A `SIGTERM` is passed on as ever. A signal before the
+/// run is started, during the `dart pub get` or after it, stops that instead,
+/// and the run is refused with `130` or `143` — a Ctrl-C on Windows as well.
 ///
 /// What it says itself is masked as the engine's lines are (`secrets.dart`):
 /// it quotes the command line, which is where a value typed after `--` is.
@@ -435,7 +429,7 @@ Future<int> runProjectEntry(
           '${got.exitCode}:\n${got.stdout}${got.stderr}',
         );
       }
-      _markResolved(package);
+      markResolved(package);
     }
     // On Windows too: a Ctrl-C between the `pub get`'s end and this start
     // was heard and passed on to nothing, and the run went ahead as though
@@ -625,185 +619,4 @@ bool _readable(String root) {
     // Not for the project to read either; the engine says why.
     return true;
   }
-}
-
-/// The `name:` of the package at [root], or null where it has none to read.
-String? _packageName(String root) {
-  try {
-    return switch (loadYaml(
-      withoutByteOrderMark(
-        File(p.join(root, 'pubspec.yaml')).readAsStringSync(),
-      ),
-    )) {
-      {'name': final String name} => name,
-      _ => null,
-    };
-  } on Exception {
-    return null;
-  }
-}
-
-/// The directory whose `.dart_tool/package_config.json` is the resolution
-/// of the package at [package]: the package itself, or the root of its
-/// workspace where its pubspec says `resolution: workspace`.
-///
-/// The workspace root is the nearest directory above with a pubspec that
-/// has a `workspace:` list, past one that is itself a member of a workspace
-/// further up. Whether the list names this package is not read here — it
-/// may be a glob — and need not be: a member the list leaves out is one
-/// `dart pub get` refuses, and the file form runs that and says why. Null
-/// where no such directory is there to name.
-String? _resolutionOf(String package) {
-  if (!_inWorkspace(package)) {
-    return package;
-  }
-  for (var directory = p.dirname(package); ; directory = p.dirname(directory)) {
-    if (_pubspec(directory) case {'workspace': _}) {
-      if (!_inWorkspace(directory)) {
-        return directory;
-      }
-    }
-    if (p.dirname(directory) == directory) {
-      return null;
-    }
-  }
-}
-
-bool _inWorkspace(String directory) => switch (_pubspec(directory)) {
-  {'resolution': 'workspace'} => true,
-  _ => false,
-};
-
-/// The `pubspec.yaml` at [directory], read, or null where there is none that
-/// reads as YAML.
-Object? _pubspec(String directory) {
-  final file = File(p.join(directory, 'pubspec.yaml'));
-  try {
-    return file.existsSync()
-        ? loadYaml(withoutByteOrderMark(file.readAsStringSync()))
-        : null;
-  } on Exception {
-    return null;
-  }
-}
-
-/// The directory with the package resolution nearest to [from], at or above
-/// it: the one `dart run` reads there.
-String? _nearestResolution(String from) {
-  for (var directory = p.absolute(from); ; directory = p.dirname(directory)) {
-    if (File(_config(directory)).existsSync()) {
-      return directory;
-    }
-    if (p.dirname(directory) == directory) {
-      return null;
-    }
-  }
-}
-
-String _config(String directory) =>
-    p.join(directory, '.dart_tool', 'package_config.json');
-
-/// Marks the resolution of [package] as got now, as `dart run` does when it
-/// finds it current.
-///
-/// **`dart pub get` leaves a resolution it did not change as it was** —
-/// measured: after `touch pubspec.lock`, neither the lock nor
-/// `.dart_tool/package_config.json` is written — so a lock a checkout or a
-/// pull had touched stayed newer than the resolution, [_current] answered
-/// no on every run after, and every run paid a `pub get` again. `dart run
-/// :name` sets the time of `package_config.json` for this very reason, and
-/// so is it set here — to now, or to the newest of [_sources] where a clock
-/// put one ahead of now: the `pub get` that has just succeeded read them as
-/// they are, and a resolution marked older than one of them would be got
-/// again on every run, the very thing this is for. A time that cannot be
-/// set changes nothing but the next run's `pub get`.
-void _markResolved(String package) {
-  final home = _resolutionOf(package);
-  if (home == null) {
-    return;
-  }
-  try {
-    var at = DateTime.now();
-    for (final source in _sources(home, package)) {
-      final file = File(source);
-      if (file.existsSync() && file.lastModifiedSync().isAfter(at)) {
-        at = file.lastModifiedSync();
-      }
-    }
-    File(_config(home)).setLastModifiedSync(at);
-  } on FileSystemException {
-    // Not there, or not ours to touch: the next run gets it again.
-  }
-}
-
-/// The files a resolution at [home], of the entry point's [package], is got
-/// from: what [_current] holds its time against.
-Set<String> _sources(String home, String package) => {
-  p.join(home, 'pubspec.lock'),
-  p.join(home, 'pubspec.yaml'),
-  p.join(home, 'pubspec_overrides.yaml'),
-  p.join(package, 'pubspec.yaml'),
-};
-
-/// Whether the resolution at [home] is no older than what it was got from,
-/// as `dart run` judges it for the name form: a `pubspec.lock` there, and
-/// neither it nor the `pubspec.yaml` and `pubspec_overrides.yaml` beside
-/// it, nor the pubspec of the [package] the entry point is in, written
-/// since.
-///
-/// By the files' times alone — what `pub` looks at before anything else —
-/// and not by what they say. A clock that went backwards, or a dependency
-/// by path whose own pubspec changed, is not noticed here; the compile that
-/// follows says what is missing.
-bool _current(String home, String package) {
-  final DateTime resolved;
-  final lock = File(p.join(home, 'pubspec.lock'));
-  try {
-    if (!lock.existsSync()) {
-      return false;
-    }
-    resolved = File(_config(home)).lastModifiedSync();
-    for (final source in _sources(home, package)) {
-      final file = File(source);
-      if (file.existsSync() && file.lastModifiedSync().isAfter(resolved)) {
-        return false;
-      }
-    }
-  } on FileSystemException {
-    // Gone or unreadable between the look and the read: get it again, which
-    // says what is wrong if anything is.
-    return false;
-  }
-  return true;
-}
-
-/// Whether the package resolution at [home] has [name] in it, as the
-/// package at [root] — not merely a package of that name.
-///
-/// A resolution that cannot be read, or names the package somewhere that is
-/// not a directory on this machine, answers no: the file form needs none of
-/// it, and a run must not fail here before the engine has said a word.
-bool _names(String home, String name, String root) {
-  final config = File(_config(home));
-  try {
-    final packages = switch (jsonDecode(config.readAsStringSync())) {
-      {'packages': final List<Object?> packages} => packages,
-      _ => const <Object?>[],
-    };
-    for (final package in packages) {
-      if (package case {
-        'name': final String named,
-        'rootUri': final String uri,
-      } when named == name) {
-        final at = Uri.directory(p.dirname(config.path)).resolve(uri);
-        return at.isScheme('file') &&
-            p.equals(p.normalize(p.fromUri(at)), root);
-      }
-    }
-  } on FormatException {
-    // Not JSON, or a `rootUri` that is not a URI.
-  } on FileSystemException {
-    // Not there, or there and not readable.
-  }
-  return false;
 }

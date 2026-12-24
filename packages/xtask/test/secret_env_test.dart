@@ -12,6 +12,7 @@ import 'package:xtask/src/parse.dart';
 import 'package:xtask/src/project_entry.dart';
 import 'package:xtask/src/secrets.dart';
 import 'package:xtask/src/style.dart';
+import 'package:yaml/yaml.dart';
 
 import 'helpers.dart';
 
@@ -104,7 +105,7 @@ void main() {
 
     test('come from the environment and from every `env:`', () {
       final secrets = secretsIn(
-        loadDocument('''
+        loadYaml('''
 version: 1
 secret-env: [TOKEN, KEY]
 tasks:
@@ -121,7 +122,7 @@ tasks:
       // The body gets the absolute path, so that is the form that reaches a
       // line — the written one is only the end of it.
       final secrets = secretsIn(
-        loadDocument('''
+        loadYaml('''
 version: 1
 secret-env: [KEY]
 tasks:
@@ -136,7 +137,7 @@ tasks:
     });
 
     test('on Windows a name is matched whatever its case', () {
-      final document = loadDocument('version: 1\nsecret-env: [TOKEN]\n');
+      final document = loadYaml('version: 1\nsecret-env: [TOKEN]\n');
       expect(
         secretsIn(document, {'Token': _token}, windows: true).values,
         [_token],
@@ -146,6 +147,24 @@ tasks:
         isTrue,
       );
     });
+  });
+
+  test('an xtask.yaml that is not there, or cannot be read, names no '
+      'secret', () {
+    final root = tempRepo('secrets').path;
+    Secrets read() => readSecrets(root, {'TOKEN': _token}, windows: false);
+    final file = File('$root/xtask.yaml');
+
+    expect(read().isEmpty, isTrue, reason: 'no file');
+    for (final bytes in [
+      utf8.encode('secret-env: [TOKEN]\na: [\n'),
+      [...utf8.encode('secret-env: [TOKEN]\n'), 0xff],
+    ]) {
+      file.writeAsBytesSync(bytes);
+      expect(read().isEmpty, isTrue, reason: '$bytes');
+    }
+    file.writeAsStringSync('\uFEFFsecret-env: [TOKEN]\n');
+    expect(read().values, [_token]);
   });
 
   group('the key', () {
