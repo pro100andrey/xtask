@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:test/test.dart';
 import 'package:xtask/testing.dart';
 import 'package:xtask/xtask.dart';
+import 'package:xtask_ship/src/crypto.dart';
+import 'package:xtask_ship/src/zip.dart';
 import 'package:xtask_ship/xtask_ship.dart';
 
 void main() {
@@ -40,6 +43,28 @@ void main() {
 
         expect(await verb(recording.context), code);
         expect(recording.logged, ['no']);
+      });
+    }
+
+    for (final (what, read, message) in [
+      (
+        'a key',
+        () => RsaPrivateKey.fromPem('not a key'),
+        isA<CryptoException>(),
+      ),
+      (
+        'an archive',
+        () => ZipReader.fromBytes(Uint8List(3)),
+        isA<ZipException>(),
+      ),
+    ]) {
+      test('reports $what that cannot be read as an invalid file', () async {
+        final recording = RecordingVerbContext(root: root.path);
+        final verb = shipVerb('mine', (_) async => read());
+
+        expect(read, throwsA(message));
+        expect(await verb(recording.context), ExitCode.invalidFile);
+        expect(recording.logged, hasLength(1));
       });
     }
 

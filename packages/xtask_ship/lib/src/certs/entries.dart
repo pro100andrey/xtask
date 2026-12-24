@@ -192,11 +192,9 @@ Future<List<VaultEntry>> loadVaultCertificates(
     Uint8List? der;
     try {
       der = await vault.readBytes(path);
-    } on CryptoException {
+    } on ShipException {
       // An entry that cannot be read may be another team's; whoever needs it
       // fails when reading it.
-      der = null;
-    } on ShipException {
       der = null;
     }
     result.add(

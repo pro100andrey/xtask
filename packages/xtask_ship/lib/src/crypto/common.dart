@@ -1,18 +1,20 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:xtask/xtask.dart';
+
+import '../common/errors.dart';
+
 /// Exception thrown when cryptographic parsing, signing, or decryption fails.
 ///
 /// Error messages never contain secret keys, passphrases, or plaintext data.
-final class CryptoException implements Exception {
-  /// Creates a [CryptoException] with a non-sensitive diagnostic [message].
-  const CryptoException(this.message);
-
-  /// Human-readable description of the cryptographic failure.
-  final String message;
-
-  @override
-  String toString() => 'CryptoException: $message';
+final class CryptoException extends ShipException {
+  /// Creates a [CryptoException] with a diagnostic [message] that holds no
+  /// secret.
+  ///
+  /// Its exit code is [ExitCode.invalidFile]: what cannot be parsed or
+  /// decrypted is a key or a file the configuration gave.
+  const CryptoException(super.message) : super(exitCode: ExitCode.invalidFile);
 }
 
 /// Compares two byte sequences in constant time for equal-length inputs.

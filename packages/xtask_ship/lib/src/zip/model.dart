@@ -3,16 +3,17 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:xtask/xtask.dart';
+
+import '../common/errors.dart';
+
 /// Exception thrown when a ZIP archive is malformed, unsafe, or unsupported.
-final class ZipException implements Exception {
+final class ZipException extends ShipException {
   /// Creates a [ZipException] with a descriptive [message].
-  const ZipException(this.message);
-
-  /// Human-readable description of the ZIP error.
-  final String message;
-
-  @override
-  String toString() => 'ZipException: $message';
+  ///
+  /// Its exit code is [ExitCode.invalidFile]: an archive that cannot be read
+  /// or written comes from what the configuration names.
+  const ZipException(super.message) : super(exitCode: ExitCode.invalidFile);
 }
 
 /// Supported ZIP compression methods.

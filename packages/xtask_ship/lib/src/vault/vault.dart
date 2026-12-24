@@ -212,11 +212,7 @@ final class CertVault {
   Future<VaultKey?> _readKey() async {
     final header = await backend.readEncrypted(VaultFormat.headerPath);
     if (header != null) {
-      try {
-        return format.openKey(header, _passphrase);
-      } on CryptoException catch (error) {
-        throw ShipException(error.message, exitCode: ExitCode.invalidFile);
-      }
+      return format.openKey(header, _passphrase);
     }
     // A new header beside files of another key would leave the vault half
     // readable.

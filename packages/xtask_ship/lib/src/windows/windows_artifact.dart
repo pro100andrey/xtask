@@ -144,15 +144,20 @@ WindowsArtifactInfo _inspectMsixArtifact(
   final targetName = isBundle
       ? 'AppxMetadata/AppxBundleManifest.xml'
       : 'AppxManifest.xml';
-  var entry = reader.readEntry(targetName);
-  if (entry == null) {
-    final lowerTarget = targetName.toLowerCase();
-    final matches = reader.findEntries(
-      (name) => name.toLowerCase() == lowerTarget,
+  final ZipEntry? entry;
+  try {
+    entry =
+        reader.readEntry(targetName) ??
+        reader
+            .findEntries(
+              (name) => name.toLowerCase() == targetName.toLowerCase(),
+            )
+            .firstOrNull;
+  } on ZipException catch (error) {
+    throw ShipException(
+      'invalid MSIX ZIP archive `$artifactPath`: ${error.message}',
+      exitCode: ExitCode.invalidFile,
     );
-    if (matches.isNotEmpty) {
-      entry = matches.first;
-    }
   }
   if (entry == null) {
     throw ShipException(

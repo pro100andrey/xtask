@@ -493,6 +493,30 @@ void main() {
       },
     );
 
+    test('names the archive whose manifest cannot be unpacked', () async {
+      final msix = File(p.join(root.path, 'dist', 'corrupt.msix'))
+        ..createSync(recursive: true);
+      final bytes = writeZipBytes([
+        ZipEntry(
+          name: 'AppxManifest.xml',
+          bytes: Uint8List.fromList(utf8.encode('<Package/>')),
+          compressionMethod: ZipCompressionMethod.store,
+        ),
+      ]);
+      // The first byte of the stored manifest, past the header and its name.
+      bytes[30 + 'AppxManifest.xml'.length] ^= 0xff;
+      msix.writeAsBytesSync(bytes);
+
+      await expectLater(
+        verifyWindowsArtifact(makeContext(), msix.path),
+        throwsA(
+          isA<ShipException>()
+              .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+              .having((e) => e.message, 'message', contains(msix.path)),
+        ),
+      );
+    });
+
     test(
       'supports .msixbundle and detects publisher/name mismatches',
       () async {
