@@ -522,7 +522,9 @@ final class GooglePlayClient {
       // would upload the same versionCode again. The one recommit below is
       // only for a 400 that says the commit was refused.
       var notSentForReview = target.changesNotSentForReview;
-      Future<void> sendCommit() => _sendJson(
+      // The answer's body is not read: a 2xx means Play took the commit, and
+      // failing on the body would report a live release as safe to repeat.
+      Future<void> sendCommit() => _send(
         context,
         method: 'POST',
         apiPath:
@@ -649,7 +651,7 @@ final class GooglePlayClient {
   }
 
   /// Whether a failed `:commit` may still have been carried out: no answer
-  /// (timeout, transport error, unreadable body) or a `5xx`. A `4xx` is a
+  /// (timeout, transport error) or a `5xx`. A `4xx` is a
   /// refusal and `429` an unprocessed request.
   bool _commitOutcomeUnknown(ShipHttpException error) {
     final status = error.statusCode;
@@ -1027,6 +1029,29 @@ final class GooglePlayClient {
     Map<String, String>? query,
     Map<String, Object?>? body,
   }) async {
+    final response = await _send(
+      context,
+      method: method,
+      apiPath: apiPath,
+      getToken: getToken,
+      query: query,
+      body: body,
+    );
+    if (response.bodyBytes.isEmpty) {
+      return const <String, Object?>{};
+    }
+    return _decodeJsonObject(response, contextLabel: '$method $apiPath');
+  }
+
+  /// An authorized API call whose success is the status alone.
+  Future<ShipHttpResponse> _send(
+    VerbContext context, {
+    required String method,
+    required String apiPath,
+    required Future<String> Function() getToken,
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+  }) async {
     final uri = _apiUri(apiPath, query: query);
     final encodedBody = body == null
         ? null
@@ -1034,7 +1059,7 @@ final class GooglePlayClient {
     final effectiveBody =
         encodedBody ?? (method == 'POST' ? Uint8List(0) : null);
     final token = await getToken();
-    final response = await _sendChecked(
+    return _sendChecked(
       context,
       () => ShipHttpRequest(
         method: method,
@@ -1049,10 +1074,6 @@ final class GooglePlayClient {
       ),
       token: token,
     );
-    if (response.bodyBytes.isEmpty) {
-      return const <String, Object?>{};
-    }
-    return _decodeJsonObject(response, contextLabel: '$method $apiPath');
   }
 
   Future<void> _deleteEdit(

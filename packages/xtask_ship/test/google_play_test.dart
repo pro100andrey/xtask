@@ -1448,14 +1448,15 @@ void main() {
 
     /// A transport for a whole upload whose `:commit` answers with
     /// [commitAnswer]; the track of any fresh edit lists [liveVersionCodes].
+    /// [checkContract] is off only for answers outside Google's contract.
     GooglePlayClient commitClient(
       List<String> calls,
       Future<ShipHttpResponse> Function() commitAnswer, {
       List<String> liveVersionCodes = const [],
       List<Uri>? commitUris,
-    }) => GooglePlayClient(
-      sleep: (_) async {},
-      transport: contract.wrap((request) async {
+      bool checkContract = true,
+    }) {
+      Future<ShipHttpResponse> answer(ShipHttpRequest request) async {
         final path = request.uri.path;
         calls.add('${request.method} $path');
         if (request.method == 'POST' && path.endsWith('/edits')) {
@@ -1495,8 +1496,13 @@ void main() {
           return ShipHttpResponse(statusCode: 204);
         }
         fail('unexpected ${request.method} $path');
-      }),
-    );
+      }
+
+      return GooglePlayClient(
+        sleep: (_) async {},
+        transport: checkContract ? contract.wrap(answer) : answer,
+      );
+    }
 
     test('leaves changes already in review alone only when asked', () async {
       final aab = File(p.join(root.path, 'c.aab'));
@@ -1525,6 +1531,30 @@ void main() {
       expect(commitUris.single.queryParameters, {
         'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
       });
+    });
+
+    test('a 2xx on :commit is a commit, whatever its body says', () async {
+      final aab = File(p.join(root.path, 'c.aab'));
+      _writeFakeAab(aab);
+      for (final body in ['<html>OK</html>', '[]', '{"id":']) {
+        final calls = <String>[];
+        final client = commitClient(
+          calls,
+          () async => ShipHttpResponse(
+            statusCode: 200,
+            bodyBytes: Uint8List.fromList(utf8.encode(body)),
+          ),
+          checkContract: false,
+        );
+        final result = await client.upload(
+          makeContext(),
+          target: target,
+          bundlePath: aab.path,
+        );
+        expect(result.versionCode, 77, reason: body);
+        expect(calls.where((c) => c.endsWith(':commit')), hasLength(1));
+        expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
+      }
     });
 
     test('sends :commit once, and answers 4 without deleting the edit when '
