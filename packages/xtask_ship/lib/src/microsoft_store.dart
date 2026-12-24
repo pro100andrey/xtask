@@ -961,23 +961,18 @@ Future<MicrosoftStoreUploadResult> uploadToMicrosoftStore(
           await activeClient.uploadPackageBlob(context, uploadUri, uploadZip);
         }, prefix: 'xtask_msstore_');
       }
-    } on ShipException catch (error) {
-      throw await _abandonSubmission(
-        context,
-        activeClient,
-        safeAppId,
-        submissionId,
-        error,
+    } on Object catch (error, stackTrace) {
+      // Only the returned exception names a submission that stayed behind.
+      Error.throwWithStackTrace(
+        await _abandonSubmission(
+          context,
+          activeClient,
+          safeAppId,
+          submissionId,
+          error,
+        ),
+        stackTrace,
       );
-    } on Object catch (error) {
-      await _abandonSubmission(
-        context,
-        activeClient,
-        safeAppId,
-        submissionId,
-        error,
-      );
-      rethrow;
     }
 
     // Commit is the point of no return. A commit that fails without an
@@ -1659,7 +1654,7 @@ Future<ShipException> _abandonSubmission(
     context.log(
       'deleted unfinished Microsoft Store submission `$submissionId`',
     );
-    return ShipException(reason, exitCode: code);
+    return ShipException(reason, exitCode: code, cause: error);
   } on Object catch (deleteError) {
     final detail = deleteError is ShipException
         ? deleteError.message
@@ -1668,6 +1663,7 @@ Future<ShipException> _abandonSubmission(
       '$reason; deleting the unfinished submission `$submissionId` also '
       'failed ($detail), remove it in Partner Center before the next run',
       exitCode: code,
+      cause: error,
     );
   }
 }

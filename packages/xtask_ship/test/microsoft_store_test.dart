@@ -1187,6 +1187,7 @@ void main() {
     fakeStore({
       List<Object?> packages = const [],
       int blobStatus = 201,
+      Exception? blobError,
       ShipHttpResponse Function()? commit,
       List<String> statuses = const [],
       int deleteStatus = 204,
@@ -1200,6 +1201,9 @@ void main() {
         }
         if (req.uri.host == 'blob.core.windows.net') {
           await _readRequestBody(req);
+          if (blobError != null) {
+            throw blobError;
+          }
           return ShipHttpResponse(statusCode: blobStatus);
         }
         final path = req.uri.path;
@@ -1283,6 +1287,31 @@ void main() {
       expect(error.message, contains('sub-100'));
       expect(error.message, contains('remove it in Partner Center'));
     });
+
+    // A full disk or an unreadable package is not a `ShipException`.
+    const diskFull = FileSystemException('No space left on device');
+
+    for (final (name, deleteStatus, expected) in [
+      ('deletes the submission', 204, 'No space left on device'),
+      ('names the submission it could not delete', 500, 'sub-100'),
+    ]) {
+      test('$name when the upload fails with a file error', () async {
+        final store = fakeStore(
+          blobError: diskFull,
+          deleteStatus: deleteStatus,
+        );
+        final result = await upload(
+          writeSampleMsix('app.msix'),
+          store.transport,
+        );
+        final error = result! as ShipException;
+        expect(error.exitCode, ExitCode.taskFailed);
+        expect(error.message, contains(expected));
+        expect(error.cause, same(diskFull));
+        expect(store.calls, contains(deleteCall));
+        expect(store.calls.where((c) => c.contains('/commit')), isEmpty);
+      });
+    }
 
     test('deletes the submission and exits 1 when commit is refused', () async {
       final store = fakeStore(commit: () => _jsonResponse(400, {'code': 'x'}));
