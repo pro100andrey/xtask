@@ -91,239 +91,26 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
   final resolvedPath = resolveExistingArtifactPath(context, artifactPath);
   final lower = resolvedPath.toLowerCase();
 
-  String? appBundleName;
-  String? bundleId;
-  String? shortVersion;
-  String? bundleVersion;
-  bool? usesNonExemptEncryption;
-  var hasEmbeddedProfile = false;
-
-  if (lower.endsWith('.ipa')) {
-    final file = File(resolvedPath);
-    if (!file.existsSync() || file.lengthSync() == 0) {
-      throw ShipException(
-        'IPA artifact `$artifactPath` is missing or empty',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final ZipReader reader;
-    try {
-      reader = ZipReader.fromFile(file, refuseCaseCollisions: true);
-    } on ZipException catch (error) {
-      throw ShipException(
-        'invalid IPA archive `$artifactPath`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    } on FileSystemException catch (error) {
-      throw ShipException(
-        'cannot read IPA archive `$artifactPath`: '
-        '${error.osError?.message ?? error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    String? infoPlistEntryName;
-    final ipaApps = <String>{};
-    for (final header in reader.listEntries()) {
-      final match = _ipaInfoPlistPattern.firstMatch(header.name);
-      if (match != null) {
-        final bundle = match.group(1)!;
-        if (ipaApps.add(bundle)) {
-          appBundleName ??= bundle;
-          infoPlistEntryName ??= header.name;
-        }
-      }
-    }
-    if (ipaApps.length > 1) {
-      throw ShipException(
-        'IPA archive `$artifactPath` contains multiple `.app` bundles '
-        '(${ipaApps.join(', ')})',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (appBundleName == null || infoPlistEntryName == null) {
-      throw ShipException(
-        'IPA archive `$artifactPath` is missing Payload/*.app/Info.plist',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-
-    final profileEntryName = 'Payload/$appBundleName/embedded.mobileprovision';
-    if (!reader.containsEntry(profileEntryName)) {
-      throw ShipException(
-        'IPA archive `$artifactPath` is missing $profileEntryName',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    hasEmbeddedProfile = true;
-
-    final ZipEntry? infoEntry;
-    try {
-      reader.readEntry(profileEntryName);
-      infoEntry = reader.readEntry(infoPlistEntryName);
-    } on ZipException catch (error) {
-      throw ShipException(
-        'invalid IPA archive `$artifactPath`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (infoEntry == null) {
-      throw ShipException(
-        'IPA archive `$artifactPath` is missing $infoPlistEntryName',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final parsedPlist = _parseInfoPlist(
-      infoEntry.bytes,
+  final found = switch (p.extension(lower)) {
+    '.ipa' => _findInIpa(resolvedPath, artifactPath),
+    '.app' => _findInApp(resolvedPath, artifactPath),
+    '.zip' => _findInZip(
+      resolvedPath,
+      artifactPath,
+      wanted: expectedBundleId != null || expectedVersion != null,
+    ),
+    _ => _findNothing(resolvedPath, artifactPath),
+  };
+  var appBundleName = found.appBundleName;
+  final info = switch (found.infoPlist) {
+    null => null,
+    final bytes => _readInfoPlist(
+      bytes,
       artifactPath: artifactPath,
-    );
-    bundleId = plistStringValue(parsedPlist, 'CFBundleIdentifier');
-    shortVersion = plistStringValue(parsedPlist, 'CFBundleShortVersionString');
-    bundleVersion = plistStringValue(parsedPlist, 'CFBundleVersion');
-    final encryption = parsedPlist['ITSAppUsesNonExemptEncryption'];
-    usesNonExemptEncryption = encryption is bool ? encryption : null;
-    _assertExpectedPlistValues(
-      artifactPath: artifactPath,
-      bundleId: bundleId,
-      shortVersion: shortVersion,
-      bundleVersion: bundleVersion,
       expectedBundleId: expectedBundleId,
       expectedVersion: expectedVersion,
-    );
-  } else if (lower.endsWith('.app')) {
-    final dir = Directory(resolvedPath);
-    if (!dir.existsSync()) {
-      throw ShipException(
-        'app bundle `$artifactPath` does not exist',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    appBundleName = p.basename(resolvedPath);
-    final macPlist = File(p.join(resolvedPath, 'Contents', 'Info.plist'));
-    final iosPlist = File(p.join(resolvedPath, 'Info.plist'));
-    final infoPlistFile = macPlist.existsSync() ? macPlist : iosPlist;
-    if (!infoPlistFile.existsSync()) {
-      throw ShipException(
-        'app bundle `$artifactPath` is missing Info.plist',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final parsedPlist = _parseInfoPlist(
-      infoPlistFile.readAsBytesSync(),
-      artifactPath: artifactPath,
-    );
-    bundleId = plistStringValue(parsedPlist, 'CFBundleIdentifier');
-    shortVersion = plistStringValue(parsedPlist, 'CFBundleShortVersionString');
-    bundleVersion = plistStringValue(parsedPlist, 'CFBundleVersion');
-    _assertExpectedPlistValues(
-      artifactPath: artifactPath,
-      bundleId: bundleId,
-      shortVersion: shortVersion,
-      bundleVersion: bundleVersion,
-      expectedBundleId: expectedBundleId,
-      expectedVersion: expectedVersion,
-    );
-  } else if (lower.endsWith('.zip')) {
-    final file = File(resolvedPath);
-    if (!file.existsSync() || file.lengthSync() == 0) {
-      throw ShipException(
-        'ZIP artifact `$artifactPath` is missing or empty',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    final ZipReader reader;
-    try {
-      reader = ZipReader.fromFile(file, refuseCaseCollisions: true);
-    } on ZipException catch (error) {
-      throw ShipException(
-        'invalid ZIP archive `$artifactPath`: ${error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    } on FileSystemException catch (error) {
-      throw ShipException(
-        'cannot read ZIP archive `$artifactPath`: '
-        '${error.osError?.message ?? error.message}',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-    if (expectedBundleId != null || expectedVersion != null) {
-      String? infoEntryName;
-      final zipApps = <String>{};
-      for (final header in reader.listEntries()) {
-        if (header.name.startsWith('__MACOSX/')) {
-          continue;
-        }
-        final match = _zipInfoPlistPattern.firstMatch(header.name);
-        if (match != null) {
-          final appPath = match.group(1)!;
-          final parentDir = p.posix.dirname(appPath);
-          // Skip nested helper bundles inside an outer `.app/`.
-          if (parentDir.toLowerCase().contains('.app/') ||
-              parentDir.toLowerCase().endsWith('.app')) {
-            continue;
-          }
-          if (zipApps.add(appPath)) {
-            appBundleName ??= p.posix.basename(appPath);
-            infoEntryName ??= header.name;
-          }
-        }
-      }
-      if (zipApps.length > 1) {
-        throw ShipException(
-          'ZIP archive `$artifactPath` contains multiple `.app` bundles '
-          '(${zipApps.map(p.posix.basename).join(', ')})',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      if (infoEntryName == null) {
-        throw ShipException(
-          'ZIP archive `$artifactPath` is missing *.app/Info.plist',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      final ZipEntry? infoEntry;
-      try {
-        infoEntry = reader.readEntry(infoEntryName);
-      } on ZipException catch (error) {
-        throw ShipException(
-          'invalid ZIP archive `$artifactPath`: ${error.message}',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      if (infoEntry == null) {
-        throw ShipException(
-          'ZIP archive `$artifactPath` is missing $infoEntryName',
-          exitCode: ExitCode.invalidFile,
-        );
-      }
-      final parsedPlist = _parseInfoPlist(
-        infoEntry.bytes,
-        artifactPath: artifactPath,
-      );
-      bundleId = plistStringValue(parsedPlist, 'CFBundleIdentifier');
-      shortVersion = plistStringValue(
-        parsedPlist,
-        'CFBundleShortVersionString',
-      );
-      bundleVersion = plistStringValue(parsedPlist, 'CFBundleVersion');
-      _assertExpectedPlistValues(
-        artifactPath: artifactPath,
-        bundleId: bundleId,
-        shortVersion: shortVersion,
-        bundleVersion: bundleVersion,
-        expectedBundleId: expectedBundleId,
-        expectedVersion: expectedVersion,
-      );
-    }
-  } else {
-    final file = File(resolvedPath);
-    if (!file.existsSync() || file.lengthSync() == 0) {
-      throw ShipException(
-        'Apple artifact `$artifactPath` is missing or empty',
-        exitCode: ExitCode.invalidFile,
-      );
-    }
-  }
+    ),
+  };
 
   var codesignVerified = false;
   if (checkCodesign) {
@@ -419,12 +206,244 @@ Future<AppleArtifactVerification> verifyAppleArtifact(
   return AppleArtifactVerification(
     artifactPath: resolvedPath,
     appBundleName: appBundleName,
+    bundleId: info?.bundleId,
+    shortVersion: info?.shortVersion,
+    bundleVersion: info?.bundleVersion,
+    // The upload asks for this, and only an `.ipa` is uploaded as it is.
+    usesNonExemptEncryption: lower.endsWith('.ipa')
+        ? info?.usesNonExemptEncryption
+        : null,
+    hasEmbeddedProvisioningProfile: found.hasEmbeddedProfile,
+    codesignVerified: codesignVerified,
+  );
+}
+
+/// What the format of an artifact makes of it before the `Info.plist` is read:
+/// a `.pkg` or `.dmg` has none to read.
+typedef _Found = ({
+  String? appBundleName,
+  Uint8List? infoPlist,
+  bool hasEmbeddedProfile,
+});
+
+_Found _findNothing(String path, String artifactPath) {
+  _requireContent(path, artifactPath, kind: 'Apple');
+  return (appBundleName: null, infoPlist: null, hasEmbeddedProfile: false);
+}
+
+_Found _findInApp(String path, String artifactPath) {
+  if (!Directory(path).existsSync()) {
+    throw ShipException(
+      'app bundle `$artifactPath` does not exist',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  // macOS keeps it under `Contents/`, iOS at the top of the bundle.
+  final macPlist = File(p.join(path, 'Contents', 'Info.plist'));
+  final iosPlist = File(p.join(path, 'Info.plist'));
+  final infoPlist = macPlist.existsSync() ? macPlist : iosPlist;
+  if (!infoPlist.existsSync()) {
+    throw ShipException(
+      'app bundle `$artifactPath` is missing Info.plist',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return (
+    appBundleName: p.basename(path),
+    infoPlist: infoPlist.readAsBytesSync(),
+    hasEmbeddedProfile: false,
+  );
+}
+
+_Found _findInIpa(String path, String artifactPath) {
+  final reader = _openArchive(path, artifactPath, kind: 'IPA');
+  final (appBundleName, infoPlistName) = _findInfoPlist(
+    reader,
+    _ipaInfoPlistPattern,
+    kind: 'IPA',
+    expected: 'Payload/*.app/Info.plist',
+    artifactPath: artifactPath,
+  );
+  final profileName = 'Payload/$appBundleName/embedded.mobileprovision';
+  if (!reader.containsEntry(profileName)) {
+    throw ShipException(
+      'IPA archive `$artifactPath` is missing $profileName',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  // Read only for its CRC: a damaged profile is refused here, not by Apple.
+  _readArchiveEntry(reader, profileName, artifactPath, kind: 'IPA');
+  return (
+    appBundleName: appBundleName,
+    infoPlist: _readArchiveEntry(
+      reader,
+      infoPlistName,
+      artifactPath,
+      kind: 'IPA',
+    ),
+    hasEmbeddedProfile: true,
+  );
+}
+
+/// A `.zip` is always opened, so a damaged one is refused, and looked into only
+/// when something of its `Info.plist` is [wanted].
+_Found _findInZip(String path, String artifactPath, {required bool wanted}) {
+  final reader = _openArchive(path, artifactPath, kind: 'ZIP');
+  if (!wanted) {
+    return (appBundleName: null, infoPlist: null, hasEmbeddedProfile: false);
+  }
+  final (appBundleName, infoPlistName) = _findInfoPlist(
+    reader,
+    _zipInfoPlistPattern,
+    kind: 'ZIP',
+    expected: '*.app/Info.plist',
+    artifactPath: artifactPath,
+  );
+  return (
+    appBundleName: appBundleName,
+    infoPlist: _readArchiveEntry(
+      reader,
+      infoPlistName,
+      artifactPath,
+      kind: 'ZIP',
+    ),
+    hasEmbeddedProfile: false,
+  );
+}
+
+void _requireContent(
+  String path,
+  String artifactPath, {
+  required String kind,
+}) {
+  final file = File(path);
+  if (!file.existsSync() || file.lengthSync() == 0) {
+    throw ShipException(
+      '$kind artifact `$artifactPath` is missing or empty',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+}
+
+ZipReader _openArchive(
+  String path,
+  String artifactPath, {
+  required String kind,
+}) {
+  _requireContent(path, artifactPath, kind: kind);
+  try {
+    return ZipReader.fromFile(File(path), refuseCaseCollisions: true);
+  } on ZipException catch (error) {
+    throw ShipException(
+      'invalid $kind archive `$artifactPath`: ${error.message}',
+      exitCode: ExitCode.invalidFile,
+    );
+  } on FileSystemException catch (error) {
+    throw ShipException(
+      'cannot read $kind archive `$artifactPath`: '
+      '${error.osError?.message ?? error.message}',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+}
+
+/// The bundle name and entry name of the one app whose `Info.plist` [pattern]
+/// matches; [expected] is that entry as the refusal of its absence names it.
+(String, String) _findInfoPlist(
+  ZipReader reader,
+  RegExp pattern, {
+  required String kind,
+  required String expected,
+  required String artifactPath,
+}) {
+  final apps = <String, String>{};
+  for (final header in reader.listEntries()) {
+    if (header.name.startsWith('__MACOSX/')) {
+      continue;
+    }
+    final appPath = pattern.firstMatch(header.name)?.group(1);
+    if (appPath == null) {
+      continue;
+    }
+    // Skip nested helper bundles inside an outer `.app/`.
+    final parentDir = p.posix.dirname(appPath).toLowerCase();
+    if (parentDir.contains('.app/') || parentDir.endsWith('.app')) {
+      continue;
+    }
+    apps.putIfAbsent(appPath, () => header.name);
+  }
+  if (apps.length > 1) {
+    throw ShipException(
+      '$kind archive `$artifactPath` contains multiple `.app` bundles '
+      '(${apps.keys.map(p.posix.basename).join(', ')})',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (apps.isEmpty) {
+    throw ShipException(
+      '$kind archive `$artifactPath` is missing $expected',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  final MapEntry(:key, :value) = apps.entries.single;
+  return (p.posix.basename(key), value);
+}
+
+Uint8List _readArchiveEntry(
+  ZipReader reader,
+  String name,
+  String artifactPath, {
+  required String kind,
+}) {
+  final ZipEntry? entry;
+  try {
+    entry = reader.readEntry(name);
+  } on ZipException catch (error) {
+    throw ShipException(
+      'invalid $kind archive `$artifactPath`: ${error.message}',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  if (entry == null) {
+    throw ShipException(
+      '$kind archive `$artifactPath` is missing $name',
+      exitCode: ExitCode.invalidFile,
+    );
+  }
+  return entry.bytes;
+}
+
+/// Reads an `Info.plist` and holds it to what the caller expects.
+({
+  String? bundleId,
+  String? shortVersion,
+  String? bundleVersion,
+  bool? usesNonExemptEncryption,
+})
+_readInfoPlist(
+  Uint8List bytes, {
+  required String artifactPath,
+  required String? expectedBundleId,
+  required AppVersion? expectedVersion,
+}) {
+  final plist = _parseInfoPlist(bytes, artifactPath: artifactPath);
+  final bundleId = plistStringValue(plist, 'CFBundleIdentifier');
+  final shortVersion = plistStringValue(plist, 'CFBundleShortVersionString');
+  final bundleVersion = plistStringValue(plist, 'CFBundleVersion');
+  final encryption = plist['ITSAppUsesNonExemptEncryption'];
+  _assertExpectedPlistValues(
+    artifactPath: artifactPath,
     bundleId: bundleId,
     shortVersion: shortVersion,
     bundleVersion: bundleVersion,
-    usesNonExemptEncryption: usesNonExemptEncryption,
-    hasEmbeddedProvisioningProfile: hasEmbeddedProfile,
-    codesignVerified: codesignVerified,
+    expectedBundleId: expectedBundleId,
+    expectedVersion: expectedVersion,
+  );
+  return (
+    bundleId: bundleId,
+    shortVersion: shortVersion,
+    bundleVersion: bundleVersion,
+    usesNonExemptEncryption: encryption is bool ? encryption : null,
   );
 }
 
@@ -556,7 +575,6 @@ void _assertExpectedPlistValues({
     }
   }
   if (expectedVersion != null) {
-    expectedVersion.requireApple();
     final expectedShort = expectedVersion.iosShortVersion;
     final expectedBuild = expectedVersion.iosBundleVersion;
     if (shortVersion == null) {

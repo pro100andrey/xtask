@@ -2379,6 +2379,286 @@ void main() {
     });
   });
 
+  group('verifyAppleArtifact, format by format', () {
+    final plist = Uint8List.fromList(utf8.encode(_infoPlistXml()));
+    final encrypting = Uint8List.fromList(
+      utf8.encode(
+        _infoPlistXml().replaceFirst(
+          '</dict>',
+          '<key>ITSAppUsesNonExemptEncryption</key><true/></dict>',
+        ),
+      ),
+    );
+    final notAPlist = Uint8List.fromList(utf8.encode('not a plist'));
+
+    String write(String name, List<int> bytes) {
+      File(p.join(tempRoot.path, name)).writeAsBytesSync(bytes);
+      return name;
+    }
+
+    String zipOf(String name, Map<String, Uint8List> entries) => write(
+      name,
+      ZipWriter.writeBytes([
+        for (final MapEntry(:key, :value) in entries.entries)
+          ZipEntry(
+            name: key,
+            bytes: value,
+            compressionMethod: ZipCompressionMethod.store,
+          ),
+      ]),
+    );
+
+    /// Flips a byte of the stored [content], so that entry fails its CRC-32.
+    void corrupt(String name, String content) {
+      final file = File(p.join(tempRoot.path, name));
+      final bytes = file.readAsBytesSync();
+      bytes[latin1.decode(bytes).indexOf(content)] ^= 0xff;
+      file.writeAsBytesSync(bytes);
+    }
+
+    String appOf(String name, Map<String, Uint8List> files) {
+      Directory(p.join(tempRoot.path, name)).createSync();
+      for (final MapEntry(:key, :value) in files.entries) {
+        File(p.join(tempRoot.path, name, key))
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(value);
+      }
+      return name;
+    }
+
+    Future<void> refuses(
+      String artifact,
+      Object message, {
+      String? expectedBundleId,
+      AppVersion? expectedVersion,
+    }) => expectLater(
+      verifyAppleArtifact(
+        makeContext(),
+        artifact,
+        expectedBundleId: expectedBundleId,
+        expectedVersion: expectedVersion,
+      ),
+      throwsA(
+        isA<ShipException>()
+            .having((e) => e.exitCode, 'exitCode', ExitCode.invalidFile)
+            .having((e) => e.message, 'message', message),
+      ),
+    );
+
+    test('a file that is missing its content', () async {
+      await refuses(
+        write('a.ipa', const []),
+        'IPA artifact `a.ipa` is missing or empty',
+      );
+      await refuses(
+        write('a.zip', const []),
+        'ZIP artifact `a.zip` is missing or empty',
+      );
+      for (final name in ['a.pkg', 'a.dmg']) {
+        await refuses(
+          write(name, const []),
+          'Apple artifact `$name` is missing or empty',
+        );
+      }
+      appOf('dir.ipa', const {});
+      await refuses('dir.ipa', 'IPA artifact `dir.ipa` is missing or empty');
+      await refuses(
+        write('file.app', const [1]),
+        'app bundle `file.app` does not exist',
+      );
+    });
+
+    test('a file that is no archive, or cannot be read', () async {
+      for (final (name, kind) in [('a.ipa', 'IPA'), ('a.zip', 'ZIP')]) {
+        await refuses(
+          write(name, const [1, 2, 3]),
+          startsWith('invalid $kind archive `$name`: '),
+        );
+      }
+    });
+
+    test('a file the user may not read', () async {
+      for (final (name, kind) in [('b.ipa', 'IPA'), ('b.zip', 'ZIP')]) {
+        write(name, const [1, 2, 3]);
+        Process.runSync('chmod', ['000', p.join(tempRoot.path, name)]);
+        await refuses(name, startsWith('cannot read $kind archive `$name`: '));
+      }
+    }, testOn: '!windows');
+
+    test('where each format keeps its Info.plist', () async {
+      await refuses(
+        zipOf('none.ipa', {'Payload/readme': plist}),
+        'IPA archive `none.ipa` is missing Payload/*.app/Info.plist',
+      );
+      await refuses(
+        zipOf('two.ipa', {
+          'Payload/A.app/Info.plist': plist,
+          'Payload/B.app/Info.plist': plist,
+        }),
+        'IPA archive `two.ipa` contains multiple `.app` bundles '
+        '(A.app, B.app)',
+      );
+      await refuses(
+        zipOf('none.zip', {'__MACOSX/A.app/Contents/Info.plist': plist}),
+        'ZIP archive `none.zip` is missing *.app/Info.plist',
+        expectedBundleId: 'com.example.app',
+      );
+      await refuses(
+        zipOf('two.zip', {
+          'x/A.app/Contents/Info.plist': plist,
+          'y/B.app/Info.plist': plist,
+        }),
+        'ZIP archive `two.zip` contains multiple `.app` bundles '
+        '(A.app, B.app)',
+        expectedBundleId: 'com.example.app',
+      );
+      appOf('None.app', const {});
+      await refuses('None.app', 'app bundle `None.app` is missing Info.plist');
+
+      appOf('Both.app', {
+        'Contents/Info.plist': plist,
+        'Info.plist': notAPlist,
+      });
+      appOf('Flat.app', {'Info.plist': plist});
+      for (final name in ['Both.app', 'Flat.app']) {
+        final result = await verifyAppleArtifact(makeContext(), name);
+        expect(result.appBundleName, name);
+        expect(result.bundleId, 'com.example.app');
+      }
+    });
+
+    test('the .ipa profile is asked for and read before the Info.plist is '
+        'parsed', () async {
+      await refuses(
+        zipOf('bare.ipa', {'Payload/A.app/Info.plist': notAPlist}),
+        'IPA archive `bare.ipa` is missing '
+        'Payload/A.app/embedded.mobileprovision',
+      );
+      for (final (name, content) in [
+        ('profile.ipa', 'FAKE-PROFILE'),
+        ('plist.ipa', 'com.example.app'),
+      ]) {
+        zipOf(name, {
+          'Payload/A.app/Info.plist': plist,
+          'Payload/A.app/embedded.mobileprovision': Uint8List.fromList(
+            utf8.encode('FAKE-PROFILE'),
+          ),
+        });
+        corrupt(name, content);
+        await refuses(name, startsWith('invalid IPA archive `$name`: '));
+      }
+      zipOf('plist.zip', {'A.app/Contents/Info.plist': plist});
+      corrupt('plist.zip', 'com.example.app');
+      await refuses(
+        'plist.zip',
+        startsWith('invalid ZIP archive `plist.zip`: '),
+        expectedBundleId: 'com.example.app',
+      );
+    });
+
+    test('an Info.plist that does not read, in every format', () async {
+      final array = Uint8List.fromList(
+        utf8.encode(
+          '<?xml version="1.0"?><plist version="1.0"><array/></plist>',
+        ),
+      );
+      for (final (bytes, message) in [
+        (
+          notAPlist,
+          (String name) => startsWith('invalid Info.plist in `$name`: '),
+        ),
+        (
+          array,
+          (String name) =>
+              equals('Info.plist in `$name` must decode to a dictionary'),
+        ),
+      ]) {
+        final tag = bytes.length;
+        final ipa = zipOf('$tag.ipa', {
+          'Payload/A.app/Info.plist': bytes,
+          'Payload/A.app/embedded.mobileprovision': plist,
+        });
+        await refuses(ipa, message(ipa));
+        final app = appOf('$tag.app', {'Info.plist': bytes});
+        await refuses(app, message(app));
+        final zip = zipOf('$tag.zip', {'A.app/Contents/Info.plist': bytes});
+        await refuses(zip, message(zip), expectedBundleId: 'com.example.app');
+      }
+    });
+
+    test('the identifier is compared first, then the version, then the build, '
+        'in every format', () async {
+      const other = AppVersion(versionName: '9.9.9', buildNumber: 7);
+      final artifacts = [
+        zipOf('v.ipa', {
+          'Payload/A.app/Info.plist': plist,
+          'Payload/A.app/embedded.mobileprovision': plist,
+        }),
+        appOf('V.app', {'Info.plist': plist}),
+        zipOf('v.zip', {'A.app/Contents/Info.plist': plist}),
+      ];
+      for (final name in artifacts) {
+        await refuses(
+          name,
+          'artifact `$name` has CFBundleIdentifier `com.example.app`, '
+          'expected `com.other`',
+          expectedBundleId: 'com.other',
+          expectedVersion: other,
+        );
+        await refuses(
+          name,
+          'artifact `$name` has CFBundleShortVersionString `1.2.3`, '
+          'expected `9.9.9`',
+          expectedVersion: other,
+        );
+        await refuses(
+          name,
+          'artifact `$name` has CFBundleVersion `42`, expected `7`',
+          expectedVersion: const AppVersion(
+            versionName: '1.2.3',
+            buildNumber: 7,
+          ),
+        );
+      }
+    });
+
+    test('only the .ipa reports the encryption key and an embedded profile; a '
+        '.zip with nothing expected is not read', () async {
+      final ipa = await verifyAppleArtifact(
+        makeContext(),
+        zipOf('e.ipa', {
+          'Payload/A.app/Info.plist': encrypting,
+          'Payload/A.app/embedded.mobileprovision': plist,
+        }),
+      );
+      expect(ipa.usesNonExemptEncryption, isTrue);
+      expect(ipa.hasEmbeddedProvisioningProfile, isTrue);
+
+      final app = await verifyAppleArtifact(
+        makeContext(),
+        appOf('E.app', {'Info.plist': encrypting}),
+      );
+      final zip = await verifyAppleArtifact(
+        makeContext(),
+        zipOf('e.zip', {'A.app/Contents/Info.plist': encrypting}),
+        expectedBundleId: 'com.example.app',
+      );
+      for (final result in [app, zip]) {
+        expect(result.bundleId, 'com.example.app');
+        expect(result.usesNonExemptEncryption, isNull);
+        expect(result.hasEmbeddedProvisioningProfile, isFalse);
+      }
+      expect(zip.appBundleName, 'A.app');
+
+      final unread = await verifyAppleArtifact(
+        makeContext(),
+        zipOf('u.zip', {'A.app/Contents/Info.plist': notAPlist}),
+      );
+      expect(unread.appBundleName, isNull);
+      expect(unread.bundleId, isNull);
+    });
+  });
+
   group('audit regressions', () {
     test('buildIosIpa rejects path-traversal and flag-like flavor, scheme, '
         'and workspace', () async {
