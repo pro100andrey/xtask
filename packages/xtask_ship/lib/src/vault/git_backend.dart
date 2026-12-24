@@ -392,11 +392,11 @@ final class GitVaultBackend implements VaultBackend {
     List<String> args, {
     required String action,
     bool checkAfter = true,
-  }) async {
+  }) {
     if (_context.isInterrupted) {
       throw ShipException('interrupted while attempting to $action');
     }
-    return await _git.capture(
+    return _git.capture(
       args,
       workingDirectory: _repoDir.path,
       interrupted: checkAfter
