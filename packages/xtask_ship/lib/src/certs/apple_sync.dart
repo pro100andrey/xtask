@@ -84,7 +84,7 @@ final class AppleCertSync {
               target,
               certificate,
             ),
-            AppleCertOnlySyncTarget() => null,
+            AppleInstallerSyncTarget() => null,
           },
         ),
       );

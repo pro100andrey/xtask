@@ -2403,7 +2403,7 @@ void main() {
 
       expect(code, ExitCode.invalidFile);
       expect(mutations, isEmpty);
-      expect(logs.join('\n'), contains('AppleCertOnlySyncTarget'));
+      expect(logs.join('\n'), contains('AppleInstallerSyncTarget'));
     });
 
     test('takes the team from the certificate itself and records it', () async {
@@ -2919,14 +2919,12 @@ void main() {
   group('a certificate without a profile', () {
     const passphrase = InlineSecret('installer-pass');
     const type = 'MAC_INSTALLER_DISTRIBUTION';
-    const installer = AppleCertOnlySyncTarget(
+    const installer = AppleInstallerSyncTarget(
       bundleId: 'com.example.app',
-      certificateType: AppleCertificateType.macInstallerDistribution,
       teamId: _teamB,
     );
-    const otherApp = AppleCertOnlySyncTarget(
+    const otherApp = AppleInstallerSyncTarget(
       bundleId: 'com.example.other',
-      certificateType: AppleCertificateType.macInstallerDistribution,
       teamId: _teamB,
     );
 
@@ -3120,45 +3118,20 @@ void main() {
       expect(logs.join('\n'), contains('missing $type certificate'));
     });
 
-    for (final (name, certificateType, bundleId, message) in [
-      (
-        'a certificate that has a profile',
-        AppleCertificateType.distribution,
-        'com.example.app',
-        'as an `AppleCertSyncTarget`',
-      ),
-      (
-        'a Developer ID certificate, which no API key can create',
-        AppleCertificateType.developerIdApplication,
-        'com.example.app',
-        '`AppleSigningConfig.certificateP12`',
-      ),
-      (
-        'an empty bundle id, before Apple issues a certificate',
-        AppleCertificateType.macInstallerDistribution,
-        ' ',
-        'empty `bundleId`',
-      ),
-    ]) {
-      test('is refused for $name', () async {
-        final mutations = <String>[];
+    test('is refused with an empty bundle id, before Apple issues a '
+        'certificate', () async {
+      final mutations = <String>[];
 
-        final code = await sync(
-          MemoryVaultBackend(),
-          targets: [
-            AppleCertOnlySyncTarget(
-              bundleId: bundleId,
-              certificateType: certificateType,
-            ),
-          ],
-          asc: _fakeAsc(mutations),
-        );
+      final code = await sync(
+        MemoryVaultBackend(),
+        targets: const [AppleInstallerSyncTarget(bundleId: ' ')],
+        asc: _fakeAsc(mutations),
+      );
 
-        expect(code, ExitCode.invalidFile);
-        expect(mutations, isEmpty);
-        expect(logs.join('\n'), contains(message));
-      });
-    }
+      expect(code, ExitCode.invalidFile);
+      expect(mutations, isEmpty);
+      expect(logs.join('\n'), contains('empty `bundleId`'));
+    });
   });
 
   group('certsCheck targets', () {

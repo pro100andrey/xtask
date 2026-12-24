@@ -23,9 +23,8 @@ const macStore = AppleCertSyncTarget(
 );
 
 /// Signs the `.pkg`. Apple has no profile for this certificate.
-const installer = AppleCertOnlySyncTarget(
+const installer = AppleInstallerSyncTarget(
   bundleId: 'com.example.myapp',
-  certificateType: AppleCertificateType.macInstallerDistribution,
   teamId: teamId,
 );
 

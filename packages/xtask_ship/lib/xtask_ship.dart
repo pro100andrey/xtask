@@ -82,10 +82,10 @@ export 'src/apple/signing_session.dart'
 export 'src/certs/check.dart' show certsCheck, checkCertificates;
 export 'src/certs/config.dart'
     show
-        AppleCertOnlySyncTarget,
         AppleCertSyncTarget,
         AppleCertificateFiles,
         AppleExportedFiles,
+        AppleInstallerSyncTarget,
         AppleSyncTarget,
         CertCheckConfig,
         CertSyncConfig,

@@ -43,7 +43,7 @@ final class BackendCertVaultSource extends CertVaultSource {
 
 /// A certificate managed by [syncCertificates] / [certsSync]: one with a
 /// provisioning profile ([AppleCertSyncTarget]) or one that has none
-/// ([AppleCertOnlySyncTarget]).
+/// ([AppleInstallerSyncTarget]).
 ///
 /// Targets that share [certificateType] and [teamId] share one certificate,
 /// whichever kind each is.
@@ -139,22 +139,16 @@ final class AppleCertSyncTarget extends AppleSyncTarget {
   }
 }
 
-/// Declares a signing certificate that has no provisioning profile: the Mac
-/// Installer Distribution certificate, which signs the `.pkg` of a Mac App
-/// Store app.
-///
-/// [certificateType] must be
-/// [AppleCertificateType.macInstallerDistribution]; any other is refused with
-/// [ExitCode.invalidFile].
-final class AppleCertOnlySyncTarget extends AppleSyncTarget {
-  /// Creates an [AppleCertOnlySyncTarget].
-  const AppleCertOnlySyncTarget({
+/// Declares the Mac Installer Distribution certificate, which signs the `.pkg`
+/// of a Mac App Store app and has no provisioning profile.
+final class AppleInstallerSyncTarget extends AppleSyncTarget {
+  /// Creates an [AppleInstallerSyncTarget].
+  const AppleInstallerSyncTarget({
     required super.bundleId,
-    required super.certificateType,
     super.commonName,
     super.email,
     super.teamId,
-  });
+  }) : super(certificateType: AppleCertificateType.macInstallerDistribution);
 }
 
 /// The paths of a certificate's files in an export directory, relative where

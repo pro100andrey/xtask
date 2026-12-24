@@ -237,13 +237,13 @@ the object lives, and nowhere else.
 
 `certsSync` takes a `CertSyncConfig`: the vault, its passphrase, and one
 `AppleCertSyncTarget` per certificate and profile the app needs, as under
-[Sync, then build](#sync-then-build), and one `AppleCertOnlySyncTarget` for a
+[Sync, then build](#sync-then-build), and one `AppleInstallerSyncTarget` for a
 certificate that has [no profile](#a-mac-app-store-pkg).
 
 By default (`readonly: true`) it only reads: it clones the vault, checks that
-every target has a certificate and, unless it is an `AppleCertOnlySyncTarget`,
-a profile, that neither has expired, and that the profile names the
-certificate, and can export the decrypted files to
+every target has a certificate and, unless it is an
+`AppleInstallerSyncTarget`, a profile, that neither has expired, and that the
+profile names the certificate, and can export the decrypted files to
 `exportDirectory` for the build to use ([under names known in
 advance](#exported-files)). This is the mode for CI.
 
@@ -296,9 +296,10 @@ The types are Apple's names in lower case, as in
 `teamId` leaves out `-<teamId>`. Do not spell them out:
 `exportedFiles(directory)` of a target gives the paths, four of an
 `AppleCertSyncTarget` and the three certificate files of an
-`AppleCertOnlySyncTarget`, as in the examples below. Targets of one certificate type and team share the certificate
-files. A `teamId` other than letters and digits, or one team written in two
-letter cases, is refused with `2`.
+`AppleInstallerSyncTarget`, as in the examples below. Targets of one
+certificate type and team share the certificate files. A `teamId` other than
+letters and digits, or one team written in two letter cases, is refused with
+`2`.
 
 `.p12.pass` is written for the password `certsSync` generated. With
 `p12ExportPassword` set the vault keeps none, so give the build that same
@@ -394,7 +395,7 @@ tasks:
 A `.pkg` for the Mac App Store takes two certificates: the one that signs the
 app, with its `MAC_APP_STORE` profile, and the Mac Installer Distribution
 certificate, which signs the package and has no profile. The second is an
-`AppleCertOnlySyncTarget`. It is synced, shared between targets of one team,
+`AppleInstallerSyncTarget`. It is synced, shared between targets of one team,
 exported and checked as any certificate is, and no profile is asked for.
 
 ```dart
@@ -418,9 +419,8 @@ const macStore = AppleCertSyncTarget(
 );
 
 /// Signs the `.pkg`. Apple has no profile for this certificate.
-const installer = AppleCertOnlySyncTarget(
+const installer = AppleInstallerSyncTarget(
   bundleId: 'com.example.myapp',
-  certificateType: AppleCertificateType.macInstallerDistribution,
   teamId: teamId,
 );
 
@@ -486,13 +486,11 @@ tasks:
     do: build-pkg
 ```
 
-`AppleCertOnlySyncTarget` takes `macInstallerDistribution` only, and refuses
-any other type with `2`. A Developer ID certificate has no profile either when
-the app needs none, but only the Account Holder can create one and no App
-Store Connect API key can act as one: create it in Xcode or the developer
-portal and give its `.p12` to `AppleSigningConfig.certificateP12` from a
-secret of your own. An `AppleCertSyncTarget` of an installer certificate is
-refused with `2`.
+A Developer ID certificate has no profile either when the app needs none, but
+only the Account Holder can create one and no App Store Connect API key can act
+as one: create it in Xcode or the developer portal and give its `.p12` to
+`AppleSigningConfig.certificateP12` from a secret of your own. An
+`AppleCertSyncTarget` of an installer certificate is refused with `2`.
 
 ### One vault, several Apple teams
 
@@ -661,9 +659,9 @@ add `VAULT_GIT_TOKEN` or `VAULT_SSH_KEY_BASE64` to `secret-env:`.
 | `teamId` | The team the certificate has to be of. | not checked against one |
 | `commonName`, `email` | The name and e-mail in the request for a new certificate. | `xtask_ship` and the certificate type, no e-mail |
 
-`AppleCertOnlySyncTarget` takes the same settings without `profileType` and
-`profileName`; its `bundleId` is the app the certificate signs, and its
-`certificateType` is `macInstallerDistribution`.
+`AppleInstallerSyncTarget` takes the same settings without `certificateType`,
+`profileType` and `profileName`; its `bundleId` is that of the app whose `.pkg`
+the certificate signs.
 
 ### `AppleDevicesRegisterConfig`
 
