@@ -245,14 +245,16 @@ flags, missing/malformed `pubspec.yaml`, no name or version, `publish_to:
 none`, invalid `commit`/`remote`/`tag` in `tagRelease`), `1` for any other
 refusal. Uploaded and served (or tag + release created): `0`. Uploaded, and
 the registry has not served it in time, or its tag or GitHub release could not
-be made after uploading/pushing: `4`. A run stopped by Ctrl-C answers `1` even
-after the upload; its output says whether the version is out. Pub answering
-other than `0` is not proof that nothing went up, so the registry is asked
-once then: serving the version is a `0`. Not serving it is a `1` only after
-pub's `65`, its refusal before the upload (validation, credentials); after any
-other failure, and where the registry does not answer, it is a `4` — it may
-have been uploaded. The upload is not undone, and a pipeline must not read
-that as a failed publish — the registry will not take the version again.
+be made after uploading/pushing: `4`. A run stopped by Ctrl-C answers `130`,
+and one stopped by `SIGTERM` `143`, before the upload or after it, so the code
+does not say whether the version is out: the output does. The verb itself, and
+`publishToPub`, return `1` then. Pub answering other than `0` is not proof
+that nothing went up, so the registry is asked once then: serving the version
+is a `0`. Not serving it is a `1` only after pub's `65`, its refusal before
+the upload (validation, credentials); after any other failure, and where the
+registry does not answer, it is a `4` — it may have been uploaded. The upload
+is not undone, and a pipeline must not read that as a failed publish — the
+registry will not take the version again.
 
 Note for unit tests: because `tagRelease` passes release notes via stdin,
 hand-built `VerbContext` instances in tests must supply `collectWith:` rather
