@@ -18,7 +18,15 @@ final class SystemProcessStarter implements ProcessStarter {
     this.readerGone = _nobodyLeft,
     this.orderingDeadline = const Duration(seconds: 2),
     this.flushStdout = _flushStdout,
+    this.externalOutput = _nothing,
   });
+
+  /// Called when an inheriting child starts and again when it finishes, so
+  /// the terminal writer can reset a cursor left mid-line before printing
+  /// the next line or starting the next inheriting child.
+  final void Function() externalOutput;
+
+  static void _nothing() {}
 
   /// How long [flushStdout] is waited for before the run carries on without
   /// the ordering it buys.
@@ -146,51 +154,60 @@ final class SystemProcessStarter implements ProcessStarter {
       mode: inherits ? ProcessStartMode.inheritStdio : ProcessStartMode.normal,
     );
 
-    if (!inherits) {
-      // A piped child gets a stdin this process holds open and never fills
-      // unless [stdin] was supplied, so a program that reads stdin when it is
-      // not a terminal waits for input that cannot come while `exitCode`
-      // waits for it. An inheriting child has the real stdin and needs none
-      // of this.
-      if (stdin != null) {
-        _writeAndCloseStdin(process.stdin, stdin);
-      } else {
-        unawaited(process.stdin.close().catchError((Object _) {}));
-      }
+    if (inherits) {
+      externalOutput();
     }
+    try {
+      if (!inherits) {
+        // A piped child gets a stdin this process holds open and never fills
+        // unless [stdin] was supplied, so a program that reads stdin when it is
+        // not a terminal waits for input that cannot come while `exitCode`
+        // waits for it. An inheriting child has the real stdin and needs none
+        // of this.
+        if (stdin != null) {
+          _writeAndCloseStdin(process.stdin, stdin);
+        } else {
+          unawaited(process.stdin.close().catchError((Object _) {}));
+        }
+      }
 
-    // Drained, not left to fill. A piped child whose output nobody collects
-    // blocks on a full pipe once it has written 64K, which is a run stopped by
-    // its own buffer.
-    if (output != null) {
-      for (final stream in [process.stdout, process.stderr]) {
-        reading.add(
-          stream
-              .transform(const Utf8Decoder(allowMalformed: true))
-              .transform(const LineSplitter())
-              .listen(output),
-        );
+      // Drained, not left to fill. A piped child whose output nobody collects
+      // blocks on a full pipe once it has written 64K, which is a run stopped
+      // by its own buffer.
+      if (output != null) {
+        for (final stream in [process.stdout, process.stderr]) {
+          reading.add(
+            stream
+                .transform(const Utf8Decoder(allowMalformed: true))
+                .transform(const LineSplitter())
+                .listen(output),
+          );
+        }
+      } else if (!inherits) {
+        for (final stream in [process.stdout, process.stderr]) {
+          reading.add(stream.listen((_) {}));
+        }
       }
-    } else if (!inherits) {
-      for (final stream in [process.stdout, process.stderr]) {
-        reading.add(stream.listen((_) {}));
+      if (reading.isNotEmpty) {
+        collecting = Future.wait([
+          for (final subscription in reading) subscription.asFuture<void>(),
+        ]);
       }
-    }
-    if (reading.isNotEmpty) {
-      collecting = Future.wait([
-        for (final subscription in reading) subscription.asFuture<void>(),
-      ]);
-    }
 
-    final code = await _awaitExit(process, timeout: timeout, until: until);
-    // Bounded, because the pipes may outlive the process: collecting ends when
-    // stdout and stderr close, and a grandchild that inherited them keeps them
-    // open for as long as it lives.
-    await collecting?.timeout(grace, onTimeout: () => const <void>[]);
-    for (final subscription in reading) {
-      await subscription.cancel();
+      final code = await _awaitExit(process, timeout: timeout, until: until);
+      // Bounded, because the pipes may outlive the process: collecting ends
+      // when stdout and stderr close, and a grandchild that inherited them
+      // keeps them open for as long as it lives.
+      await collecting?.timeout(grace, onTimeout: () => const <void>[]);
+      for (final subscription in reading) {
+        await subscription.cancel();
+      }
+      return code;
+    } finally {
+      if (inherits) {
+        externalOutput();
+      }
     }
-    return code;
   }
 
   /// The code [process] ends with; where [timeout] passes or [until] completes

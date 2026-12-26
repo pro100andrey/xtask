@@ -43,6 +43,17 @@ Future<void> main(List<String> args) async {
           context.log('given back: ${given.exitCode}');
         }
       },
+      // Runs each shell snippet sequentially via context.run, inheriting stdio
+      // on a real terminal so consecutive children share the cursor position.
+      'chain': (context) async {
+        for (final script in context.args) {
+          final code = await context.run(['sh', '-c', script]);
+          if (code != ExitCode.success) {
+            return code;
+          }
+        }
+        return ExitCode.success;
+      },
     },
   );
 }

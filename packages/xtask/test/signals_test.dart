@@ -280,4 +280,273 @@ tasks:
     expect(await send(ProcessSignal.sigterm, killed), 143);
     expect(alive(doomed), isFalse, reason: 'SIGTERM still stops child');
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  group('on a real PTY, output after an inheriting child starts on a fresh '
+      'line', () {
+    const ptyWidth = 100;
+    const ptyRunner = '''
+import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+width = int(sys.argv[1])
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, width, 0, 0))
+env = dict(os.environ)
+env['TERM'] = 'xterm-256color'
+env.pop('GITHUB_ACTIONS', None)
+env.pop('NO_COLOR', None)
+env.pop('FORCE_COLOR', None)
+def preexec():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+proc = subprocess.Popen(
+    sys.argv[2:],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    close_fds=True,
+    preexec_fn=preexec,
+)
+os.close(slave)
+chunks = []
+while True:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            data = os.read(master, 4096)
+        except OSError as e:
+            if e.errno == errno.EIO:
+                break
+            raise
+        if not data:
+            break
+        chunks.append(data)
+    elif proc.poll() is not None:
+        while True:
+            r2, _, _ = select.select([master], [], [], 0.05)
+            if not r2:
+                break
+            try:
+                data = os.read(master, 4096)
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
+            if not data:
+                break
+            chunks.append(data)
+        break
+os.close(master)
+code = proc.wait()
+sys.stdout.buffer.write(b''.join(chunks))
+sys.stdout.buffer.flush()
+sys.exit(code if code >= 0 else 128 - code)
+''';
+
+    Future<({Process run, StringBuffer said})> engineOnPty(
+      List<String> args,
+    ) async {
+      final run = await Process.start('python3', [
+        '-c',
+        ptyRunner,
+        '$ptyWidth',
+        Platform.resolvedExecutable,
+        'run',
+        p.join(Directory.current.path, 'test', 'fixtures', 'engine.dart'),
+        ...args,
+      ], workingDirectory: root.path);
+      final said = StringBuffer();
+      run.stdout.transform(utf8.decoder).listen(said.write);
+      run.stderr.transform(utf8.decoder).listen(said.write);
+      return (run: run, said: said);
+    }
+
+    test(
+      'SIGINT during a spinner puts the stopping message on a new line',
+      () async {
+        file(r'''
+version: 1
+tasks:
+  build:
+    desc: x
+    run: [sh, -c, 'printf "Building Linux application...   ⣽"; echo $$ > body.pid; exec sleep 60']
+''');
+        final started = await engineOnPty(['build']);
+        final body = await pidIn('body.pid');
+        // Wait briefly so the printf bytes reach the PTY before SIGINT.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        final answered = await send(ProcessSignal.sigint, started);
+        expect(answered, 130, reason: '${started.said}');
+        expect(alive(body), isFalse, reason: 'the body was left running');
+
+        final lines = _renderVt('${started.said}', ptyWidth);
+        const spinner = 'Building Linux application...   ⣽';
+        const notice =
+            'xtask: received SIGINT — stopping what is running and starting '
+            'nothing more';
+        expect(
+          lines,
+          contains(spinner),
+          reason: 'rendered PTY lines:\n${lines.join('\n')}',
+        );
+        expect(
+          lines,
+          contains(notice),
+          reason: 'rendered PTY lines:\n${lines.join('\n')}',
+        );
+        expect(
+          lines.indexOf(notice),
+          greaterThan(lines.indexOf(spinner)),
+          reason: 'rendered PTY lines:\n${lines.join('\n')}',
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test('consecutive context.run commands split after an unterminated line '
+        'and add no blank line after a terminated one', () async {
+      // Subcase A: first command leaves the cursor mid-line.
+      file(
+        'version: 1\n'
+        'tasks:\n'
+        '  run:\n'
+        '    desc: x\n'
+        '    do: chain\n'
+        "    args: ['printf \"spinner ⣽\"', 'printf \"launching sbs\\n\"']\n",
+      );
+      final glued = await engineOnPty(['run']);
+      expect(
+        await glued.run.exitCode.timeout(const Duration(seconds: 30)),
+        0,
+        reason: '${glued.said}',
+      );
+      final gluedLines = _renderVt('${glued.said}', ptyWidth);
+      final spinnerAt = gluedLines.indexOf('spinner ⣽');
+      expect(
+        spinnerAt,
+        isNonNegative,
+        reason: 'rendered PTY lines:\n${gluedLines.join('\n')}',
+      );
+      expect(
+        gluedLines[spinnerAt + 1],
+        'launching sbs',
+        reason: 'rendered PTY lines:\n${gluedLines.join('\n')}',
+      );
+
+      // Subcase B: first command already ended with a newline.
+      file(
+        'version: 1\n'
+        'tasks:\n'
+        '  run:\n'
+        '    desc: x\n'
+        '    do: chain\n'
+        "    args: ['printf \"Built sbs\\n\"', 'printf \"launching sbs\\n\"']\n",
+      );
+      final clean = await engineOnPty(['run']);
+      expect(
+        await clean.run.exitCode.timeout(const Duration(seconds: 30)),
+        0,
+        reason: '${clean.said}',
+      );
+      final cleanLines = _renderVt('${clean.said}', ptyWidth);
+      final builtAt = cleanLines.indexOf('Built sbs');
+      expect(
+        builtAt,
+        isNonNegative,
+        reason: 'rendered PTY lines:\n${cleanLines.join('\n')}',
+      );
+      expect(
+        cleanLines[builtAt + 1],
+        'launching sbs',
+        reason: 'rendered PTY lines:\n${cleanLines.join('\n')}',
+      );
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  });
+}
+
+/// Minimal VT100 line-buffer simulator for PTY output assertions: supports
+/// `\r`, `\n`, `\b`, CSI `K` / `0K`, CSI SGR `m`, and delayed wrap at
+/// [width].
+List<String> _renderVt(String transcript, int width) {
+  final lines = <List<String>>[[]];
+  var row = 0;
+  var col = 0;
+  var pendingWrap = false;
+
+  void ensureRow(int index) {
+    while (lines.length <= index) {
+      lines.add([]);
+    }
+  }
+
+  final csi = RegExp(r'\x1B\[([0-9;?]*)([ -/]*)([@-~])');
+  var i = 0;
+  while (i < transcript.length) {
+    if (transcript[i] == '\x1B') {
+      final match = csi.matchAsPrefix(transcript, i);
+      if (match != null) {
+        final params = match.group(1)!;
+        final finalByte = match.group(3)!;
+        if (finalByte == 'K' && (params.isEmpty || params == '0')) {
+          if (pendingWrap) {
+            pendingWrap = false;
+          }
+          final line = lines[row];
+          if (col < line.length) {
+            line.removeRange(col, line.length);
+          }
+        }
+        i = match.end;
+        continue;
+      }
+    }
+    var rune = transcript.codeUnitAt(i++);
+    var char = String.fromCharCode(rune);
+    if (rune >= 0xD800 && rune <= 0xDBFF && i < transcript.length) {
+      final low = transcript.codeUnitAt(i);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        i++;
+        rune = 0x10000 + ((rune - 0xD800) << 10) + (low - 0xDC00);
+        char = String.fromCharCode(rune);
+      }
+    }
+    switch (char) {
+      case '\r':
+        col = 0;
+        pendingWrap = false;
+      case '\n':
+        row++;
+        ensureRow(row);
+        pendingWrap = false;
+      case '\b':
+        if (pendingWrap) {
+          pendingWrap = false;
+        } else if (col > 0) {
+          col--;
+        }
+      default:
+        if (rune < 0x20) {
+          break;
+        }
+        if (pendingWrap) {
+          row++;
+          col = 0;
+          pendingWrap = false;
+          ensureRow(row);
+        }
+        final line = lines[row];
+        while (line.length <= col) {
+          line.add(' ');
+        }
+        line[col] = char;
+        if (col == width - 1) {
+          pendingWrap = true;
+        } else {
+          col++;
+        }
+    }
+  }
+  return [for (final line in lines) line.join().trimRight()];
 }

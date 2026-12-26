@@ -131,6 +131,24 @@ enum Glyphs {
   ].map((mark) => mark.length).reduce((a, b) => a > b ? a : b);
 }
 
+/// Whether a stream described by the flags is a terminal that interprets
+/// ANSI control sequences.
+///
+/// On Windows, [ansiEscapes] — whether the console has virtual terminal
+/// processing on. On POSIX, `TERM` set and not `dumb`: Dart's own
+/// [ansiEscapes] checks a short list of `TERM` names that leaves `linux`,
+/// `foot` and `alacritty` out.
+bool terminalDrawsAnsi({
+  required Map<String, String> environment,
+  required bool terminal,
+  required bool ansiEscapes,
+  required bool windows,
+}) {
+  final term = environment['TERM'] ?? '';
+  return terminal &&
+      (windows ? ansiEscapes : term.isNotEmpty && term != 'dumb');
+}
+
 /// How the human-readable lines of one invocation are drawn.
 final class Style {
   /// The style for a stdout described by the flags — injected, so the rule
@@ -178,9 +196,12 @@ final class Style {
   }) {
     final legacyConsole = windows && terminal && !ansiEscapes;
     final glyphs = legacyConsole ? Glyphs.ascii : Glyphs.unicode;
-    final term = environment['TERM'] ?? '';
-    final drawsAnsi =
-        terminal && (windows ? ansiEscapes : term.isNotEmpty && term != 'dumb');
+    final drawsAnsi = terminalDrawsAnsi(
+      environment: environment,
+      terminal: terminal,
+      ansiEscapes: ansiEscapes,
+      windows: windows,
+    );
     final refused = environment['NO_COLOR']?.isNotEmpty ?? false;
     final coloured =
         !legacyConsole &&

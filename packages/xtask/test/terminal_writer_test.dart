@@ -8,8 +8,9 @@ import 'package:xtask/src/terminal_writer.dart';
 /// an [IOSink] is.
 final class _Sink implements IOSink {
   final lines = <String>[];
+  final writes = <String>[];
 
-  /// What the next [writeln] throws.
+  /// What the next [write] or [writeln] throws.
   Object? failure;
 
   final closing = Completer<void>();
@@ -17,6 +18,18 @@ final class _Sink implements IOSink {
 
   @override
   Future<void> get done => closing.future;
+
+  @override
+  void write(Object? object) {
+    if (flushing != null) {
+      throw StateError('StreamSink is bound to a stream');
+    }
+    if (failure case final thrown?) {
+      // ignore: only_throw_errors, the test's own choice of failure
+      throw thrown;
+    }
+    writes.add('$object');
+  }
 
   @override
   void writeln([Object? object = '']) {
@@ -129,5 +142,96 @@ void main() {
     sink.settle();
     await flush;
     expect(flushed, isTrue);
+  });
+
+  test('after external output, the next line starts with a fresh-line wrap '
+      'prefix once', () {
+    final prefix = '${' ' * 40}\r\x1B[K';
+    TerminalWriter(sink, columns: () => 40)
+      ..noteExternalOutput()
+      ..write('xtask: received SIGINT')
+      ..write('after');
+
+    expect(sink.lines, ['${prefix}xtask: received SIGINT', 'after']);
+    expect(sink.writes, isEmpty);
+  });
+
+  test('after external output, flush resets the line once before another '
+      'inheriting child starts', () async {
+    final prefix = '${' ' * 40}\r\x1B[K';
+    final writer = TerminalWriter(sink, columns: () => 40)
+      ..noteExternalOutput();
+
+    final first = writer.flush();
+    expect(sink.writes, [prefix]);
+    sink.settle();
+    await first;
+
+    final second = writer.flush();
+    expect(sink.writes, [prefix]);
+    sink.settle();
+    await second;
+  });
+
+  test(
+    'without a positive terminal width, external output adds no prefix',
+    () async {
+      final plain = TerminalWriter(sink)
+        ..noteExternalOutput()
+        ..write('one');
+      final firstFlush = plain.flush();
+      sink.settle();
+      await firstFlush;
+
+      // ignore: close_sinks, a fake with nothing to close
+      final zeroSink = _Sink();
+      final zero = TerminalWriter(zeroSink, columns: () => 0)
+        ..noteExternalOutput()
+        ..write('two');
+      final secondFlush = zero.flush();
+      zeroSink.settle();
+      await secondFlush;
+
+      expect(sink.lines, ['one']);
+      expect(sink.writes, isEmpty);
+      expect(zeroSink.lines, ['two']);
+      expect(zeroSink.writes, isEmpty);
+    },
+  );
+
+  test('external output noted during a flush prefixes the first held line '
+      'when it settles', () async {
+    final prefix = '${' ' * 40}\r\x1B[K';
+    final writer = TerminalWriter(sink, columns: () => 40)..write('before');
+    final flush = writer.flush();
+    writer
+      ..noteExternalOutput()
+      ..write('held-one')
+      ..write('held-two');
+    expect(sink.lines, ['before']);
+    expect(sink.writes, isEmpty);
+
+    sink.settle();
+    await pumpEventQueue();
+    expect(sink.lines, ['before', '${prefix}held-one', 'held-two']);
+    expect(sink.writes, isEmpty);
+
+    sink.settle();
+    await flush;
+  });
+
+  test('a broken pipe while flushing the fresh-line prefix stops writing and '
+      'throws nothing', () async {
+    final writer = TerminalWriter(sink, columns: () => 40)
+      ..noteExternalOutput();
+    sink.failure = _brokenPipe;
+
+    await writer.flush();
+    sink.failure = null;
+    writer.write('later');
+
+    expect(writer.gone, isTrue);
+    expect(sink.writes, isEmpty);
+    expect(sink.lines, isEmpty);
   });
 }

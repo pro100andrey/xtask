@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+
+- On an interactive ANSI terminal, when an inheriting child process leaves the
+  cursor mid-line (for example, a progress spinner cut short by Ctrl-C or
+  `SIGTERM`, a killed `timeout:`, or a command exiting without a trailing
+  newline), the engine now returns the cursor to column 1 of the next line
+  before printing its own next line or starting the next inheriting command,
+  without adding a blank line after output that already ended with one. Pipes,
+  files, `TERM=dumb`, the legacy Windows console and GitHub Actions logs are
+  unchanged.
+
 ## 0.7.0
 
 ### Added

@@ -129,7 +129,7 @@ Future<int> _run(
 }) {
   // Made once and asked twice: the engine writes through it, and the starter
   // asks it whether there is still anybody to write for.
-  final out = standardOutput();
+  final out = standardOutput(Platform.environment);
   return runCli(
     args,
     // **A default, not a reading.** The file is looked for from here upwards,
@@ -164,6 +164,7 @@ Future<int> _run(
       // directly, that window is one nothing else can see; asked here, it is
       // the same one fact `readerGone` already comes from.
       flushStdout: out.flush,
+      externalOutput: out.noteExternalOutput,
     ),
     verbs: verbs,
     interruption: interruption,

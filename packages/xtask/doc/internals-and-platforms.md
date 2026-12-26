@@ -40,6 +40,14 @@ For an `interactive: true` task (a REPL, debugger, or dev server watch loop),
 the engine leaves `SIGINT` (Ctrl-C) to the interactive child while it owns
 the terminal, while `SIGTERM` still stops both the child and the run.
 
+On an interactive ANSI terminal, when a program that inherited the terminal
+leaves the cursor mid-line — a progress spinner cut short by Ctrl-C, a killed
+`timeout:`, or a program that exits without a newline — the engine returns the
+cursor to column 1 of the next line before printing its own next line or
+starting the next inheriting program, without adding a blank line after output
+that already ended with one. Pipes, files, `TERM=dumb`, the legacy Windows
+console and GitHub Actions receive the exact bytes they always did.
+
 ### When the installed `xtask` handed the run over
 
 On Linux and macOS an interrupt the installed `xtask` receives is passed on

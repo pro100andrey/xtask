@@ -178,6 +178,60 @@ void main() {
       expect(legacy.coloured, isFalse);
       expect(legacy.glyphs, Glyphs.ascii);
     });
+
+    test('terminalDrawsAnsi matches platform and TERM rules', () {
+      expect(
+        terminalDrawsAnsi(
+          environment: const {'TERM': 'xterm-256color'},
+          terminal: false,
+          ansiEscapes: true,
+          windows: false,
+        ),
+        isFalse,
+      );
+      for (final term in ['dumb', '', null]) {
+        expect(
+          terminalDrawsAnsi(
+            environment: {'TERM': ?term},
+            terminal: true,
+            ansiEscapes: true,
+            windows: false,
+          ),
+          isFalse,
+          reason: 'TERM=$term',
+        );
+      }
+      for (final term in ['foot', 'xterm-256color']) {
+        expect(
+          terminalDrawsAnsi(
+            environment: {'TERM': term},
+            terminal: true,
+            ansiEscapes: false,
+            windows: false,
+          ),
+          isTrue,
+          reason: 'TERM=$term',
+        );
+      }
+      expect(
+        terminalDrawsAnsi(
+          environment: const {},
+          terminal: true,
+          ansiEscapes: true,
+          windows: true,
+        ),
+        isTrue,
+      );
+      expect(
+        terminalDrawsAnsi(
+          environment: const {'TERM': 'xterm-256color'},
+          terminal: true,
+          ansiEscapes: false,
+          windows: true,
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('colour is drawn around fragments, not into them', () {

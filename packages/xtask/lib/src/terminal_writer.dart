@@ -5,11 +5,40 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'markers.dart';
 import 'process.dart' show isAClosedPipe;
 import 'style.dart';
 
 /// The writer on this process's standard output.
-TerminalWriter standardOutput() => TerminalWriter(stdout);
+///
+/// Given [environment], it asks the terminal's width when an inheriting child
+/// may have left the cursor mid-line — only on an interactive ANSI terminal,
+/// never on a pipe, `TERM=dumb`, the legacy Windows console, or GitHub
+/// Actions' workflow-command stream.
+TerminalWriter standardOutput([
+  Map<String, String> environment = const {},
+]) => TerminalWriter(
+  stdout,
+  columns:
+      LogMarkers.forHost(environment) is! GitHubMarkers &&
+          terminalDrawsAnsi(
+            environment: environment,
+            terminal: stdout.hasTerminal,
+            ansiEscapes: stdout.supportsAnsiEscapes,
+            windows: Platform.isWindows,
+          )
+      ? _stdoutColumns
+      : null,
+);
+
+int? _stdoutColumns() {
+  try {
+    final columns = stdout.terminalColumns;
+    return columns > 0 ? columns : null;
+  } on StdoutException {
+    return null;
+  }
+}
 
 /// The writer on this process's standard error.
 TerminalWriter standardError() => TerminalWriter(stderr);
@@ -40,7 +69,7 @@ Style standardOutputStyle(Map<String, String> environment) => Style.choose(
 /// inherits into. Asked twice, in two places, that becomes two answers to one
 /// question, and two answers to one question is two things that can disagree.
 final class TerminalWriter {
-  TerminalWriter(this._sink) {
+  TerminalWriter(this._sink, {this._columns}) {
     // **Claimed up front, because the write is not where it surfaces.** An
     // `IOSink` is asynchronous: `writeln` returns before the bytes reach the
     // pipe, so a `try` around it catches nothing and the failure arrives later
@@ -61,8 +90,10 @@ final class TerminalWriter {
   }
 
   final IOSink _sink;
+  final int? Function()? _columns;
   var _closed = false;
   var _dirty = false;
+  var _midLine = false;
   Future<void>? _pendingFlush;
 
   /// Lines written while a flush was in flight, in the order they were
@@ -71,6 +102,27 @@ final class TerminalWriter {
 
   /// Whether the reader has gone away.
   bool get gone => _closed;
+
+  /// Records that an inheriting child process has written (or is running and
+  /// may write) directly to this terminal descriptor, so the cursor may no
+  /// longer sit at column 1.
+  void noteExternalOutput() {
+    if (!_closed && _columns != null) {
+      _midLine = true;
+    }
+  }
+
+  String _consumeFreshLinePrefix() {
+    if (!_midLine) {
+      return '';
+    }
+    _midLine = false;
+    final width = _columns?.call();
+    if (width == null || width <= 0) {
+      return '';
+    }
+    return '${' ' * width}\r\x1B[K';
+  }
 
   /// Flushes the sink, holding back what is written until it has settled.
   ///
@@ -95,6 +147,21 @@ final class TerminalWriter {
         await pending;
         flushedOnce = true;
         continue;
+      }
+      if (_midLine) {
+        final prefix = _consumeFreshLinePrefix();
+        if (prefix.isNotEmpty) {
+          try {
+            _dirty = true;
+            _sink.write(prefix);
+          } on FileSystemException catch (error) {
+            if (!isAClosedPipe(error)) {
+              rethrow;
+            }
+            _closed = true;
+            break;
+          }
+        }
       }
       if (flushedOnce && !_dirty && _held.isEmpty) {
         break;
@@ -125,7 +192,8 @@ final class TerminalWriter {
     }
     try {
       _dirty = true;
-      _sink.writeln(line);
+      final prefix = _consumeFreshLinePrefix();
+      _sink.writeln(prefix.isEmpty ? line : '$prefix$line');
     } on FileSystemException catch (error) {
       if (!isAClosedPipe(error)) {
         rethrow;
